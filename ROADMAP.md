@@ -7,10 +7,9 @@ are numbered once, in the master roadmap, and this file uses those numbers:
 in rtrimble13/fafnir. The decisions behind it are in the
 [open-questions memo](https://github.com/rtrimble13/fafnir/blob/main/doc/plans/forecast-open-questions.md) and in [`docs/adr/`](docs/adr/).
 
-Status on 2026-12-06: **G1 passed; drafted in fafnir, moved at VM-A1. Nothing is built.**
-The ADRs are *Proposed* and become *Accepted* at gate G1. The issues below are drafts:
-they are created in `rtrimble13/norn` at G1, with the labels shown, and their numbers
-replace the draft IDs (`A4-3`) in a follow-up commit.
+Status on 2026-12-06: **G1 passed; VM-A1, the scaffold, built (0.1.0). Nothing is
+computed yet.** The ADRs were accepted at gate G1. The issues below were created in
+`rtrimble13/norn` at G1, with the labels shown; each draft ID (`A4-3`) links its issue.
 
 Requirement IDs (RV1 to RV17) are the master's. In short: RV1 estimates and forecasts
 at every horizon; RV2 minimal look-ahead; RV3 accuracy built in; RV4 lineage; RV5 `duk`
@@ -32,7 +31,7 @@ same pull request that settles it.
 
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
-| VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | not started |
+| VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | built (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | not started |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
@@ -89,6 +88,16 @@ gate's own tests, as fu's.
 Exit criteria: `make check` passes from a clean clone after `scripts/bootstrap.sh`; a
 pull request changing `src/` without a bump fails CI; merging a bumped pull request
 publishes `v0.1.0`; the drafts in fafnir are replaced by pointers.
+
+As built (0.1.0, 2026-12-06): the package in `CLAUDE.md`'s module layout, every
+function planned until its milestone; the command surface of ADR 0009, each command
+naming its milestone and issue and exiting 1; CI, the version gate, `make bump` and the
+release workflow, copied from fu; `scripts/bootstrap.sh` and `scripts/install.sh`; the
+documents moved in, with `docs/performance-budgets.md` and `CHANGELOG.md`. `make check`
+passes from a clean clone after `scripts/bootstrap.sh`. The cross-check is a placeholder
+until A4-13: CI's `crosscheck` job is skipped, and `make crosscheck` fails naming its
+milestone and is not yet part of `make check`. Open when this was written: `v0.1.0`
+published by the merge, and fafnir's pull request replacing its drafts with pointers.
 
 #### Drafted issues
 

@@ -23,7 +23,7 @@ feature. When in doubt, refuse and explain.
 
 | Area | Milestone | State |
 |---|---|---|
-| Package, CLI shell, CI, version gate, release automation, these documents moved in | VM-A1 | not started |
+| Package, CLI shell, CI, version gate, release automation, these documents moved in | VM-A1 | **built** (0.1.0) |
 | Data layer, coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, walk-forward, fallback, the arima-garch cross-check | VM-A4 | not started |
 | Security-return benchmarks, asset-class proxies, CMAs, asset-class covariance, reverse-optimization cross-check | VM-A5 | not started |
 | Artifact writer, manifest (contract v1), run state, backfill, reproduce, model versions, registry export | VM-A6 | not started |
@@ -104,9 +104,9 @@ next ADR; do not work around it.
 
 ```bash
 scripts/bootstrap.sh        # create .venv, install norn editable with the dev tools
-make check                  # everything CI runs: lint, types, tests, the cross-check, the version gate
+make check                  # everything CI runs: lint, types, tests, the version gate (the cross-check from A4-13)
 make lint | types | test    # one at a time
-make crosscheck             # the two-layer arima-garch cross-check (needs ag at its pinned release)
+make crosscheck             # the two-layer arima-garch cross-check (needs ag at its pinned release; A4-13)
 make format                 # apply ruff's fixes
 make version                # this branch's version, main's, the last tag
 make bump BUMP=minor        # set the version this branch releases
@@ -175,7 +175,7 @@ src/norn/
 tests/             tests; fixtures/golden is the generated fixture (make_golden_fixture.py)
 scripts/           bootstrap, install, the version gate, the bump, the golden fixture,
                    timing runs
-docs/adr/          decisions; docs/ holds the methodology and the test strategy
+docs/adr/          decisions; docs/ holds the methodology, the test strategy and budgets
 docs/runbooks/     adding and retiring a series, a model version, reproducing a run
 .claude/skills/    add-series, retire-series, promote-model (VM-A12); host steps go
                    to fafnir's fafnir-forecasts
@@ -195,9 +195,9 @@ model's: a threshold never changes the model hash, but it is part of the run id 
 - **Tests land with the code they test** and follow `docs/test-strategy.md`: test what
   can silently produce a wrong number; skip trivial wrappers and coverage chasing. Keep
   CI to a few minutes.
-- **Stay inside the budgets**: process history in month-end-aligned chunks with a
-  lookback buffer; never hold a full history in memory; nothing on the host's root
-  disk.
+- **Stay inside the budgets** in `docs/performance-budgets.md`: process history in
+  month-end-aligned chunks with a lookback buffer; never hold a full history in
+  memory; nothing on the host's root disk.
 - **Never commit real warehouse data, run artifacts or credentials.** Fixtures are
   synthetic.
 - **Ask before** publishing a model version (`norn model publish --yes`), promoting
@@ -216,7 +216,7 @@ model's: a threshold never changes the model hash, but it is part of the run id 
   cross-check; the catalog, benchmarks and promotion; coverage, aggregates and asset
   classes; walk-forward cadence and fallback; data in and artifacts out; evaluation and
   diagnostics; versions, registry and lifecycle; agent operability.
-- `docs/methodology.md`, `docs/test-strategy.md`.
+- `docs/methodology.md`, `docs/test-strategy.md`, `docs/performance-budgets.md`.
 - fafnir ADRs 0037–0044: the platform, storage, loading, point-in-time rules,
   `panel_bars`, data quality, pipeline operations, `duk forecast`.
 - fu (`rtrimble13/fu`): the pattern this repository copies, and the source of the

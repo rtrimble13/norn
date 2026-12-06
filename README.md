@@ -26,16 +26,20 @@ come.
 
 ## Status
 
-**Planned.** These documents were drafted in `rtrimble13/fafnir` under
-`doc/plans/norn/` during planning and moved here at milestone VM-A1, after the planning
-gate G1. Nothing is built.
+**Scaffold (VM-A1, 0.1.0).** The package, the `norn` command, CI and the release
+automation exist; every command of [ADR 0009](docs/adr/0009-agent-operability.md)
+parses and reports the milestone that builds it, with exit status 1. Nothing is
+computed yet. These documents were drafted in `rtrimble13/fafnir` under
+`doc/plans/norn/` during planning and moved here at VM-A1, after the planning gate G1.
 
 | Document | What it is |
 |---|---|
 | [`ROADMAP.md`](ROADMAP.md) | Milestones, exit criteria, dependencies and the drafted issues |
-| [`docs/adr/`](docs/adr/) | Decisions 0001–0009, *Proposed* until G1 |
+| [`docs/adr/`](docs/adr/) | Decisions 0001–0009, accepted at G1 |
 | [`docs/methodology.md`](docs/methodology.md) | Conventions, models, scoring: the numbers' definitions |
 | [`docs/test-strategy.md`](docs/test-strategy.md) | What is tested, and what deliberately is not |
+| [`docs/performance-budgets.md`](docs/performance-budgets.md) | The nightly and backfill budgets, and what was measured |
+| [`CHANGELOG.md`](CHANGELOG.md) | What changed in each release |
 | [`CLAUDE.md`](CLAUDE.md) | The working agreement for agents |
 | [`.claude/skills/`](.claude/skills/README.md) | The three planned skills, written at VM-A12 |
 
@@ -45,7 +49,7 @@ the milestones and the names every document uses, is in fafnir:
 and the evidence behind the decisions is in the
 [open-questions memo](https://github.com/rtrimble13/fafnir/blob/main/doc/plans/forecast-open-questions.md).
 
-## Install (planned)
+## Install
 
 Linux, Python 3.11 or later. `arch` is pinned to one exact version.
 
