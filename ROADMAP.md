@@ -31,7 +31,7 @@ same pull request that settles it.
 
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
-| VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | built (0.1.0) |
+| VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | not started |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
@@ -96,8 +96,8 @@ release workflow, copied from fu; `scripts/bootstrap.sh` and `scripts/install.sh
 documents moved in, with `docs/performance-budgets.md` and `CHANGELOG.md`. `make check`
 passes from a clean clone after `scripts/bootstrap.sh`. The cross-check is a placeholder
 until A4-13: CI's `crosscheck` job is skipped, and `make crosscheck` fails naming its
-milestone and is not yet part of `make check`. Open when this was written: `v0.1.0`
-published by the merge, and fafnir's pull request replacing its drafts with pointers.
+milestone and is not yet part of `make check`. `v0.1.0` was published by the merge of
+#46, and fafnir#380 replaced fafnir's drafts with pointers here: VM-A1 is complete.
 
 #### Drafted issues
 
