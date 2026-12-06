@@ -7,6 +7,8 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-06
+
 The scaffold (roadmap milestone VM-A1). Nothing is computed yet.
 
 - The `norn` package and command, installable with pip on Linux, Python 3.11 or
