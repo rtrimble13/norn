@@ -21,12 +21,10 @@ ROOT = Path(norn.__file__).parent
 #: The module layout of CLAUDE.md ("Where things go"), every module planned until built.
 STUB_MODULES = [
     "norn.model",
-    "norn.volatility.har",
     "norn.returns",
     "norn.cma",
     "norn.covariance",
     "norn.walkforward",
-    "norn.aggregates",
     "norn.run",
     "norn.state",
     "norn.reproduce",
@@ -127,3 +125,11 @@ def test_unbuilt_realized_targets_still_raise() -> None:
 
     with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
         realized_targets()
+
+
+def test_unbuilt_target_aggregate_still_raises() -> None:
+    """The input aggregates are built (VM-A4); the target aggregate waits on VM-A8."""
+    from norn.aggregates import target_aggregate
+
+    with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
+        target_aggregate()

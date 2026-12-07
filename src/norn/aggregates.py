@@ -1,21 +1,820 @@
-"""The market and size buckets; sectors are gated on fafnir ADR 0028 (ADR 0004).
+"""The market and the size buckets, point in time; sectors gated on fafnir ADR 0028
+(ADR 0004 decisions 5–7; methodology §3.3, §4.2–§4.4).
 
-Not built yet: milestone VM-A4. Every function here raises
-``NotImplementedError`` naming its milestone and issue.
+**Members** (§4.2). A security is a member for session s when, at the close of s − 1,
+it is covered common stock (:mod:`norn.universe`, the only place coverage is decided)
+with ``share_class_role`` = ``own`` (the class that carries the issuer's whole cap), a
+bar traded in USD (``panel_prices.currency``) and a point-in-time market cap > 0
+(``mcap_known_from`` ≤ the bar's date: a read that serves a cap before it was known is
+refused, exit 3). A secondary class (no cap of its own: the golden fixture's 1015) is
+not a member: excluded and counted (``share_class_role``), never given a cap.
+
+**Weights and returns** (§4.3). w_{i,s} = MC_{i,s−1} / ∑_j MC_{j,s−1} and
+R_{A,s} = ∑_i w_{i,s} R_{i,s}, the members' total returns (fafnir's one definition):
+
+- a **halted** member (no bar on s) keeps its weight at its last cap, its last price
+  carried (a zero return), and its gap return enters in full on the session it
+  reopens, with the weight it carried: the index's own buy-and-hold return. It is
+  carried for at most ``halt_carry_max_days`` after its last bar, then dropped
+  (``carry_expired``);
+- a member that **delists** gives its last bar as its last return; on the first
+  session without a bar on which its delisting is known (``delist_event_date``, or
+  ``delisted_date`` when no event date is recorded, on or before that session, §3.5)
+  it leaves and its weight is redistributed. Until its delisting is known it is a
+  halted member: nothing later is read. This is the **input** aggregate (§4.3);
+- a member's **screened** or NULL return on s (§3.2–§3.3, by the one validity rule in
+  :class:`norn.realized.Returns`) is excluded from that session's sum and the other
+  members' weights renormalized, counted (``screened``, ``missing``), never zero. A
+  close whose return was screened is a bad print: its cap is not used, so the member
+  is not a member on the next session (``screened_close``), and the print's reversal
+  never enters the aggregate.
+
+**Size buckets** (§4.3). At each month-end review t_m, the members for session
+t_m + 1 (as known at the close of t_m: halted members included, at their carried
+caps) are ranked by market cap, ties by ``security_id``, and the member of rank k
+(0-based) of N goes to bucket ⌊``size_buckets`` · k / N⌋ + 1, bucket 1 the smallest:
+count quantiles whose sizes differ by at most one. The buckets hold from t_m + 1 to
+the next month-end; within each, the members on s that are in the bucket are
+cap-weighted as the market is. A security that joins after the review waits for the
+next one.
+
+**Aggregates have no range** (§4.3): :func:`norn.realized.aggregate_returns` gives an
+aggregate's :class:`~norn.realized.Returns` with no range on any session, its range
+estimators are refused ``no_range`` (:func:`norn.realized.aggregate_estimates`), and
+HAR's measure is the squared return (:class:`norn.volatility.har.Subject`).
+
+**Delistings and the pending target** (ADR 0003 decision 11, ADR 0004 decision 7).
+Every member that leaves an aggregate by delisting is listed with its carried cap
+(:attr:`Aggregates.delistings`). :func:`pending_delistings` joins them with fu's
+imputed returns as a scoring run reads them: one without it is a **pending input**,
+and a target aggregate whose window holds it is pending. The target aggregate itself
+is VM-A8's (:func:`target_aggregate`).
+
+**Sectors** wait on fafnir ADR 0028 (§4.4): a configuration asking for them is refused
+(exit 3) before anything is read, and today's classification is never used.
 """
 
 from __future__ import annotations
 
-from typing import NoReturn
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any, NoReturn
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+from numpy.typing import NDArray
 
 from norn._planned import planned
+from norn.data import Source
+from norn.errors import InputError, ReadGated
+from norn.model import (
+    AGGREGATES_V1,
+    REALIZED_V1,
+    UNIVERSE_V1,
+    AggregatesConfig,
+    RealizedConfig,
+    UniverseConfig,
+)
+from norn.realized import Returns, aggregate_returns, classify, session_inputs
+from norn.universe import COMMON_STOCK, Coverage, coverage
+
+FloatArray = NDArray[np.float64]
+BoolArray = NDArray[np.bool_]
+IntArray = NDArray[np.int64]
+
+MARKET = "market"
+
+#: A member's contribution on a session (:attr:`Aggregates.weights`' ``status``).
+RETURN, HALTED, SCREENED, MISSING = "return", "halted", "screened", "missing"
+
+#: Why covered common stock with a bar on s − 1 is not a member on s, and why a member
+#: left: :attr:`Aggregates.counts`' reasons, in a fixed order.
+EXCLUSION_REASONS = (
+    "share_class_role",  # not the class that carries the issuer's cap (§4.2)
+    "currency",  # the bar is not traded in the member currency (§4.2)
+    "no_market_cap",  # no point-in-time market cap, or not above zero (§4.2)
+    "screened_close",  # the bar's return was screened: its close and cap are a bad print
+    "carry_expired",  # a halted member carried for halt_carry_max_days, dropped
+    "delisted",  # a member whose delisting is known left; its weight redistributed
+)
+
+#: The limitation the aggregates carry: ``share_class_role`` is panel_universe's
+#: current value, not one in force on the session (methodology §11.4).
+LIMITATION_SHARE_CLASS_CURRENT: dict[str, str] = {
+    "code": "share_class_role_current",
+    "text": (
+        "Aggregate membership reads each security's share_class_role as panel_universe "
+        "serves it today, not as of the session: a class that changed role is treated "
+        "by its current one throughout."
+    ),
+}
 
 
-def bucket_membership() -> NoReturn:
-    """Planned: aggregate membership and weights (VM-A4, norn#13)."""
-    planned("VM-A4", "Aggregate membership and weights", 13)
+def bucket_name(bucket: int) -> str:
+    """The aggregate name of size bucket ``bucket`` (1 is the smallest)."""
+    return f"size_{bucket}"
 
 
-def aggregate_returns() -> NoReturn:
-    """Planned: aggregate returns (VM-A4, norn#13)."""
-    planned("VM-A4", "Aggregate returns", 13)
+def names(config: AggregatesConfig = AGGREGATES_V1) -> tuple[str, ...]:
+    """Every aggregate built, in a fixed order: the market, then the size buckets."""
+    return (MARKET, *(bucket_name(b) for b in range(1, config.size_buckets + 1)))
+
+
+def refuse_sectors(config: AggregatesConfig) -> None:
+    """Refuse a configuration that asks for sector aggregates (ADR 0004 decision 6)."""
+    if config.sectors:
+        raise ReadGated(
+            "sector aggregates are gated on fafnir ADR 0028: its point-in-time SIC history "
+            "must be loaded and reviewed, and the ADR that adds sectors must decide its "
+            "carried_back intervals, before norn builds them (ADR 0004 decision 6; "
+            "methodology §4.4). Today's classification is never used.",
+            read="classification",
+            gate="fafnir ADR 0028",
+        )
+
+
+@dataclass
+class Aggregates:
+    """The aggregates on every session from ``start`` to ``end``.
+
+    ``returns``: one row per aggregate and session, with ``total_return`` (null when no
+    member contributes), the member counts and caps. ``weights``: one row per
+    aggregate, session and member, with the carried ``market_cap``, its ``weight``
+    (null when excluded that session), its ``total_return`` (0 when halted) and
+    ``status``. ``buckets``: one row per review and member. ``counts``: one row per
+    session and :data:`EXCLUSION_REASONS` reason, zero included. ``delistings``: one
+    row per member that left by delisting. ``rho`` is ln(1 + ``rf_return``) on each
+    session (NaN where NULL).
+    """
+
+    sessions: list[date]
+    rho: FloatArray
+    returns: pa.Table
+    weights: pa.Table
+    buckets: pa.Table
+    counts: pa.Table
+    delistings: pa.Table
+    limitations: list[dict[str, str]]
+    lineage: list[dict[str, Any]] = field(default_factory=list)
+
+    def total_returns(self, name: str) -> FloatArray:
+        """Aggregate ``name``'s simple total return on each session, NaN where none."""
+        t = self.returns.filter(pc.equal(self.returns["aggregate"], name))
+        if t.num_rows != len(self.sessions):
+            raise KeyError(name)
+        values = t["total_return"].to_pylist()
+        return np.array([np.nan if v is None else v for v in values], dtype=np.float64)
+
+    def series(self, name: str, config: RealizedConfig = REALIZED_V1) -> Returns:
+        """Aggregate ``name``'s :class:`~norn.realized.Returns` on the sessions: what its
+        realized estimates, EWMA, GARCH and HAR take (§4.3: no range)."""
+        return aggregate_returns(self.total_returns(name), self.rho, config)
+
+    def count(self, session: date, reason: str) -> int:
+        t = self.counts
+        mask = pc.and_(
+            pc.equal(t["session"], pa.scalar(session, pa.date32())), pc.equal(t["reason"], reason)
+        )
+        rows = t.filter(mask)["count"].to_pylist()
+        if len(rows) != 1:
+            raise KeyError((session, reason))
+        return int(rows[0])
+
+
+def aggregates(
+    source: Source,
+    start: date,
+    end: date,
+    config: AggregatesConfig = AGGREGATES_V1,
+    realized: RealizedConfig = REALIZED_V1,
+    universe: UniverseConfig = UNIVERSE_V1,
+) -> Aggregates:
+    """The market and the size buckets on every session from ``start`` to ``end``.
+
+    Reads from far enough back to know every member a session can have: the latest
+    month-end review before ``start`` and every halted member's last bar
+    (``halt_carry_max_days`` before it), so that a run in chunks gives the same
+    aggregates as one run. Every read's lineage block is kept.
+    """
+    refuse_sectors(config)
+    if end < start:
+        raise InputError(f"aggregates: end date {end} precedes start date {start}")
+    back = start - timedelta(days=config.halt_carry_max_days + 62)
+    calendar = source.calendar(back, end)
+    days = sorted(
+        {
+            d
+            for d, is_open in zip(
+                calendar.table["date"].to_pylist(),
+                calendar.table["is_open"].to_pylist(),
+                strict=True,
+            )
+            if is_open
+        }
+    )
+    cal = np.array(days, dtype="datetime64[D]")
+    first = int(np.searchsorted(cal, np.datetime64(start)))
+    if first >= len(days) or days[first] > end:
+        raise InputError(f"aggregates: no XNYS session from {start} to {end}")
+    if first == 0:
+        raise InputError(f"aggregates: the calendar read has no session before {start}")
+    review = _reviews(days)
+    before = [r for r in review if r < first]
+    if not before:
+        raise InputError(f"aggregates: the calendar read has no month-end before {start}")
+    lo_date = min(days[before[-1]], days[first - 1]) - timedelta(days=config.halt_carry_max_days)
+    lo = int(np.searchsorted(cal, np.datetime64(lo_date)))
+    cov = coverage(source, days[lo], end, universe)
+    ids = sorted(
+        {
+            int(s)
+            for s, kind in zip(
+                cov.covered["security_id"].to_pylist(),
+                cov.covered["instrument_type"].to_pylist(),
+                strict=True,
+            )
+            if kind == COMMON_STOCK
+        }
+    )
+    if not ids:
+        raise InputError(f"aggregates: no common stock is covered from {days[lo]} to {end}")
+    meta = source.universe(days[lo], end, ids)
+    prices = source.prices(days[lo], end, ids)
+    rates = source.rates(days[lo], end)
+    result = compute_aggregates(
+        sessions=days[lo:],
+        coverage=cov,
+        universe=meta.table,
+        prices=prices.table,
+        rates=rates.table,
+        start=start,
+        end=end,
+        config=config,
+        realized=realized,
+    )
+    result.lineage = [*cov.lineage, calendar.lineage, meta.lineage, prices.lineage, rates.lineage]
+    return result
+
+
+def _reviews(sessions: Sequence[date]) -> list[int]:
+    """The month-end sessions: each the last XNYS session of its calendar month (the
+    last session read is one only if the next month has begun, which it cannot know)."""
+    return [
+        i
+        for i in range(len(sessions) - 1)
+        if (sessions[i].year, sessions[i].month) != (sessions[i + 1].year, sessions[i + 1].month)
+    ]
+
+
+@dataclass
+class _Security:
+    """One security's state on every session (internal)."""
+
+    sid: int
+    has_bar: BoolArray
+    total_return: FloatArray
+    cap: FloatArray  # point-in-time market cap on its bars, NaN where none
+    eligible: BoolArray  # a member for the next session, from this bar's close
+    reason: NDArray[np.object_]  # why a covered common-stock bar is not eligible
+    returns: Returns
+    last_bar: IntArray  # the last bar on or before each session, −1 if none
+    known: np.datetime64 | None  # the date its delisting is known, if any
+    delisted: date | None
+
+
+def compute_aggregates(
+    *,
+    sessions: Sequence[date],
+    coverage: Coverage,
+    universe: pa.Table,
+    prices: pa.Table,
+    rates: pa.Table,
+    start: date,
+    end: date,
+    config: AggregatesConfig = AGGREGATES_V1,
+    realized: RealizedConfig = REALIZED_V1,
+) -> Aggregates:
+    """:func:`aggregates` on reads already made.
+
+    ``sessions`` are the open XNYS sessions from the first read to ``end``, reaching
+    back past the month-end before ``start`` and ``halt_carry_max_days`` before that;
+    ``coverage``, ``prices`` and ``rates`` cover them.
+    """
+    refuse_sectors(config)
+    cal = np.array(sessions, dtype="datetime64[D]")
+    size = len(sessions)
+    position = {d: i for i, d in enumerate(sessions)}
+    out = np.flatnonzero((cal >= np.datetime64(start)) & (cal <= np.datetime64(end)))
+    if out.size == 0:
+        raise InputError(f"aggregates: no session from {start} to {end}")
+    reviews = [r for r in _reviews(sessions) if r + 1 <= int(out[-1])]
+    if not reviews or reviews[0] >= int(out[0]):
+        raise InputError(f"aggregates: the sessions read hold no month-end review before {start}")
+
+    rho = np.full(size, np.nan)
+    for d, rf in zip(rates["date"].to_pylist(), rates["rf_return"].to_pylist(), strict=True):
+        i = position.get(d)
+        if i is not None and rf is not None:
+            rho[i] = math.log1p(rf)
+
+    covered = coverage.covered
+    common: dict[int, BoolArray] = {}
+    for s, d, kind in zip(
+        covered["security_id"].to_pylist(),
+        covered["origin"].to_pylist(),
+        covered["instrument_type"].to_pylist(),
+        strict=True,
+    ):
+        i = position.get(d)
+        if kind == COMMON_STOCK and i is not None:
+            common.setdefault(int(s), np.zeros(size, dtype=bool))[i] = True
+    meta = {int(r["security_id"]): r for r in universe.to_pylist()}
+    rows = _prices_by_security(prices, position)
+
+    states: list[_Security] = []
+    for sid in sorted(common):
+        if sid not in meta:
+            raise InputError(f"aggregates: security {sid} has no panel_universe row")
+        if sid not in rows:
+            raise InputError(f"aggregates: covered security {sid} has no prices")
+        states.append(
+            _security_state(
+                sid, size, cal, rows[sid], common[sid], meta[sid], position, config, realized
+            )
+        )
+
+    return _assemble(states, cal, rho, out, reviews, coverage, config)
+
+
+def _prices_by_security(
+    prices: pa.Table, position: dict[date, int]
+) -> dict[int, dict[str, NDArray[Any]]]:
+    columns = (
+        "trade_date",
+        "total_return",
+        "sessions_spanned",
+        "close_adj",
+        "currency",
+        "market_cap",
+        "mcap_known_from",
+    )
+    data = {c: np.array(prices[c].to_pylist(), dtype=object) for c in columns}
+    sid = prices["security_id"].to_numpy()
+    out: dict[int, dict[str, NDArray[Any]]] = {}
+    order = np.argsort(sid, kind="stable")
+    for part in np.split(order, np.flatnonzero(np.diff(sid[order])) + 1):
+        if part.size == 0:
+            continue
+        idx = np.empty(part.size, dtype=np.int64)
+        for k, d in enumerate(data["trade_date"][part].tolist()):
+            i = position.get(d)
+            if i is None:
+                raise InputError(
+                    f"aggregates: security {int(sid[part[0]])} has a bar on {d}, which is not "
+                    "an XNYS session read"
+                )
+            idx[k] = i
+        if np.unique(idx).size != idx.size:
+            raise InputError(f"aggregates: security {int(sid[part[0]])} has two bars on a session")
+        out[int(sid[part[0]])] = {"idx": idx, **{c: data[c][part] for c in columns}}
+    return out
+
+
+def _floats(values: NDArray[Any]) -> FloatArray:
+    return np.array([np.nan if v is None else v for v in values.tolist()], dtype=np.float64)
+
+
+def _security_state(
+    sid: int,
+    size: int,
+    cal: NDArray[np.datetime64],
+    rows: dict[str, NDArray[Any]],
+    common: BoolArray,
+    meta: dict[str, Any],
+    position: dict[date, int],
+    config: AggregatesConfig,
+    realized: RealizedConfig,
+) -> _Security:
+    idx = rows["idx"]
+    first = meta["first_trade_date"]
+    price_rows = {
+        "idx": idx,
+        "total_return": rows["total_return"],
+        "sessions_spanned": rows["sessions_spanned"],
+        "close_adj": rows["close_adj"],
+    }
+    inputs = session_inputs(sid, size, price_rows, None, position.get(first, -1))
+    ret = classify(inputs, np.zeros(size), realized)  # total returns only: ρ is not used
+
+    cap = np.full(size, np.nan)
+    caps = _floats(rows["market_cap"])
+    for k, (d, known_from) in enumerate(
+        zip(rows["trade_date"].tolist(), rows["mcap_known_from"].tolist(), strict=True)
+    ):
+        if known_from is not None and known_from > d:
+            raise InputError(
+                f"security {sid}: the market cap served on {d} was known only from "
+                f"{known_from}: a point-in-time read never serves it early (§3.5)",
+                security_id=sid,
+            )
+        if known_from is not None:
+            cap[idx[k]] = caps[k]
+    currency = np.full(size, None, dtype=object)
+    currency[idx] = rows["currency"]
+
+    bar = inputs.has_bar & common
+    reason = np.full(size, None, dtype=object)
+    if meta["share_class_role"] != config.member_share_class_role:
+        reason[bar] = "share_class_role"
+    else:
+        wrong = bar & (currency != config.member_currency)
+        reason[wrong] = "currency"
+        no_cap = bar & (reason == None) & ~(cap > 0)  # noqa: E711
+        reason[no_cap] = "no_market_cap"
+        reason[bar & (reason == None) & ret.screened] = "screened_close"  # noqa: E711
+    eligible = bar & (reason == None)  # noqa: E711
+
+    positions = np.where(inputs.has_bar, np.arange(size), -1)
+    last_bar = np.maximum.accumulate(positions)
+    known_date = meta["delist_event_date"] or meta["delisted_date"]
+    known = np.datetime64(known_date, "D") if known_date is not None else None
+    return _Security(
+        sid=sid,
+        has_bar=inputs.has_bar,
+        total_return=inputs.total_return,
+        cap=cap,
+        eligible=eligible,
+        reason=reason,
+        returns=ret,
+        last_bar=last_bar,
+        known=known,
+        delisted=meta["delisted_date"],
+    )
+
+
+def _membership(
+    st: _Security, cal: NDArray[np.datetime64], config: AggregatesConfig
+) -> tuple[BoolArray, IntArray, BoolArray, BoolArray]:
+    """For each session s: whether the security is a member (from the close of s − 1),
+    the bar its weight is carried from, and whether it left on s by an expired carry or
+    by a delisting known by s."""
+    size = cal.size
+    prev = np.full(size, -1, dtype=np.int64)
+    prev[1:] = st.last_bar[:-1]
+    has_prev = prev >= 0
+    candidate = np.zeros(size, dtype=bool)
+    candidate[has_prev] = st.eligible[prev[has_prev]]
+    elapsed = np.full(size, 0, dtype=np.int64)
+    elapsed[has_prev] = (cal[has_prev] - cal[prev[has_prev]]).astype(np.int64)
+    within = elapsed <= config.halt_carry_max_days
+    gone = np.zeros(size, dtype=bool)
+    if st.known is not None:
+        gone = ~st.has_bar & (cal >= st.known)
+    member = candidate & within & ~gone
+    # A departure is counted once: on the first session after the last bar it applies to.
+    left = candidate & ~member
+    expired = np.zeros(size, dtype=bool)
+    delisted = np.zeros(size, dtype=bool)
+    for kind, mask in (
+        (expired, candidate & ~within & ~gone),
+        (delisted, candidate & within & gone),
+    ):
+        hits = np.flatnonzero(left & mask)
+        seen: set[int] = set()
+        for i in hits.tolist():
+            if int(prev[i]) not in seen:
+                seen.add(int(prev[i]))
+                kind[i] = True
+    return member, prev, expired, delisted
+
+
+def _review_members(
+    st: _Security, cal: NDArray[np.datetime64], reviews: Sequence[int], config: AggregatesConfig
+) -> tuple[BoolArray, FloatArray]:
+    """At each review t_m: whether the security is a member for t_m + 1 as known at the
+    close of t_m, and its cap then."""
+    ok = np.zeros(len(reviews), dtype=bool)
+    caps = np.full(len(reviews), np.nan)
+    for k, r in enumerate(reviews):
+        last = int(st.last_bar[r])
+        if last < 0 or not st.eligible[last]:
+            continue
+        if int((cal[r + 1] - cal[last]).astype(np.int64)) > config.halt_carry_max_days:
+            continue
+        if last < r and st.known is not None and cal[r] >= st.known:
+            continue
+        ok[k] = True
+        caps[k] = st.cap[last]
+    return ok, caps
+
+
+def assign_buckets(security_ids: Sequence[int], caps: Sequence[float], buckets: int) -> list[int]:
+    """Count-quantile buckets (§4.3): ranked by cap, ties by ``security_id``, rank k of N
+    in bucket ⌊buckets · k / N⌋ + 1 (bucket 1 the smallest)."""
+    order = sorted(range(len(security_ids)), key=lambda i: (caps[i], security_ids[i]))
+    n = len(order)
+    out = [0] * n
+    for k, i in enumerate(order):
+        out[i] = buckets * k // n + 1
+    return out
+
+
+def _assemble(
+    states: list[_Security],
+    cal: NDArray[np.datetime64],
+    rho: FloatArray,
+    out: IntArray,
+    reviews: list[int],
+    coverage: Coverage,
+    config: AggregatesConfig,
+) -> Aggregates:
+    size = cal.size
+    lo, hi = int(out[0]), int(out[-1])
+    review_of = np.full(size, -1, dtype=np.int64)  # the review whose buckets hold on s
+    for k, r in enumerate(reviews):
+        review_of[r + 1 :] = k
+
+    # Buckets at each review.
+    review_ids: list[list[int]] = [[] for _ in reviews]
+    review_caps: list[list[float]] = [[] for _ in reviews]
+    for st in states:
+        ok, caps = _review_members(st, cal, reviews, config)
+        for k in np.flatnonzero(ok).tolist():
+            review_ids[k].append(st.sid)
+            review_caps[k].append(float(caps[k]))
+    bucket_of: list[dict[int, int]] = []
+    bucket_rows: dict[str, list[Any]] = {
+        "review_date": [],
+        "security_id": [],
+        "bucket": [],
+        "market_cap": [],
+    }
+    for k, r in enumerate(reviews):
+        assigned = assign_buckets(review_ids[k], review_caps[k], config.size_buckets)
+        bucket_of.append(dict(zip(review_ids[k], assigned, strict=True)))
+        if r + 1 > hi or (k + 1 < len(reviews) and reviews[k + 1] < lo):
+            continue  # buckets that hold on no output session
+        for who, b, c in sorted(zip(review_ids[k], assigned, review_caps[k], strict=True)):
+            bucket_rows["review_date"].append(cal[r])
+            bucket_rows["security_id"].append(who)
+            bucket_rows["bucket"].append(b)
+            bucket_rows["market_cap"].append(c)
+
+    # Member rows over the output sessions.
+    member_rows: dict[str, list[Any]] = {
+        k: [] for k in ("session", "security_id", "market_cap", "total_return", "status", "bucket")
+    }
+    counts = {reason: np.zeros(size, dtype=np.int64) for reason in EXCLUSION_REASONS}
+    delisting_rows: dict[str, list[Any]] = {
+        k: []
+        for k in (
+            "security_id",
+            "last_bar",
+            "dropped_on",
+            "delisting_known",
+            "delisted_date",
+            "market_cap",
+            "bucket",
+        )
+    }
+    for st in states:
+        member, prev, expired, delisted = _membership(st, cal, config)
+        has_prev = prev >= 0
+        for reason in EXCLUSION_REASONS[:4]:
+            hit = np.zeros(size, dtype=bool)
+            hit[has_prev] = st.reason[prev[has_prev]] == reason
+            hit &= has_prev & (prev == np.arange(size) - 1)  # a bar on s − 1
+            counts[reason] += hit
+        counts["carry_expired"] += expired
+        counts["delisted"] += delisted
+        for i in np.flatnonzero(delisted).tolist():
+            if not lo <= i <= hi:
+                continue
+            k = int(review_of[i])
+            delisting_rows["security_id"].append(st.sid)
+            delisting_rows["last_bar"].append(cal[prev[i]])
+            delisting_rows["dropped_on"].append(cal[i])
+            delisting_rows["delisting_known"].append(st.known)
+            delisting_rows["delisted_date"].append(st.delisted)
+            delisting_rows["market_cap"].append(float(st.cap[prev[i]]))
+            delisting_rows["bucket"].append(bucket_of[k].get(st.sid) if k >= 0 else None)
+        for i in np.flatnonzero(member[lo : hi + 1]).tolist():
+            s = lo + i
+            if st.has_bar[s]:
+                if st.returns.has_return[s]:
+                    code, contribution = RETURN, float(st.total_return[s])
+                elif st.returns.screened[s]:
+                    code, contribution = SCREENED, math.nan
+                elif st.returns.missing[s]:
+                    code, contribution = MISSING, math.nan
+                else:
+                    raise InputError(f"security {st.sid}: an unclassified return on {cal[s]}")
+            else:
+                code, contribution = HALTED, 0.0
+            k = int(review_of[s])
+            member_rows["session"].append(s)
+            member_rows["security_id"].append(st.sid)
+            member_rows["market_cap"].append(float(st.cap[prev[s]]))
+            member_rows["total_return"].append(contribution)
+            member_rows["status"].append(code)
+            member_rows["bucket"].append(bucket_of[k].get(st.sid, 0) if k >= 0 else 0)
+
+    session = np.array(member_rows["session"], dtype=np.int64)
+    sid = np.array(member_rows["security_id"], dtype=np.int64)
+    order = np.lexsort((sid, session))
+    session, sid = session[order], sid[order]
+    mcap = np.array(member_rows["market_cap"], dtype=np.float64)[order]
+    total = np.array(member_rows["total_return"], dtype=np.float64)[order]
+    status = np.array(member_rows["status"], dtype=object)[order]
+    bucket = np.array(member_rows["bucket"], dtype=np.int64)[order]
+
+    agg_names = names(config)
+    return_rows: dict[str, list[Any]] = {
+        k: []
+        for k in (
+            "aggregate",
+            "session",
+            "total_return",
+            "members",
+            "contributing",
+            "halted",
+            "screened",
+            "missing",
+            "member_cap",
+            "contributing_cap",
+        )
+    }
+    weight_parts: list[dict[str, Any]] = []
+    for a, name in enumerate(agg_names):
+        in_agg = np.ones(session.size, dtype=bool) if a == 0 else bucket == a
+        s_a, sid_a, cap_a = session[in_agg], sid[in_agg], mcap[in_agg]
+        tot_a, st_a = total[in_agg], status[in_agg]
+        weight = np.full(s_a.size, np.nan)
+        starts = np.searchsorted(s_a, np.arange(lo, hi + 1))
+        stops = np.searchsorted(s_a, np.arange(lo, hi + 1), side="right")
+        for j, s in enumerate(range(lo, hi + 1)):
+            part = slice(int(starts[j]), int(stops[j]))
+            contrib = np.isin(st_a[part], (RETURN, HALTED))
+            caps = cap_a[part]
+            denominator = float(np.sum(caps[contrib]))
+            value: float | None = None
+            if contrib.any():
+                w = np.where(contrib, caps / denominator, np.nan)
+                weight[part] = w
+                value = float(np.sum(w[contrib] * tot_a[part][contrib]))
+            return_rows["aggregate"].append(name)
+            return_rows["session"].append(cal[s])
+            return_rows["total_return"].append(value)
+            return_rows["members"].append(int(caps.size))
+            return_rows["contributing"].append(int(contrib.sum()))
+            return_rows["halted"].append(int(np.sum(st_a[part] == HALTED)))
+            return_rows["screened"].append(int(np.sum(st_a[part] == SCREENED)))
+            return_rows["missing"].append(int(np.sum(st_a[part] == MISSING)))
+            return_rows["member_cap"].append(float(np.sum(caps)))
+            return_rows["contributing_cap"].append(denominator if contrib.any() else 0.0)
+        weight_parts.append(
+            {
+                "aggregate": [name] * s_a.size,
+                "session": cal[s_a],
+                "security_id": sid_a,
+                "market_cap": cap_a,
+                "weight": weight,
+                "total_return": tot_a,
+                "status": st_a.tolist(),
+            }
+        )
+
+    sessions_out = [d.item() for d in cal[lo : hi + 1]]
+    limitations = list(coverage.limitations)
+    if states:
+        limitations.append(dict(LIMITATION_SHARE_CLASS_CURRENT))
+    return Aggregates(
+        sessions=sessions_out,
+        rho=rho[lo : hi + 1].copy(),
+        returns=pa.table(
+            {
+                "aggregate": pa.array(return_rows["aggregate"], pa.string()),
+                "session": pa.array(np.array(return_rows["session"], "datetime64[D]"), pa.date32()),
+                "total_return": pa.array(return_rows["total_return"], pa.float64()),
+                **{
+                    k: pa.array(return_rows[k], pa.int32())
+                    for k in ("members", "contributing", "halted", "screened", "missing")
+                },
+                "member_cap": pa.array(return_rows["member_cap"], pa.float64()),
+                "contributing_cap": pa.array(return_rows["contributing_cap"], pa.float64()),
+            }
+        ),
+        weights=_weights_table(weight_parts),
+        buckets=pa.table(
+            {
+                "review_date": pa.array(
+                    np.array(bucket_rows["review_date"], "datetime64[D]"), pa.date32()
+                ),
+                "security_id": pa.array(bucket_rows["security_id"], pa.int64()),
+                "bucket": pa.array(bucket_rows["bucket"], pa.int32()),
+                "market_cap": pa.array(bucket_rows["market_cap"], pa.float64()),
+            }
+        ),
+        counts=pa.Table.from_pylist(
+            [
+                {"session": cal[s].item(), "reason": reason, "count": int(counts[reason][s])}
+                for s in range(lo, hi + 1)
+                for reason in EXCLUSION_REASONS
+            ],
+            schema=pa.schema(
+                [("session", pa.date32()), ("reason", pa.string()), ("count", pa.int64())]
+            ),
+        ),
+        delistings=_delistings_table(delisting_rows),
+        limitations=limitations,
+    )
+
+
+def _weights_table(parts: list[dict[str, Any]]) -> pa.Table:
+    def cat(key: str) -> list[Any]:
+        out: list[Any] = []
+        for p in parts:
+            out.extend(list(p[key]))
+        return out
+
+    weight = np.array(cat("weight"), dtype=np.float64)
+    total = np.array(cat("total_return"), dtype=np.float64)
+    return pa.table(
+        {
+            "aggregate": pa.array(cat("aggregate"), pa.string()),
+            "session": pa.array(np.array(cat("session"), "datetime64[D]"), pa.date32()),
+            "security_id": pa.array(cat("security_id"), pa.int64()),
+            "market_cap": pa.array(cat("market_cap"), pa.float64()),
+            "weight": pa.array(weight, pa.float64(), mask=np.isnan(weight)),
+            "total_return": pa.array(total, pa.float64(), mask=np.isnan(total)),
+            "status": pa.array(cat("status"), pa.string()),
+        }
+    )
+
+
+def _delistings_table(rows: dict[str, list[Any]]) -> pa.Table:
+    order = sorted(
+        range(len(rows["security_id"])),
+        key=lambda i: (rows["dropped_on"][i], rows["security_id"][i]),
+    )
+
+    def col(key: str) -> list[Any]:
+        return [rows[key][i] for i in order]
+
+    def day(values: list[Any]) -> pa.Array:
+        return pa.array(
+            [None if v is None else np.datetime64(v, "D").item() for v in values], pa.date32()
+        )
+
+    return pa.table(
+        {
+            "security_id": pa.array(col("security_id"), pa.int64()),
+            "last_bar": day(col("last_bar")),
+            "dropped_on": day(col("dropped_on")),
+            "delisting_known": day(col("delisting_known")),
+            "delisted_date": day(col("delisted_date")),
+            "market_cap": pa.array(col("market_cap"), pa.float64()),
+            "bucket": pa.array(col("bucket"), pa.int32()),
+        }
+    )
+
+
+def pending_delistings(delistings: pa.Table, delisting_returns: pa.Table) -> pa.Table:
+    """Each member delisting with fu's imputed return, where the read holds one, and
+    ``pending`` where it does not: the pending input of a target aggregate (ADR 0003
+    decision 11, ADR 0004 decision 7; methodology §4.3).
+
+    ``delisting_returns`` is the ``delisting_returns`` read (``duk factor specific``)
+    as a scoring run makes it, at its as-of: a delisting is pending until fu's
+    ``return_imputed`` row dated after its last bar is loaded. Such a read is a target
+    input only, never a forecast's (§3.1).
+    """
+    imputed: dict[int, tuple[date, float]] = {}
+    for r in sorted(delisting_returns.to_pylist(), key=lambda r: (r["security_id"], r["date"])):
+        if r["return_imputed"] and r["total_return"] is not None:
+            imputed.setdefault(int(r["security_id"]), (r["date"], float(r["total_return"])))
+    dates: list[date | None] = []
+    values: list[float | None] = []
+    for sid, last in zip(
+        delistings["security_id"].to_pylist(), delistings["last_bar"].to_pylist(), strict=True
+    ):
+        hit = imputed.get(int(sid))
+        if hit is not None and hit[0] > last:
+            dates.append(hit[0])
+            values.append(hit[1])
+        else:
+            dates.append(None)
+            values.append(None)
+    return (
+        delistings.append_column("imputed_date", pa.array(dates, pa.date32()))
+        .append_column("imputed_return", pa.array(values, pa.float64()))
+        .append_column("pending", pa.array([v is None for v in values], pa.bool_()))
+    )
+
+
+def target_aggregate() -> NoReturn:
+    """Planned: the target aggregate with fu's imputed delisting returns (VM-A8, norn#31)."""
+    planned("VM-A8", "The target aggregate, with fu's imputed delisting returns", 31)
