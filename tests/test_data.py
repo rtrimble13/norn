@@ -1,0 +1,345 @@
+"""The data layer (A4-1): every read, its contract, its lineage, and what is refused.
+
+``FixtureSource`` is tested on the golden fixture; ``DukSource`` against fake
+``duk`` and ``fafnir`` modules put in ``sys.modules`` (duk is installed on the host
+only), so what is tested is norn's side of the boundary: the version gate, the
+contract check, the refusals, and that duk's lineage blocks are passed through.
+"""
+
+from __future__ import annotations
+
+import inspect
+import sys
+import types
+from datetime import date
+from typing import Any
+
+import pyarrow as pa
+import pyarrow.compute as pc
+import pytest
+
+from golden import READS_DIR
+from norn import data
+from norn.data import CONTRACT, READS, DukSource, FixtureSource, Source, check_contract
+from norn.errors import ExitCode, InputError, ReadGated, ReadUnavailable
+from norn.model import AGGREGATES_V1, AggregatesConfig
+
+SECTORS = AggregatesConfig(sectors=True)
+LINEAGE_KEYS = {"read", "relations", "sources", "read_at", "fafnir_version", "args"}
+
+
+@pytest.fixture(scope="module")
+def source() -> FixtureSource:
+    return FixtureSource(READS_DIR)
+
+
+def _call(src: Any, name: str) -> data.Read:
+    """Each read with arguments that cover the fixture."""
+    lo, hi = date(2022, 1, 3), date(2025, 1, 31)
+    method = getattr(src, name)
+    if name == "treasury_curve":
+        return method(lo, hi, as_of=hi)  # type: ignore[no-any-return]
+    if name == "statements":
+        return method(["shares_outstanding"], lo, hi)  # type: ignore[no-any-return]
+    if name == "delisting_returns":
+        return method([1005, 1006], lo, hi)  # type: ignore[no-any-return]
+    if name == "classification":
+        return method(SECTORS)  # type: ignore[no-any-return]
+    return method(lo, hi)  # type: ignore[no-any-return]
+
+
+def test_the_registry_names_every_read_once_and_every_source_serves_it() -> None:
+    """A read added to a Source without READS (or the reverse) fails here, so the
+    leakage test, which enumerates READS, cannot miss an input path."""
+    names = [r.name for r in READS]
+    assert len(names) == len(set(names))
+    protocol = {
+        n for n, _ in inspect.getmembers(Source, inspect.isfunction) if not n.startswith("_")
+    }
+    assert protocol == set(names)
+    for cls in (DukSource, FixtureSource):
+        public = {
+            n
+            for n, _ in inspect.getmembers(cls, inspect.isfunction)
+            if not n.startswith("_") and n not in ("table", "replace")
+        }
+        assert public == set(names), cls
+    for spec in READS:
+        assert spec.name in CONTRACT
+        assert set(spec.dated_by) <= set(CONTRACT[spec.name]), spec.name
+
+
+@pytest.mark.parametrize("name", [r.name for r in READS])
+def test_every_fixture_read_meets_its_contract_and_carries_lineage(
+    source: FixtureSource, name: str
+) -> None:
+    read = _call(source, name)
+    check_contract(name, read.table)
+    assert read.table.num_rows > 0, name
+    assert set(read.lineage) >= LINEAGE_KEYS, name
+    spec = next(r for r in READS if r.name == name)
+    assert read.lineage["read"] == spec.duk_read
+
+
+def test_check_contract_refuses_a_missing_or_retyped_column(source: FixtureSource) -> None:
+    prices = source.table("prices")
+    with pytest.raises(InputError, match="missing column total_return") as missing:
+        check_contract("prices", prices.drop_columns(["total_return"]))
+    assert missing.value.exit_code == ExitCode.INPUT
+    retyped = prices.set_column(
+        prices.column_names.index("sessions_spanned"),
+        "sessions_spanned",
+        pc.cast(prices["sessions_spanned"], pa.int64()),
+    )
+    with pytest.raises(InputError, match="sessions_spanned is int64, expected int32"):
+        check_contract("prices", retyped)
+
+
+def test_prices_and_bars_are_filtered_by_date_and_security(source: FixtureSource) -> None:
+    lo, hi = date(2024, 6, 3), date(2024, 6, 28)
+    for name in ("prices", "bars"):
+        t = getattr(source, name)(lo, hi, [1005, 1001]).table
+        assert set(t["security_id"].to_pylist()) == {1001, 1005}
+        days = t["trade_date"].to_pylist()
+        assert min(days) >= lo and max(days) <= hi
+        # 1005's last bar is 2024-06-14: it has nothing after, and is not padded
+        last = max(d for s, d in zip(t["security_id"].to_pylist(), days, strict=True) if s == 1005)
+        assert last == date(2024, 6, 14)
+
+
+def test_a_sub_range_keeps_the_return_from_before_it(source: FixtureSource) -> None:
+    """The first bar of a range still carries its return from the bar before the
+    range, as panel_prices does: a read never invents a first bar."""
+    t = source.prices(date(2024, 4, 12), date(2024, 4, 12), [1012]).table.to_pylist()
+    assert t[0]["prev_trade_date"] == date(2024, 4, 8) and t[0]["sessions_spanned"] == 4
+    assert t[0]["total_return"] is not None
+
+
+def test_the_universe_read_covers_securities_with_a_bar_in_the_range(
+    source: FixtureSource,
+) -> None:
+    t = source.universe(date(2024, 10, 1), date(2024, 12, 31)).table
+    ids = set(t["security_id"].to_pylist())
+    assert 1005 not in ids and 1006 not in ids and 1043 not in ids  # gone before
+    assert 1011 in ids
+
+
+def test_attribute_snapshots_are_the_rows_in_force_on_the_start_and_the_changes_after(
+    source: FixtureSource,
+) -> None:
+    rows = source.attribute_snapshots(date(2024, 8, 1), date(2024, 12, 31), [1045]).table
+    got = [(r["snapshot_date"], r["is_fund"], r["is_etf"]) for r in rows.to_pylist()]
+    # the row recorded 2024-07-01 is in force on 2024-08-01 and dated then
+    assert got == [(date(2024, 8, 1), True, False), (date(2024, 9, 16), False, True)]
+    before = source.attribute_snapshots(date(2024, 1, 2), date(2024, 6, 28), [1045]).table
+    assert before.num_rows == 0  # nothing is inferred before the first snapshot
+
+
+def test_the_curve_as_of_a_date_takes_the_vintage_known_then(source: FixtureSource) -> None:
+    day = date(2024, 5, 15)
+
+    def ten_year(as_of: date) -> list[float]:
+        t = source.treasury_curve(day, day, as_of=as_of).table
+        return [r["value"] for r in t.to_pylist() if r["series_code"] == "DGS10"]
+
+    first, revised = ten_year(date(2024, 5, 17)), ten_year(date(2024, 5, 20))
+    assert len(first) == 1 and len(revised) == 1
+    assert revised[0] == pytest.approx(first[0] + 0.03)
+    assert source.treasury_curve(day, day, as_of=day).table.num_rows == 0  # published next day
+
+
+def test_statements_never_return_a_version_known_only_after_the_range(
+    source: FixtureSource,
+) -> None:
+    t = source.statements(["shares_outstanding"], date(2023, 9, 1), date(2023, 11, 19), [1001])
+    versions = {(r["fiscal_date"], r["version_no"]) for r in t.table.to_pylist()}
+    assert (date(2023, 6, 30), 1) in versions and (date(2023, 6, 30), 2) not in versions
+    later = source.statements(["shares_outstanding"], date(2023, 11, 20), date(2023, 12, 1), [1001])
+    versions = {(r["fiscal_date"], r["version_no"]) for r in later.table.to_pylist()}
+    assert (date(2023, 6, 30), 2) in versions and (date(2023, 6, 30), 1) not in versions
+    split = source.statements(["shares_outstanding"], date(2023, 1, 3), date(2023, 12, 29), [1003])
+    assert split.extras["splits"].to_pylist() == [
+        {"security_id": 1003, "ex_date": date(2023, 6, 15), "split_ratio": 2.0}
+    ]
+
+
+def test_dq_flags_are_error_level_open_or_resolved(source: FixtureSource) -> None:
+    t = source.dq_flags(date(2024, 1, 2), date(2024, 12, 31)).table
+    assert set(t["severity"].to_pylist()) == {"error"}  # 1012's warn-level gap is not one
+    by_security = sorted(set(t["security_id"].to_pylist()))
+    assert by_security == [1007, 1008]
+    resolved = [r for r in t.to_pylist() if r["resolved_at"] is not None]
+    assert [r["security_id"] for r in resolved] == [1008]
+
+
+def test_delisting_returns_are_fus_imputed_rows_only(source: FixtureSource) -> None:
+    read = source.delisting_returns([1005, 1006], date(2024, 1, 2), date(2025, 1, 31))
+    assert read.table.select(["security_id", "date", "total_return"]).to_pylist() == [
+        {"security_id": 1005, "date": date(2024, 6, 17), "total_return": -0.55}
+    ]  # 1006 (merger) has none: its target is pending until fu's return is loaded
+    with pytest.raises(InputError, match="name the delisted securities"):
+        source.delisting_returns(None, date(2024, 1, 2), date(2025, 1, 31))  # type: ignore[arg-type]
+
+
+def test_classification_is_read_only_behind_the_sectors_gate(source: FixtureSource) -> None:
+    with pytest.raises(ReadGated, match="fafnir ADR 0028") as refused:
+        source.classification(AGGREGATES_V1)
+    assert refused.value.exit_code == ExitCode.INPUT
+    assert source.classification(SECTORS).table.num_rows > 0
+
+
+def test_a_range_that_ends_before_it_starts_is_refused(source: FixtureSource) -> None:
+    with pytest.raises(InputError, match="precedes"):
+        source.prices(date(2024, 2, 1), date(2024, 1, 31))
+
+
+# --------------------------------------------------------------------------- DukSource
+
+
+class _Panel:
+    def __init__(self, table: pa.Table, lineage: dict[str, Any], extras: Any = None) -> None:
+        self.table, self.lineage, self.extras = table, lineage, dict(extras or {})
+
+
+class DataSourceError(Exception):
+    """Stands in for duk.datasource.base.DataSourceError (matched by name)."""
+
+
+def _lineage(read: str) -> dict[str, Any]:
+    return {
+        "read": read,
+        "relations": ["mart.x"],
+        "sources": [{"relation": "core.x", "max_ingestion_run_id": 7, "latest_loaded_at": None}],
+        "read_at": "2025-01-31T23:00:00+00:00",
+        "fafnir_version": "3.28.0",
+        "args": {},
+    }
+
+
+@pytest.fixture
+def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str, types.ModuleType]:
+    """fafnir 3.28.0's duk, answering from the fixture."""
+    fafnir = types.ModuleType("fafnir")
+    fafnir.__version__ = "3.28.0"  # type: ignore[attr-defined]
+    duk = types.ModuleType("duk")
+    datasource = types.ModuleType("duk.datasource")
+    panels = types.ModuleType("duk.datasource.panels")
+    db = types.ModuleType("duk.datasource.db")
+    factors = types.ModuleType("duk.datasource.factors")
+
+    def panel(name: str, read: str) -> Any:
+        def fn(*, dsn: str, **kwargs: Any) -> _Panel:
+            assert dsn == "postgresql:///fafnir"
+            table = source.table(name)
+            if kwargs.get("security_ids") is not None:
+                ids = pa.array(kwargs["security_ids"], pa.int64())
+                table = table.filter(pc.is_in(table["security_id"], value_set=ids))
+            extras = {"splits": source.table("splits")} if name == "statements" else None
+            return _Panel(table, _lineage(read), extras)
+
+        return fn
+
+    for name, spec in ((r.name, r) for r in READS):
+        setattr(panels, spec.duk_read, panel(name, spec.duk_read))
+
+    def calendar_days(*, dsn: str, exchange: str, start_date: date, end_date: date) -> list[Any]:
+        assert exchange == "NYSE"
+        t = source.calendar(start_date, end_date).table
+        return [{**r, "session_note": None} for r in t.to_pylist()]
+
+    def factor_specific(*, dsn: str, security_ids: list[int], **kwargs: Any) -> _Panel:
+        whole = source.table("delisting_returns")
+        return _Panel(whole, {"read": "factor_specific", "run_ids": ["x"], "args": kwargs})
+
+    db.calendar_days = calendar_days  # type: ignore[attr-defined]
+    factors.factor_specific = factor_specific  # type: ignore[attr-defined]
+    datasource.panels, datasource.db, datasource.factors = panels, db, factors  # type: ignore[attr-defined]
+    duk.datasource = datasource  # type: ignore[attr-defined]
+    modules = {
+        "fafnir": fafnir,
+        "duk": duk,
+        "duk.datasource": datasource,
+        "duk.datasource.panels": panels,
+        "duk.datasource.db": db,
+        "duk.datasource.factors": factors,
+    }
+    for key, module in modules.items():
+        monkeypatch.setitem(sys.modules, key, module)
+    return modules
+
+
+DSN = "postgresql:///fafnir"
+
+
+def test_duk_source_refuses_a_fafnir_without_panel_bars(
+    fake_duk: dict[str, types.ModuleType],
+) -> None:
+    fake_duk["fafnir"].__version__ = "3.22.4"  # type: ignore[attr-defined]
+    with pytest.raises(InputError, match=r"fafnir 3\.22\.4 lacks reads.*3\.23\.0") as refused:
+        DukSource(DSN)
+    assert refused.value.exit_code == ExitCode.INPUT
+    fake_duk["fafnir"].__version__ = "3.23.0"  # type: ignore[attr-defined]
+    DukSource(DSN)
+
+
+def test_duk_source_refuses_without_duk(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "fafnir", None)
+    with pytest.raises(InputError, match="duk is not installed"):
+        DukSource(DSN)
+
+
+def test_duk_source_passes_duk_lineage_through_and_checks_the_contract(
+    fake_duk: dict[str, types.ModuleType],
+) -> None:
+    src = DukSource(DSN)
+    read = src.prices(date(2024, 1, 2), date(2024, 1, 31), [1001])
+    assert read.lineage == _lineage("panel_prices")
+    assert set(read.table["security_id"].to_pylist()) == {1001}
+
+    def broken(**kwargs: Any) -> _Panel:
+        return _Panel(pa.table({"security_id": pa.array([1], pa.int64())}), _lineage("panel_bars"))
+
+    fake_duk["duk.datasource.panels"].panel_bars = broken  # type: ignore[attr-defined]
+    with pytest.raises(InputError, match="the bars read does not match norn's contract"):
+        src.bars(date(2024, 1, 2), date(2024, 1, 31))
+
+
+def test_duk_refusals_become_input_errors(fake_duk: dict[str, types.ModuleType]) -> None:
+    def refuse(**kwargs: Any) -> _Panel:
+        raise DataSourceError("end date precedes start date")
+
+    fake_duk["duk.datasource.panels"].panel_rates = refuse  # type: ignore[attr-defined]
+    with pytest.raises(InputError, match="duk refused the rates read") as refused:
+        DukSource(DSN).rates(date(2024, 1, 2), date(2024, 1, 31))
+    assert refused.value.exit_code == ExitCode.INPUT
+
+
+def test_duk_source_refuses_the_reads_duk_does_not_serve(
+    fake_duk: dict[str, types.ModuleType],
+) -> None:
+    """Never imitated: no SQL, no other path. The DQ read is to be added to duk, and
+    the curve waits on a lineage block (methodology §3.1)."""
+    src = DukSource(DSN)
+    with pytest.raises(ReadUnavailable, match="no bulk read of the open error-level DQ"):
+        src.dq_flags(date(2024, 1, 2), date(2024, 1, 31))
+    with pytest.raises(ReadUnavailable, match="treasury_rates returns no lineage block"):
+        src.treasury_curve(date(2024, 1, 2), date(2024, 1, 31), as_of=date(2024, 1, 31))
+    assert ReadUnavailable.exit_code == ExitCode.INPUT
+    with pytest.raises(ReadGated):
+        src.classification(AGGREGATES_V1)
+    assert src.classification(SECTORS).table.num_rows > 0
+
+
+def test_duk_source_records_the_calendar_call_and_says_duk_gave_no_lineage(
+    fake_duk: dict[str, types.ModuleType],
+) -> None:
+    read = DukSource(DSN).calendar(date(2024, 1, 1), date(2024, 1, 31))
+    assert read.table.num_rows == 21
+    assert read.lineage["recorded_by"] == "norn" and read.lineage["sources"] == []
+    assert set(read.lineage) >= LINEAGE_KEYS
+
+
+def test_duk_source_keeps_only_fus_imputed_rows(fake_duk: dict[str, types.ModuleType]) -> None:
+    read = DukSource(DSN).delisting_returns([1005], date(2024, 6, 1), date(2024, 6, 30))
+    assert read.table["return_imputed"].to_pylist() == [True]
+    assert read.lineage["run_ids"] == ["x"]

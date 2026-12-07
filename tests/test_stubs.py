@@ -20,9 +20,7 @@ ROOT = Path(norn.__file__).parent
 
 #: The module layout of CLAUDE.md ("Where things go"), every module planned until built.
 STUB_MODULES = [
-    "norn.data",
     "norn.model",
-    "norn.universe",
     "norn.realized",
     "norn.volatility.ewma",
     "norn.volatility.garch",
@@ -75,16 +73,52 @@ def test_generic_evaluation_layer_imports_nothing_from_norn() -> None:
             assert (node.module or "").split(".")[0] != "norn" and node.level == 0
 
 
+REPO = ROOT.parents[1]
+WAREHOUSE = {"duk", "fafnir", "psycopg", "psycopg2", "sqlalchemy"}
+
+
+def _imports(tree: ast.AST) -> list[tuple[ast.AST, str]]:
+    found: list[tuple[ast.AST, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [(node, a.name) for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            found.append((node, node.module or ""))
+    return found
+
+
 def test_only_norn_data_imports_duk() -> None:
-    """ADR 0006: the warehouse is read through duk, and only in norn.data."""
-    for path in ROOT.rglob("*.py"):
+    """ADR 0006: the warehouse is read through duk, and only in norn.data.
+
+    The package, the scripts and the tests are all held to it: the golden fixture's
+    generator writes files and the tests fake duk in sys.modules, so neither imports it.
+    """
+    paths = [
+        *ROOT.rglob("*.py"),
+        *(REPO / "scripts").rglob("*.py"),
+        *(REPO / "tests").rglob("*.py"),
+    ]
+    assert len(paths) > 20
+    for path in paths:
         if path == ROOT / "data.py":
             continue
-        for node in ast.walk(ast.parse(path.read_text())):
-            names: list[str] = []
-            if isinstance(node, ast.Import):
-                names = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                names = [node.module or ""]
-            for name in names:
-                assert name.split(".")[0] not in {"duk", "fafnir", "psycopg"}, (path, name)
+        for _, name in _imports(ast.parse(path.read_text())):
+            assert name.split(".")[0] not in WAREHOUSE, (path, name)
+
+
+def test_norn_data_imports_duk_only_when_reading() -> None:
+    """norn.data imports duk inside DukSource, so norn imports on a host without it."""
+    tree = ast.parse((ROOT / "data.py").read_text())
+    top_level = {id(node) for node in tree.body}
+    warehouse = [(n, name) for n, name in _imports(tree) if name.split(".")[0] in WAREHOUSE]
+    assert warehouse, "norn.data reads nothing through duk"
+    for node, name in warehouse:
+        assert id(node) not in top_level, name
+
+
+def test_unbuilt_universe_inputs_still_raise() -> None:
+    """The universe is built (VM-A4); the pending-input exclusion waits on VM-A8."""
+    from norn.universe import pending_inputs
+
+    with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
+        pending_inputs()
