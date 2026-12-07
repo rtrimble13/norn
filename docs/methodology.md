@@ -505,8 +505,18 @@ stationarity under κ; the Hessian; the state finite. Anything else is an error.
 φ in (`phi_cap`, 1) is accepted and flagged (§6.6). An unaccepted refit follows ADR 0005:
 (1) the previous accepted parameters, if at most `fallback_max_age_months` (3) old, are
 carried forward and filtered; else (2) the EWMA state is served under the challenger's
-series; else (3) no value. Rows under (1) or (2) carry `fallback` and the reason. HAR's
-own cases are in §6.8.
+series; else (3) no value. Rows under (1) or (2) carry `fallback`, the reason code, the
+step and a reason string; rows under (3) are absent and counted under the refused refit's
+code. The age in (1) is counted in calendar months, from the month of the carried
+parameters' `training_end` to the month of the refused refit: parameters fitted at the end
+of January are carried at the April refit and not at the May one *(made exact at
+A4-10)*. A failure no check names (`UnknownFitFailure`, or any other exception from a fit)
+is an error (exit 1), never a fallback. HAR's own cases are in §6.8.
+
+The stale-price check (§3.4, `stale_input` in the table) is not built: no fit refuses on
+it and `stale_input` is not in ADR 0005's list (`norn.errors.FallbackReason`), so adding it
+is a release with an ADR 0005 amendment. Until then a window with a stale run is fitted,
+and its realized estimates are flagged (§3.4) *(stated at A4-10; open)*.
 
 ### 6.8 HAR-RV (Corsi 2009)
 
@@ -549,9 +559,11 @@ non-finite is never clipped**: that origin and horizon take the EWMA state, flag
 `nonpositive_forecast`. At a daily origin, a bar without a range in a range window is
 refused `no_range`, and a row that cannot be formed (no valid return on the origin, or
 more than `har_lags_missing_max` monthly lags missing) is refused `lags_missing`, a
-HAR-local code that is not in ADR 0005's list: whether that origin falls back to the
-EWMA state is decided with the fallback rule (A4-10). HAR has no distribution, so no VaR
-or ES in v1.
+HAR-local code that is not in ADR 0005's list. Both have no value and no fallback: the
+row is absent and counted under its code. For `lags_missing` that is the most
+conservative reading, built at A4-10 for the owner to confirm; the alternative, the EWMA
+state under a new fallback code, is named in ADR 0005's A4-10 amendment *(made exact at
+A4-10; owner to confirm)*. HAR has no distribution, so no VaR or ES in v1.
 
 Q6 lets HAR start at 63 sessions; with 22 monthly lags and the first row allowed its one
 missing lag, that window gives 42 rows at h = 1, 38 at h = 5 and 22 at h = 21, so
@@ -569,6 +581,21 @@ parameters (§6.4). Before the first month-end with 504 valid returns, GARCH-fam
 are served by the fallback rule (`short_history`) from the EWMA state once it
 exists. Forecast origins start 2001-01-02; earlier fits only supply state. A test asserts
 `training_end ≤ origin` on every stored row (ADR 0005).
+
+*(Made exact at A4-10.)* A month-end is read from the published XNYS calendar, so a month
+whose last weekday is a holiday ends on the session before it (2024-03-28, before Good
+Friday). The window is the `fit_window_max` sessions ending at t_m, whatever their
+validity; a security's refits begin with its first bar. A run starting a security cold
+replays the EWMA recursion from its first bar (or `realized_start`) and the refits of the
+`fallback_max_age_months` month-ends before the one in force at its first origin, so its
+first origins see the parameters a longer run would; inputs too short for that, or for a
+refit's window, are refused (exit 3), never computed short. A run over [a, m], m a
+month-end, hands its final state (EWMA, the GARCH filter state, the last accepted
+parameters and HAR's coefficients) to a run over (m, b], and the two equal one run over
+[a, b] exactly. HAR's stored month-end values at 63, 126 and 252 sessions are V_HAR(h) as
+§6.8 defines it; §6.6 blends 126 and 252 toward V̄ (§6.10), which is not built yet, so the
+walk-forward output carries them unblended and the writer (VM-A6) must apply the blend
+(`norn.volatility.har.blended_horizon_variance`) before storing them.
 
 ### 6.10 The long-run anchor V̄ and its peer shrinkage
 

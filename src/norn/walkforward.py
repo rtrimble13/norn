@@ -6,7 +6,11 @@ origin, for the volatility state of every model: EWMA, GARCH-t and GJR-skew-t st
 σ²_{t+1|t}, HAR its 1-, 5- and 21-session values. A **month-end** is the month's last
 XNYS session, read from the calendar (the published schedule, known in advance); the
 stored horizons of 63 sessions and more (HAR's 63, 126 and 252) are produced on
-month-end origins only.
+month-end origins only. Their value is the regression's V_HAR(h), **before** §6.6's
+blend toward V̄: at 63 the blend weight is zero and the value is final; at 126 and 252
+it is not: :func:`norn.volatility.har.blended_horizon_variance` needs V̄ (§6.10), which
+is not built yet. The writer (VM-A6) must not store these two as the forecast until it
+is.
 
 **Refits** (decision 3; §6.9). GARCH-t, GJR-skew-t and HAR are refitted on each
 month-end t_m, on the most recent ``fit_window_max`` (2,520) sessions ending at t_m
@@ -356,6 +360,9 @@ _COLD_HAR = HarState(Regime.ABSENT, None, HarRefusal.SHORT_HISTORY.value, _COLD_
 # The output
 # ---------------------------------------------------------------------------------------
 
+#: One served value per row: σ²_{t+1|t} for EWMA and GARCH (horizon 1); for HAR the
+#: cumulative variance V_HAR(h) over h sessions, unblended (h = 126 and 252 still need
+#: §6.6's blend toward V̄, §6.10, not built: see the module docstring).
 ROWS_SCHEMA = pa.schema(
     [
         ("origin", pa.date32()),

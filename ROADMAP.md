@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -283,10 +283,14 @@ from a released fafnir.
 - Goal: daily origins, month-end refits and the recorded fallback, in one place.
 - RV-IDs: RV2, RV9. ADRs: 0005. Blocked by: A4-6, A4-7, A4-8.
 - Acceptance:
-  - [ ] daily origins for state; month-end origins for stored horizons; refits on the month's last session
-  - [ ] every stored forecast has `training_end ≤ origin`; a planted violation is refused (exit 4)
-  - [ ] fallback steps 1–3 of ADR 0005 with `fallback_max_age_months` from the configuration; each fallback row carries its code and reason
-  - [ ] an unknown failure is an error (exit 1), never mapped to the nearest reason code
+  - [x] daily origins for state; month-end origins for stored horizons; refits on the month's last session
+  - [x] every stored forecast has `training_end ≤ origin`; a planted violation is refused (exit 4)
+  - [x] fallback steps 1–3 of ADR 0005 with `fallback_max_age_months` from the configuration; each fallback row carries its code and reason
+  - [x] an unknown failure is an error (exit 1), never mapped to the nearest reason code
+  (0.7.0: `norn.walkforward`, typed results sorted by origin, security, model and
+  horizon, with chunk invariance on the golden fixture through an explicit state
+  handoff; HAR's `lags_missing` is absent and counted, with no fallback, pending the
+  owner's confirmation in ADR 0005's A4-10 amendment; the artifact is VM-A6's)
 
 **A4-11 — Synthetic recovery tests** ([norn#15](https://github.com/rtrimble13/norn/issues/15))
 - Labels: `op-forecasts`, `milestone:VM-A4`

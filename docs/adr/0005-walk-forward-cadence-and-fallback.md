@@ -158,3 +158,38 @@ condition is HAR's own, `lags_missing` in `norn.errors.HarRefusal`, and is **not
 this list: whether such an origin is served from the EWMA state, and under which code,
 is decided with the fallback rule's implementation (A4-10), not mapped to the nearest
 code here. The list is `norn.errors.FallbackReason`.
+
+## Amendment (VM-A4, A4-10, 2026-12-07): the fallback rule as built, and `lags_missing`
+
+The walk-forward driver (`norn.walkforward`) builds decisions 1–6 and 9. Four points
+the text above left open are fixed there:
+
+- **The age in step 1** is counted in calendar months, from the month of the carried
+  parameters' `training_end` to the month of the refused refit. Parameters are carried
+  when that count is at most `fallback_max_age_months` (3 in version 1): parameters
+  fitted at the end of January are carried at the April refit and not at the May one.
+- **Step 3** is per row. A GARCH-family origin with no EWMA state (short of
+  `history_min_ewma_har`, or a non-finite state) is absent and counted under the
+  refused refit's code, `short_history` before any refit has run. A HAR origin is
+  absent and counted when HAR gives no value (`short_history`, `no_range` at a daily
+  origin, `lags_missing`), and under step 3 when its step 2 finds no EWMA state.
+- **Every row produced under step 1 or 2** carries a human-readable reason string beside
+  its code (which refit was refused, which parameters were carried, how old), and the
+  step itself.
+- **An unknown failure** (`UnknownFitFailure`, an unnamed `HarRefusal`, or any other
+  exception from a fit) propagates as exit 1. The driver also applies decision 4's check
+  to its own rows (exit 4), and the writer (VM-A6) will apply it again.
+
+**`lags_missing` — owner to confirm.** A HAR origin whose regressor row cannot be
+formed (no valid return on the origin, or more than `har_lags_missing_max` monthly lags
+missing) is built in the most conservative reading: the origin has **no HAR value**,
+the row is absent and counted under `lags_missing`, and **no fallback is served**. The
+fallback rule is for a refit that is not accepted, and at such an origin the refit was
+accepted. No code is added to the closed list.
+
+The alternative is to serve the origin from the EWMA state (step 2) under a new
+fallback code, `lags_missing`, which would join `norn.errors.FallbackReason` and the
+contract in a release. That serves more rows, and every one of them is flagged, but it
+gives HAR's series EWMA values on exactly the sessions where the input is thinnest. The
+owner decides. Either way is a model-configuration choice, and changing it after a model
+version is published is a new model version (ADR 0008).

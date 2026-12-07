@@ -7,6 +7,45 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+The walk-forward driver and the fallback rule (roadmap milestone VM-A4, issue A4-10,
+norn#14). Nothing here changes a model version, since none is published yet.
+
+- `norn.walkforward`: daily origins for every model's state, month-end origins (the
+  month's last XNYS session, from the published calendar) for HAR's 63-, 126- and
+  252-session values, and month-end refits of GARCH-t, GJR-skew-t and HAR on the most
+  recent 2,520 sessions (504 valid returns for GARCH), with the fixed-parameter filter
+  between them. Every parameter set records `training_start` and `training_end`; a
+  forecast at t uses the latest refit on or before t. ADR 0005's fallback rule: (1) the
+  last accepted parameters carried forward while at most `fallback_max_age_months` (3)
+  calendar months old, (2) the EWMA state under the challenger's series, (3) no value,
+  absent and counted. Every fallback row carries its step, its code and a reason
+  string. `UnknownFitFailure`, or any other exception from a fit, is exit 1; it is
+  never mapped to a code. `check_integrity` refuses `training_end` after the origin,
+  and fallback rows that break the rule (exit 4); the driver applies it to its own
+  output. Results are typed pyarrow tables sorted by origin, security, model and
+  horizon (rows, absences, refits, parameters, HAR coefficients), with no artifact
+  (VM-A6). A run hands its final state (`WalkForwardState`) to the next, and two
+  chunks split at a month-end equal one run, to the bit, on the golden fixture.
+- HAR's `lags_missing` at an origin is absent and counted, with no fallback: the most
+  conservative reading, for the owner to confirm (ADR 0005, A4-10 amendment, which
+  names the alternative). `no_range` at a daily origin is absent and counted too.
+- HAR's month-end values at 126 and 252 sessions are V_HAR(h), before §6.6's blend
+  toward V̄, which is not built yet (§6.10); the writer must apply it (methodology §6.9).
+- `norn.model.WalkForwardConfig` and `WALK_FORWARD_V1`: the walk-forward's numbers in
+  one place, checked for agreement across the GARCH, HAR, realized and universe
+  configurations. `norn.model.configuration()` now names VM-A6, where a model
+  version's whole configuration is assembled.
+- `norn.universe.types_by_session` and `norn.realized.per_security` are public, for the
+  driver.
+- Fix: a HAR value no longer depends on which other origins are computed with it. The
+  values were a matrix product, whose summation order BLAS chooses by the matrix's size,
+  so the same origin could differ in the last bit between a one-month and a one-year
+  run. Each value is now summed term by term in a fixed order. **Numbers move** in the
+  last bit at most.
+- Methodology §6.7–§6.9 made exact at A4-10: the age in calendar months, HAR's
+  absences, the cold start and the chunk handoff. §6.7 now states that the stale-price
+  refusal (`stale_input`) is not built and not in ADR 0005's list.
+
 ## [0.6.0] - 2026-12-07
 
 - The return screen takes a bad print's reversal with it (norn#51, decided by the owner
