@@ -31,8 +31,10 @@ norn#14). Nothing here changes a model version, since none is published yet.
 - HAR's `lags_missing` at an origin is absent and counted, with no fallback: the most
   conservative reading, for the owner to confirm (ADR 0005, A4-10 amendment, which
   names the alternative). `no_range` at a daily origin is absent and counted too.
-- HAR's month-end values at 126 and 252 sessions are V_HAR(h), before §6.6's blend
-  toward V̄, which is not built yet (§6.10); the writer must apply it (methodology §6.9).
+- HAR serves 1, 5, 21 and 63 sessions only. At 126 and 252 §6.6 blends toward V̄
+  (§6.10), which is not built (norn#55): those regressions are fitted and their
+  coefficients kept, but no value is served, since the unblended one would be a
+  plausible wrong forecast (`norn.walkforward.served_har_horizons`).
 - `norn.model.WalkForwardConfig` and `WALK_FORWARD_V1`: the walk-forward's numbers in
   one place, checked for agreement across the GARCH, HAR, realized and universe
   configurations. `norn.model.configuration()` now names VM-A6, where a model
@@ -46,7 +48,7 @@ norn#14). Nothing here changes a model version, since none is published yet.
   last bit at most.
 - Methodology §6.7–§6.9 made exact at A4-10: the age in calendar months, HAR's
   absences, the cold start and the chunk handoff. §6.7 now states that the stale-price
-  refusal (`stale_input`) is not built and not in ADR 0005's list.
+  refusal (`stale_input`) is not built and not in ADR 0005's list (norn#56).
 
 ## [0.6.0] - 2026-12-07
 

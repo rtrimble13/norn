@@ -341,6 +341,24 @@ nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
   - [ ] wall time and peak memory recorded in `docs/performance-budgets.md` against the budget
   - [ ] the month-end refit night and an ordinary night measured separately
 
+**A4-15 — V̄, the long-run anchor, and the blend above 63 sessions** ([norn#55](https://github.com/rtrimble13/norn/issues/55))
+- Labels: `op-forecasts`, `milestone:VM-A4`
+- Goal: §6.10's V̄ per security and month-end, so §6.6's blend can serve HAR's 126 and 252 and GARCH's stored horizons above 63.
+- RV-IDs: RV1. ADRs: 0005. Blocked by: A4-9 (the size buckets), A4-10. Found at A4-10.
+- Acceptance:
+  - [ ] V̄ from §6.10 in one function, its refusals counted; a hand-built peer median, kurtosis clamp, τ² and intensity
+  - [ ] HAR's 126 and 252 and GARCH's stored horizons above 63 served through the blend; until then none is served (0.7.0)
+  - [ ] in the leakage test (A4-12)
+
+**A4-16 — The stale-price refusal in the fits** ([norn#56](https://github.com/rtrimble13/norn/issues/56))
+- Labels: `op-forecasts`, `milestone:VM-A4`
+- Goal: a fit whose window holds more than `stale_run_max` consecutive zero returns is refused `stale_input` (§3.4, §6.7).
+- RV-IDs: RV1, RV9. ADRs: 0005 (an amendment adds the code). Blocked by: A4-10. Found at A4-10.
+- Acceptance:
+  - [ ] `stale_input` in ADR 0005's list and `FallbackReason`
+  - [ ] GARCH-t, GJR-skew-t and HAR refuse such a refit, and the fallback rule applies; a run of 10 is fitted, a run of 11 refused
+  - [ ] before any model version is published (it changes computed values)
+
 ### VM-A5 — Returns and CMAs
 
 Scope: the security-return benchmarks, asset-class proxies, the CMAs with stated

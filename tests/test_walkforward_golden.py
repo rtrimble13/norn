@@ -67,7 +67,21 @@ def test_the_run_covers_every_origin_and_model(full: W.WalkForwardResult) -> Non
     har = rows.filter(pc.equal(rows["model"], "har"))
     month_end = har.filter(pc.greater_equal(har["horizon"], 63))
     assert set(month_end["origin"].to_pylist()) <= set(full.origins.month_end)
-    assert set(month_end["horizon"].to_pylist()) == {63, 126, 252}
+    assert set(month_end["horizon"].to_pylist()) == {63}
+
+
+def test_no_har_value_is_served_where_the_blend_toward_v_bar_applies(
+    full: W.WalkForwardResult,
+) -> None:
+    """§6.6: above ``blend_start_h`` a HAR forecast is blended toward V̄ (§6.10), which is
+    not built (norn#55). The regression's unblended value would be a plausible wrong
+    number, so 126 and 252 are fitted, their coefficients kept, and nothing served."""
+    assert W.served_har_horizons(W.WALK_FORWARD_V1) == (1, 5, 21, 63)
+    for table in (full.rows, full.absent):
+        har = table.filter(pc.equal(table["model"], "har"))
+        assert set(har["horizon"].to_pylist()) <= {1, 5, 21, 63}
+    fitted = set(full.har_coefficients["horizon"].to_pylist())
+    assert {126, 252} <= fitted
 
 
 def test_training_end_is_on_or_before_the_origin_on_every_row(full: W.WalkForwardResult) -> None:

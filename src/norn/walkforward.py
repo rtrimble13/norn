@@ -5,12 +5,12 @@ fallback rule (ADR 0005 decisions 1-6 and 9; methodology §6.7-§6.9).
 origin, for the volatility state of every model: EWMA, GARCH-t and GJR-skew-t store
 σ²_{t+1|t}, HAR its 1-, 5- and 21-session values. A **month-end** is the month's last
 XNYS session, read from the calendar (the published schedule, known in advance); the
-stored horizons of 63 sessions and more (HAR's 63, 126 and 252) are produced on
-month-end origins only. Their value is the regression's V_HAR(h), **before** §6.6's
-blend toward V̄: at 63 the blend weight is zero and the value is final; at 126 and 252
-it is not: :func:`norn.volatility.har.blended_horizon_variance` needs V̄ (§6.10), which
-is not built yet. The writer (VM-A6) must not store these two as the forecast until it
-is.
+stored horizons of 63 sessions and more are produced on month-end origins only. HAR
+serves only the horizons whose §6.6 blend weight is zero (:func:`served_har_horizons`:
+1, 5, 21 and 63), whose value is final. Above them the forecast is the regression's
+V_HAR(h) blended toward V̄ (§6.10), which is not built (norn#55): HAR's 126 and 252 are
+still refitted at each month-end and their coefficients kept, but no value is served,
+so no unblended number can be stored as a forecast.
 
 **Refits** (decision 3; §6.9). GARCH-t, GJR-skew-t and HAR are refitted on each
 month-end t_m, on the most recent ``fit_window_max`` (2,520) sessions ending at t_m
@@ -351,6 +351,17 @@ class WalkForwardState:
     series: Mapping[int, SeriesState]
 
 
+def served_har_horizons(config: WalkForwardConfig) -> tuple[int, ...]:
+    """HAR's horizons that are served: those whose §6.6 blend weight toward V̄ is zero.
+
+    Above ``blend_start_h`` the forecast is V_HAR(h) blended toward V̄ (§6.10), which is
+    not built (norn#55); the regression's unblended value would be a plausible, wrong
+    forecast, so those horizons are fitted and their coefficients kept, and nothing is
+    served at them until V̄ is.
+    """
+    return tuple(h for h in config.har.horizons if H.blend_weight(h, config.garch) == 0.0)
+
+
 _COLD_DETAIL = "no refit with data on or before the origin"
 _COLD_GARCH = GarchState(Regime.EWMA, None, None, FallbackReason.SHORT_HISTORY, _COLD_DETAIL)
 _COLD_HAR = HarState(Regime.ABSENT, None, HarRefusal.SHORT_HISTORY.value, _COLD_DETAIL)
@@ -361,8 +372,8 @@ _COLD_HAR = HarState(Regime.ABSENT, None, HarRefusal.SHORT_HISTORY.value, _COLD_
 # ---------------------------------------------------------------------------------------
 
 #: One served value per row: σ²_{t+1|t} for EWMA and GARCH (horizon 1); for HAR the
-#: cumulative variance V_HAR(h) over h sessions, unblended (h = 126 and 252 still need
-#: §6.6's blend toward V̄, §6.10, not built: see the module docstring).
+#: cumulative variance V_HAR(h) over h sessions, at the horizons of
+#: :func:`served_har_horizons` only (no blend applies to them, §6.6).
 ROWS_SCHEMA = pa.schema(
     [
         ("origin", pa.date32()),
@@ -992,7 +1003,7 @@ class _Walk:
         at_me = at[self.month_end[at]]
         hcfg = self.config.har
         groups: dict[int, tuple[H.HarFit, list[int]]] = {}
-        for h in hcfg.horizons:
+        for h in served_har_horizons(self.config):
             idx = at if h in hcfg.har_horizons_daily else at_me
             if idx.size == 0:
                 continue

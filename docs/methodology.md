@@ -516,7 +516,7 @@ is an error (exit 1), never a fallback. HAR's own cases are in §6.8.
 The stale-price check (§3.4, `stale_input` in the table) is not built: no fit refuses on
 it and `stale_input` is not in ADR 0005's list (`norn.errors.FallbackReason`), so adding it
 is a release with an ADR 0005 amendment. Until then a window with a stale run is fitted,
-and its realized estimates are flagged (§3.4) *(stated at A4-10; open)*.
+and its realized estimates are flagged (§3.4) *(stated at A4-10; open, norn#56)*.
 
 ### 6.8 HAR-RV (Corsi 2009)
 
@@ -592,10 +592,11 @@ first origins see the parameters a longer run would; inputs too short for that, 
 refit's window, are refused (exit 3), never computed short. A run over [a, m], m a
 month-end, hands its final state (EWMA, the GARCH filter state, the last accepted
 parameters and HAR's coefficients) to a run over (m, b], and the two equal one run over
-[a, b] exactly. HAR's stored month-end values at 63, 126 and 252 sessions are V_HAR(h) as
-§6.8 defines it; §6.6 blends 126 and 252 toward V̄ (§6.10), which is not built yet, so the
-walk-forward output carries them unblended and the writer (VM-A6) must apply the blend
-(`norn.volatility.har.blended_horizon_variance`) before storing them.
+[a, b] exactly. HAR's stored month-end value at 63 sessions is V_HAR(63) as §6.8 defines
+it, final since its §6.6 blend weight is zero. At 126 and 252 §6.6 blends V_HAR(h) toward
+V̄ (§6.10), which is not built (norn#55): the regressions are fitted and their coefficients
+kept, but **no value is served** at those horizons, since the unblended one would be a
+plausible wrong forecast (`norn.walkforward.served_har_horizons`) *(made exact at A4-10)*.
 
 ### 6.10 The long-run anchor V̄ and its peer shrinkage
 

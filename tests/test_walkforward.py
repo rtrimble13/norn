@@ -403,7 +403,9 @@ def test_har_singular_design_carries_then_falls_back(monkeypatch: pytest.MonkeyP
         assert (r["fallback_step"], r["fallback_reason"]) == (2, "singular_design")
         assert r["value"] == h * ewma[date(2024, 5, 31)]["value"] and r["training_end"] is None
         assert not rows[date(2024, 6, 28)]["fallback"]
-    for h in (63, 126, 252):
+    for h in (126, 252):  # above the blend start: fitted, never served (norn#55)
+        assert not _rows(result, "har", h)
+    for h in (63,):
         rows = _rows(result, "har", h)
         assert set(rows) == set(W.month_ends(CAL, START, END))
         assert rows[date(2024, 4, 30)]["fallback_step"] == 1
