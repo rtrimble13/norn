@@ -236,3 +236,37 @@ def test_planted_gjr_skewt_fit_is_nonstationary_at_every_refit() -> None:
         kappa = SkewStudent().partial_moment(2, 0.0, np.array([p["eta"], p["lambda"]]))
         phi = p["alpha[1]"] + p["beta[1]"] + p["gamma[1]"] * kappa
         assert phi >= 1.0, (end, phi)
+
+
+def _session_returns(security_id: int, end: date) -> tuple[np.ndarray, np.ndarray]:
+    """Every session of ``security_id`` to ``end``, with its valid excess log return or
+    NaN: the input :func:`norn.volatility.garch.fit` takes (methodology §3.2, §6.3)."""
+    rf = dict(
+        zip(read("rates")["date"].to_pylist(), read("rates")["rf_return"].to_pylist(), strict=True)
+    )
+    sessions, values = [], []
+    for r in rows("prices", security_id):
+        d = r["trade_date"]
+        if d > end:
+            continue
+        tr = r["total_return"]
+        ok = tr is not None and r["sessions_spanned"] == 1 and -1.0 < tr <= 5.0
+        ok = ok and rf.get(d) is not None
+        sessions.append(np.datetime64(d, "D"))
+        values.append(np.log1p(tr) - np.log1p(rf[d]) if ok else np.nan)
+    return np.asarray(values, dtype=np.float64), np.asarray(sessions, dtype="datetime64[D]")
+
+
+def test_norns_own_fit_refuses_the_planted_series_as_nonstationary() -> None:
+    """The planted failure is refused by norn's fit, not only by ``arch`` alone: at every
+    month-end refit the GJR-skew-t fit of 1009 is a ``RejectedFit`` with reason
+    ``nonstationary`` (ADR 0005; methodology §6.7)."""
+    from norn.errors import FallbackReason
+    from norn.model import GARCH_V1
+    from norn.volatility import garch
+
+    for end in _month_ends(nyse_sessions(FIRST, LAST)):
+        x, s = _session_returns(1009, end)
+        result = garch.fit(garch.Family.GJR_SKEWT, x, s, GARCH_V1)
+        assert isinstance(result, garch.RejectedFit), end
+        assert result.reason is FallbackReason.NONSTATIONARY, (end, result.reason, result.detail)

@@ -7,6 +7,8 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 The data layer, the golden fixture and the coverage universe (roadmap milestone VM-A4,
 issues A4-1 to A4-3). No forecast is computed yet.
 

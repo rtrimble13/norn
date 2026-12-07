@@ -251,3 +251,12 @@ def test_two_bars_on_one_session_are_refused() -> None:
 def test_an_inverted_range_is_refused() -> None:
     with pytest.raises(InputError):
         coverage(FixtureSource(READS_DIR), END, START)
+
+
+def test_the_universe_counts_history_over_the_garch_fit_window() -> None:
+    """A security counted as covered for GARCH is one the fit can accept: the universe's
+    window and minimum are the volatility configuration's (methodology §6.9)."""
+    from norn.model import GARCH_V1, UNIVERSE_V1
+
+    assert UNIVERSE_V1.history_window == GARCH_V1.fit_window_max
+    assert UNIVERSE_V1.history_min_garch == GARCH_V1.history_min_garch

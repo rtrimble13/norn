@@ -15,6 +15,13 @@ from typing import Literal, NoReturn
 
 from norn._planned import planned
 
+#: The GARCH fit window and the history a fit needs (methodology §6.9, Appendix A):
+#: one number each, read by both the coverage universe and the volatility
+#: configuration, so the security counted as covered for GARCH is the one the fit
+#: accepts. A model file that sets them must set both sections alike (VM-A6).
+FIT_WINDOW_MAX = 2520
+HISTORY_MIN_GARCH = 504
+
 
 def configuration() -> NoReturn:
     """Planned: the model configuration (VM-A4, norn#14)."""
@@ -75,16 +82,16 @@ class UniverseConfig:
     history_min_ewma_har: int = 63
     #: Valid one-session returns a GARCH-family fit needs in its window
     #: (``history_min_garch``).
-    history_min_garch: int = 504
+    history_min_garch: int = HISTORY_MIN_GARCH
     #: Sessions since the first bar a security-return benchmark needs
     #: (``history_min_returns``; its 12 monthly returns are counted with the benchmarks
     #: at VM-A5).
     history_min_returns: int = 252
     #: The sessions, ending at the origin, over which valid returns are counted: the
     #: fit window (``fit_window_max``, §6.9). A security whose first bar precedes it is
-    #: credited only with the valid returns inside it. It must equal the GARCH fit
-    #: window, which is the same number in the volatility configuration.
-    history_window: int = 2520
+    #: credited only with the valid returns inside it. It is the GARCH fit window,
+    #: :data:`FIT_WINDOW_MAX`, which the volatility configuration reads too.
+    history_window: int = FIT_WINDOW_MAX
 
 
 #: The version-1 universe configuration.
@@ -195,8 +202,8 @@ class GarchConfig:
 
 #: Version 1 (methodology Appendix A). ``us_vol_v1@1`` adopts these at VM-A6.
 GARCH_V1 = GarchConfig(
-    fit_window_max=2520,
-    history_min_garch=504,
+    fit_window_max=FIT_WINDOW_MAX,
+    history_min_garch=HISTORY_MIN_GARCH,
     fit_scale=100.0,
     fit_maxiter=1000,
     param_cov_type="robust",  # arch's default, the covariance §6.7 and §10 read
