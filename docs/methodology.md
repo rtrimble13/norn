@@ -1050,8 +1050,8 @@ recommendation and is never published as one.
 | `ewma_lambda` | 0.94 | def, vol | §5.3, §6.2 | RiskMetrics daily; the catalog's value |
 | `ewma_seed_n` | 63 | def, vol | §5.3 | the EWMA history floor (Q6) |
 | `yz_alpha` | 1.34 | def | §5.4 | Yang–Zhang's k = 0.34/(α + (n+1)/(n−1)), i.e. (α − 1)/(α + (n+1)/(n−1)) |
-| `range_degenerate_max_share` | 0.10 | def | §3.6, §5.4 | ADR 0004 decision 3's limit, named at A4-4: 1 − `min_valid_fraction`, and `har_degenerate_switch`'s value, as the ADR applies the same rule to HAR |
-| `bar_match_tol` | 10⁻⁹ | def | §3.6 | both reads describe one bar; the text's number, named at A4-4 |
+| `range_degenerate_max_share` | 0.10 | def | §3.6, §5.4 | ADR 0004 decision 3's limit, named at A4-4: 1 − `min_valid_fraction`, and `har_degenerate_switch`'s value, as the ADR applies the same rule to HAR; confirmed by the owner, 2026-12-07 |
+| `bar_match_tol` | 10⁻⁹ | def | §3.6 | both reads describe one bar; the text's number, named at A4-4; confirmed by the owner, 2026-12-07 |
 | `history_min_ewma_har` | 63 | vol | §4.1 | Q6 |
 | `history_min_garch` | 504 | vol | §4.1, §6.9 | Q6, Q8 |
 | `history_min_returns` | 252 sessions, 12 months | ret | §4.1, §7 | ADR 0004 |
