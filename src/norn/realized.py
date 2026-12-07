@@ -86,6 +86,7 @@ Reading the methodology literally where it leaves room (each reported with A4-4)
 
 from __future__ import annotations
 
+import bisect
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -683,7 +684,7 @@ def realized(
     )
     if not sessions:
         raise InputError(f"realized: no XNYS session from {lo} to {end}")
-    first_origin = int(np.searchsorted(np.array(sessions, dtype="datetime64[D]"), start))
+    first_origin = bisect.bisect_left(sessions, start)
     bars_lo = sessions[max(0, first_origin - (max(config.windows) - 1))]
     prices = source.prices(sessions[0], end, ids)
     rates = source.rates(sessions[0], end)
