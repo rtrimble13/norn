@@ -7,6 +7,34 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+The realized estimators and the EWMA state (roadmap milestone VM-A4, issues A4-4 and
+A4-5). Realized estimates are definition-versioned; nothing here changes a model
+version, since none is published yet.
+
+- `norn.realized`: on every origin and covered security, trailing total and excess log
+  returns over 1, 3, 6, 12, 36 and 60 months; close-to-close variance over 21, 63 and
+  252 sessions; the EWMA state; Parkinson and Yang–Zhang over 21 and 63 sessions; and
+  downside semideviation over 63 and 252, each per methodology §5 from fafnir's one
+  total return and stored as variance per session. A refused value is null and its
+  reason counted (`short_history`, `no_range`, `screened_return`, `return_missing`);
+  every window counts its valid, gap, screened, missing, degenerate, bad-range and
+  mismatched bars, and carries the §3.4 stale flag.
+- Range estimators follow ADR 0004 decision 3: a fund priced at NAV (by its type on the
+  origin) and a window with more than 10% `ohlc_degenerate` bars are refused
+  `no_range`; a stock's one-trade bar is used as printed and counted. Methodology §3.6
+  and §5.4 now say so, and Appendix A names `range_degenerate_max_share` (0.10) and
+  `bar_match_tol` (10⁻⁹).
+- `norn.volatility.ewma`: the EWMA next-session variance, seeded at the 63rd valid
+  return with the mean of x², λ = 0.94, unchanged across sessions without a valid
+  return; `EwmaState` and `advance` for the walk-forward driver, `ewma_path` for a
+  history (the same bits at any run boundary), and the flat term structure
+  V(h) = h·σ²_{t+1|t}.
+- `norn.model`: `EwmaConfig`, `RealizedConfig` and `SESSIONS_PER_YEAR`;
+  `norn.errors.RealizedRefusal`.
+- Tests: each estimator worked by hand from the golden fixture's raw columns, closed
+  forms, the hard cases' refusals, the √λ day-over-day floor of fafnir's
+  `forecast_ewma_floor` on every fixture security, and no look-ahead.
+
 ## [0.3.0] - 2026-12-07
 
 The data layer, the golden fixture and the coverage universe (roadmap milestone VM-A4,
