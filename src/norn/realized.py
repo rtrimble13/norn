@@ -89,7 +89,7 @@ from __future__ import annotations
 import bisect
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import cached_property
 from typing import Any, NoReturn
@@ -117,8 +117,9 @@ FloatArray = NDArray[np.float64]
 BoolArray = NDArray[np.bool_]
 IntArray = NDArray[np.int64]
 
-#: A bar's range, by cause (methodology §3.6). ``NO_BAR`` marks a session without one.
-NO_BAR, RANGE_OK, DEGENERATE, BAD_RANGE, BAR_MISMATCH = -1, 0, 1, 2, 3
+#: A bar's range, by cause (methodology §3.6). ``NO_BAR`` marks a session without one;
+#: ``AGGREGATE`` an aggregate's session, which has no range by definition (§4.3).
+NO_BAR, RANGE_OK, DEGENERATE, BAD_RANGE, BAR_MISMATCH, AGGREGATE = -1, 0, 1, 2, 3, 4
 
 #: The per-window counts, in :attr:`RealizedEstimates.windows`' column order.
 WINDOW_COUNTS = (
@@ -205,6 +206,14 @@ class Returns:
         """x on valid one-session returns, NaN elsewhere: what a daily model and the
         EWMA state see (§3.3: a gap return updates nothing)."""
         out: FloatArray = np.where(self.valid, self.x, np.nan)
+        return out
+
+    @property
+    def has_return(self) -> BoolArray:
+        """A return that can be summed: a bar's return at or under the screen and not
+        NULL, one-session or across a gap (r not NaN). What a cumulative window and an
+        aggregate take (§3.3); a screened or NULL return is not one."""
+        out: BoolArray = ~np.isnan(self.r)
         return out
 
 
@@ -459,6 +468,70 @@ def window_counts(ret: Returns, inputs: SessionInputs, n: int) -> dict[str, Floa
         "bar_mismatch": _window_count(cause == BAR_MISMATCH, n),
         "range_bars": _window_count(ret.valid & np.isin(cause, (RANGE_OK, DEGENERATE)), n),
     }
+
+
+# ---------------------------------------------------------------------------------------
+# Aggregates (methodology §4.3): one return a session, no range
+# ---------------------------------------------------------------------------------------
+
+
+def aggregate_returns(
+    total_return: FloatArray, rho: FloatArray, config: RealizedConfig = REALIZED_V1
+) -> Returns:
+    """An aggregate's returns (:mod:`norn.aggregates`), classified by the one rule.
+
+    ``total_return`` is the aggregate's simple return on each session, NaN where it
+    has none (no member); ``rho`` the session's ln(1 + ``rf_return``). Each return is a
+    one-session return (a member's gap return enters on its reopening session, §3.3),
+    and :func:`classify` decides validity as for a security, so a change to §3.2's rule
+    reaches the aggregates too. Every session's range cause is :data:`AGGREGATE`:
+    aggregates have no range (§4.3).
+    """
+    R = np.asarray(total_return, dtype=np.float64)
+    size = R.size
+    has_bar = ~np.isnan(R)
+    nan = np.full(size, np.nan)
+    inputs = SessionInputs(
+        security_id=-1,
+        has_bar=has_bar,
+        total_return=R,
+        spanned=has_bar.astype(np.int64),
+        close_adj=nan,
+        open=nan,
+        high=nan,
+        low=nan,
+        close=nan,
+        degenerate=np.zeros(size, dtype=bool),
+        first_index=-1,
+    )
+    ret = classify(inputs, np.asarray(rho, dtype=np.float64), config)
+    cause = np.where(has_bar, AGGREGATE, NO_BAR).astype(np.int8)
+    return replace(ret, range_cause=cause)
+
+
+def aggregate_estimates(ret: Returns, config: RealizedConfig = REALIZED_V1) -> dict[str, Estimate]:
+    """The realized volatility estimates of an aggregate at every session (§4.3, §5).
+
+    Close-to-close, the EWMA state and the semideviation as for a security; the range
+    estimators (Parkinson, Yang–Zhang) refused ``no_range`` at every session, counted,
+    never zero: an aggregate has no range. Trailing returns are the CMAs' (VM-A5).
+    """
+    size = ret.valid.size
+    out: dict[str, Estimate] = {}
+    for n in config.cc_vol_windows:
+        out[f"cc_{n}"] = close_to_close(ret, n, config)
+    path = ewma_path(ret.valid_x, config.ewma).variance
+    ewma = Estimate(path.copy(), np.full(size, None, dtype=object))
+    _refuse(ewma, np.isnan(path), RealizedRefusal.SHORT_HISTORY)
+    out["ewma"] = ewma
+    for n in config.range_vol_windows:
+        for name in ("parkinson", "yang_zhang"):
+            est = Estimate.empty(size)
+            _refuse(est, np.ones(size, dtype=bool), RealizedRefusal.NO_RANGE)
+            out[f"{name}_{n}"] = est
+    for n in config.semidev_windows:
+        out[f"semidev_{n}"] = semideviation(ret, n, config)
+    return out
 
 
 # ---------------------------------------------------------------------------------------

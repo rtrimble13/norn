@@ -137,3 +137,22 @@ one of them now, so it is added in the release that builds them:
 The methodology had named the history code `insufficient_history`; this ADR's
 `short_history`, which the contract also uses, governs, and the methodology is
 corrected. The list is `norn.errors.FallbackReason`.
+
+## Amendment (VM-A4, A4-8, 2026-12-07): `singular_design` and `nonpositive_forecast` join the reason codes
+
+The other two codes methodology §6.7 proposed are added in the release that builds HAR
+(§6.8):
+
+| Code | Meaning |
+|---|---|
+| `singular_design` | a HAR regression's design is too collinear to solve: the condition number of X′X, with each column scaled to unit length, is above `har_cond_max` |
+| `nonpositive_forecast` | a HAR value at an origin and horizon is ≤ 0 or non-finite; it is never clipped, and the row takes the EWMA state, flagged |
+
+`singular_design` is a refit's refusal and takes decision 6's steps (1)–(2);
+`nonpositive_forecast` is an origin's, and goes straight to step (2) for that origin
+and horizon. HAR also refuses an origin whose regressor row cannot be formed (no valid
+return on the origin, or more than `har_lags_missing_max` monthly lags missing). That
+condition is HAR's own, `lags_missing` in `norn.errors.HarRefusal`, and is **not** in
+this list: whether such an origin is served from the EWMA state, and under which code,
+is decided with the fallback rule's implementation (A4-10), not mapped to the nearest
+code here. The list is `norn.errors.FallbackReason`.

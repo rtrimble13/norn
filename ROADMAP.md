@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -259,19 +259,24 @@ from a released fafnir.
 - Goal: HAR re-estimated at month-end, its 1-, 5- and 21-session values stored daily.
 - RV-IDs: RV1. ADRs: 0003, 0005. Blocked by: A4-4 (the realized measure).
 - Acceptance:
-  - [ ] estimated on the same rolling window as the GARCH refits
-  - [ ] recovers known coefficients on a simulated HAR process
-  - [ ] where the realized measure needs a range and the bar has none, refused with `no_range`
+  - [x] estimated on the same rolling window as the GARCH refits
+  - [x] recovers known coefficients on a simulated HAR process
+  - [x] where the realized measure needs a range and the bar has none, refused with `no_range`
+  (0.5.0: `norn.volatility.har`; the refit, the daily values and their refusals are
+  served through the walk-forward driver, A4-10)
 
 **A4-9 — Aggregates: the market and size buckets** ([norn#13](https://github.com/rtrimble13/norn/issues/13))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: point-in-time aggregates whose returns feed every model at the aggregate level.
 - RV-IDs: RV1, RV2. ADRs: 0004. Blocked by: A4-3.
 - Acceptance:
-  - [ ] member weights on session s from caps at the close of s − 1; bucket membership from the review date
-  - [ ] the aggregate return equals the weighted member returns on a hand-built example
-  - [ ] a configuration asking for sector aggregates exits 3 naming fafnir ADR 0028's gate
+  - [x] member weights on session s from caps at the close of s − 1; bucket membership from the review date
+  - [x] the aggregate return equals the weighted member returns on a hand-built example
+  - [x] a configuration asking for sector aggregates exits 3 naming fafnir ADR 0028's gate
   - [ ] an aggregate with a pending member has a pending target (exercised in A8-1)
+    (0.5.0: the input side is built: every member that leaves by delisting is listed and
+    `pending_delistings` marks it pending until fu's imputed return is loaded; the
+    target aggregate is A8-1's)
 
 **A4-10 — The walk-forward driver and the fallback rule** ([norn#14](https://github.com/rtrimble13/norn/issues/14))
 - Labels: `op-forecasts`, `milestone:VM-A4`
@@ -288,9 +293,11 @@ from a released fafnir.
 - Goal: the centrepiece test: known processes, recovered parameters and forecasts.
 - RV-IDs: RV10. ADRs: 0002. Blocked by: A4-6, A4-7, A4-8.
 - Acceptance:
-  - [ ] GARCH-t, GJR-skew-t (κ included) and HAR simulated from fixed seeds, recovered within tolerances derived from the sample size
-  - [ ] a planted one-session misalignment of returns is detected
-  - [ ] runs in CI in under a minute
+  - [x] GARCH-t, GJR-skew-t (κ included) and HAR simulated from fixed seeds, recovered within tolerances derived from the sample size
+  - [x] a planted one-session misalignment of returns is detected
+  - [x] runs in CI in under a minute
+  (GARCH's part 0.2.0, `tests/test_garch_recovery.py`; HAR's 0.5.0,
+  `tests/test_har_recovery.py`; together about two seconds)
 
 **A4-12 — The leakage test** ([norn#16](https://github.com/rtrimble13/norn/issues/16))
 - Labels: `op-forecasts`, `milestone:VM-A4`
