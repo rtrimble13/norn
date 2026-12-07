@@ -7,6 +7,8 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
 The realized estimators and the EWMA state (roadmap milestone VM-A4, issues A4-4 and
 A4-5). Realized estimates are definition-versioned; nothing here changes a model
 version, since none is published yet.
