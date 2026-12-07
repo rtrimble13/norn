@@ -1,0 +1,10 @@
+{
+ "args": {},
+ "fafnir_version": "fixture",
+ "read": "panel_prices",
+ "read_at": "2025-01-31T23:00:00+00:00",
+ "relations": [
+  "fixture:prices.parquet"
+ ],
+ "sources": []
+}
