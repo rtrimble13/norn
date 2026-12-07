@@ -69,6 +69,26 @@ class ReproductionMismatch(NornError):
     code = "reproduction_mismatch"
 
 
+# ---------------------------------------------------------------------------
+# Reads that cannot be made (A4-1, norn#5).
+# ---------------------------------------------------------------------------
+
+
+class ReadUnavailable(InputError):
+    """A read norn needs that duk does not serve (yet), or serves without lineage.
+
+    Never worked around: a capability duk lacks is added to duk, in fafnir.
+    """
+
+    code = "read_unavailable"
+
+
+class ReadGated(InputError):
+    """A read refused by a gate in the configuration (fafnir ADR 0028 for sectors)."""
+
+    code = "read_gated"
+
+
 # ---------------------------------------------------------------------------------------
 # The fallback reason codes (ADR 0005 decision 7, with its VM-A4 amendment) and the
 # error for a fit that fails in a way none of them names (VM-A4: A4-6, norn#10).

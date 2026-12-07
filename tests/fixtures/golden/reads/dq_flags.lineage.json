@@ -1,0 +1,10 @@
+{
+ "args": {},
+ "fafnir_version": "fixture",
+ "read": "dq_flags",
+ "read_at": "2025-01-31T23:00:00+00:00",
+ "relations": [
+  "fixture:dq_flags.parquet"
+ ],
+ "sources": []
+}

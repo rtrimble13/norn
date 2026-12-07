@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0), the arima-garch cross-check (A4-13) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); the data layer, golden fixture and coverage universe (0.3.0); the arima-garch cross-check (A4-13) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -179,32 +179,38 @@ from a released fafnir.
 - RV-IDs: RV2, RV4. ADRs: 0006. Blocked by: A1-1; the `panel_bars` part by fafnir VM-A3.
 - Acceptance:
   - [ ] the Phase A reads of ADR 0006 decision 2, each returning its lineage block
-  - [ ] `DukSource` refuses a fafnir older than the release with `panel_bars` (exit 3)
-  - [ ] `FixtureSource` serves the same columns from Parquet
-  - [ ] a test: no module but `norn.data` imports `duk`
-  - [ ] `panel_classification` is read only when the configuration enables sectors, and the gate refuses otherwise
+    (0.2.0: every read is in `norn.data.READS`; open until `duk` gives `calendar_days`,
+    `treasury_rates` and `factor_specific` a full lineage block and has the bulk DQ read)
+  - [x] `DukSource` refuses a fafnir older than the release with `panel_bars` (exit 3)
+  - [x] `FixtureSource` serves the same columns from Parquet
+  - [x] a test: no module but `norn.data` imports `duk`
+  - [x] `panel_classification` is read only when the configuration enables sectors, and the gate refuses otherwise
   - [ ] the open error-level DQ flags read in bulk (fafnir ADR 0042 §1); if `duk` has no such read, an issue in fafnir adds it and this box waits on it
+    (0.2.0: `duk` has no such read; `DukSource.dq_flags` refuses, exit 3, and the fixture
+    serves norn's proposed columns)
 
 **A4-2 — The golden fixture and its generator** ([norn#6](https://github.com/rtrimble13/norn/issues/6))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: one synthetic, reviewable fixture every test and example runs on.
 - RV-IDs: RV10. ADRs: 0006. Blocked by: A4-1 (the column contract).
 - Acceptance:
-  - [ ] `scripts/make_golden_fixture.py` generates it from a committed seed; two runs are byte-identical
-  - [ ] about 50 securities × about 3 years of XNYS sessions, with the hard cases listed in the test strategy
-  - [ ] rates, calendar, bars, universe, attribute snapshots and a fu `factor_specific` extract (the delisting row's `total_return`, flagged `return_imputed`) for one of the two delistings only
-  - [ ] the planted failed fit fails for a stated reason code
+  - [x] `scripts/make_golden_fixture.py` generates it from a committed seed; two runs are byte-identical
+  - [x] about 50 securities × about 3 years of XNYS sessions, with the hard cases listed in the test strategy
+  - [x] rates, calendar, bars, universe, attribute snapshots and a fu `factor_specific` extract (the delisting row's `total_return`, flagged `return_imputed`) for one of the two delistings only
+  - [x] the planted failed fit fails for a stated reason code
   - [ ] it writes the database seed and the expected bulk reads for fafnir's CI (the expected outputs follow in A6-2)
+    (0.2.0: written, in the layout the fixture's README documents; open until fafnir's CI
+    takes that layout and the seed carries fu's imputed return as an artifact fu made)
 
 **A4-3 — The coverage universe** ([norn#7](https://github.com/rtrimble13/norn/issues/7))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: who is covered on each origin, decided once, with every shortfall counted.
 - RV-IDs: RV1, RV2. ADRs: 0004. Blocked by: A4-1.
 - Acceptance:
-  - [ ] common stock, ETFs and funds while they trade; entry on the first bar, exit after the last
-  - [ ] the history requirements of ADR 0004 decision 2, with counts by reason
-  - [ ] the instrument type before the first attribute snapshot is the `*_current` attribute, recorded as a limitation
-  - [ ] the golden fixture's delisted names are present up to their last bar
+  - [x] common stock, ETFs and funds while they trade; entry on the first bar, exit after the last
+  - [x] the history requirements of ADR 0004 decision 2, with counts by reason
+  - [x] the instrument type before the first attribute snapshot is the `*_current` attribute, recorded as a limitation
+  - [x] the golden fixture's delisted names are present up to their last bar
 
 **A4-4 — Realized estimators** ([norn#8](https://github.com/rtrimble13/norn/issues/8))
 - Labels: `op-forecasts`, `milestone:VM-A4`
