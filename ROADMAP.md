@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); the data layer, golden fixture and coverage universe (0.3.0); the arima-garch cross-check (A4-13) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -217,19 +217,19 @@ from a released fafnir.
 - Goal: the Phase A realized estimates, from the one total-return definition.
 - RV-IDs: RV1. ADRs: 0003, 0004. Blocked by: A4-1, A4-2.
 - Acceptance:
-  - [ ] trailing total and excess returns (1, 3, 6, 12, 36, 60 months), log returns per methodology §2
-  - [ ] close-to-close (21, 63, 252), EWMA (λ = 0.94), Yang–Zhang and Parkinson (21, 63), downside semideviation
-  - [ ] one value of each worked by hand on the fixture
-  - [ ] range estimators refused with `no_range` for a fund priced at NAV and for a window over the configured share of `ohlc_degenerate` bars; counted, never zero; a stock's single one-trade bar used as printed
+  - [x] trailing total and excess returns (1, 3, 6, 12, 36, 60 months), log returns per methodology §2
+  - [x] close-to-close (21, 63, 252), EWMA (λ = 0.94), Yang–Zhang and Parkinson (21, 63), downside semideviation
+  - [x] one value of each worked by hand on the fixture
+  - [x] range estimators refused with `no_range` for a fund priced at NAV and for a window over the configured share of `ohlc_degenerate` bars; counted, never zero; a stock's single one-trade bar used as printed
 
 **A4-5 — EWMA volatility state** ([norn#9](https://github.com/rtrimble13/norn/issues/9))
 - Labels: `op-forecasts`, `milestone:VM-A4`
 - Goal: the benchmark's daily state and its derived horizons.
 - RV-IDs: RV1. ADRs: 0003, 0005. Blocked by: A4-3.
 - Acceptance:
-  - [ ] daily next-session variance from 63 sessions on
-  - [ ] the derived horizon is h times the next-session variance (closed form, tested)
-  - [ ] the day-over-day ratio is never below √λ on the fixture (fafnir's SQL check, asserted here too)
+  - [x] daily next-session variance from 63 sessions on
+  - [x] the derived horizon is h times the next-session variance (closed form, tested)
+  - [x] the day-over-day ratio is never below √λ on the fixture (fafnir's SQL check, asserted here too)
 
 **A4-6 — GARCH-t and GJR-skew-t fits through `arch`** ([norn#10](https://github.com/rtrimble13/norn/issues/10))
 - Labels: `op-forecasts`, `milestone:VM-A4`

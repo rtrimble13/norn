@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal, NoReturn
 
 from norn._planned import planned
@@ -21,6 +22,10 @@ from norn._planned import planned
 #: accepts. A model file that sets them must set both sections alike (VM-A6).
 FIT_WINDOW_MAX = 2520
 HISTORY_MIN_GARCH = 504
+
+#: `sessions_per_year` (methodology §2.6, Appendix A, every scope): volatility is shown
+#: as √(252 · variance per session); a return is annualized only over 252 sessions or more.
+SESSIONS_PER_YEAR = 252
 
 
 def configuration() -> NoReturn:
@@ -219,4 +224,114 @@ GARCH_V1 = GarchConfig(
     var_levels=(0.05, 0.01),
     var_horizons=(1, 10),
     max_derived_horizon=252,
+)
+
+
+# ---------------------------------------------------------------------------------------
+# The EWMA state and the realized estimates (VM-A4: A4-4, norn#8; A4-5, norn#9)
+#
+# Every number norn.volatility.ewma and norn.realized use, named by its key in
+# methodology Appendix A. The realized estimates are definition-versioned (scope `def`):
+# a change here is a new ``definition_version`` (ADR 0008).
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EwmaConfig:
+    """The EWMA recursion (methodology §5.3, §6.2; Appendix A, scopes ``def`` and ``vol``).
+
+    One configuration for the realized EWMA estimate and the EWMA forecast's state:
+    they are the same number (§5.3).
+    """
+
+    ewma_lambda: float  # `ewma_lambda`: the decay λ of σ²_{t+1} = λσ²_t + (1 − λ)x_t²
+    ewma_seed_n: int  # `ewma_seed_n`: valid returns whose mean x² seeds the state
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.ewma_lambda < 1.0:
+            raise ValueError("EwmaConfig: ewma_lambda must be in (0, 1)")
+        if self.ewma_seed_n < 1:
+            raise ValueError("EwmaConfig: ewma_seed_n must be at least 1")
+
+
+#: Version 1 (methodology Appendix A): RiskMetrics' daily λ, seeded from 63 returns.
+EWMA_V1 = EwmaConfig(ewma_lambda=0.94, ewma_seed_n=63)
+
+
+@dataclass(frozen=True)
+class RealizedConfig:
+    """The realized estimates' numbers (methodology §3.2–§3.6, §5; Appendix A).
+
+    Every field is required, as in :class:`GarchConfig`. Two numbers are not in
+    Appendix A by name and are stated here from the text that fixes them:
+    ``bar_match_tol`` is §3.6's 10⁻⁹, and ``range_degenerate_max_share`` is the limit
+    ADR 0004 decision 3 puts "in the model configuration" without a value (see its
+    comment). Both are added to Appendix A with this release.
+    """
+
+    realized_start: date  # `realized_start`: no estimate reads a session before it (§5)
+    return_screen_upper: float  # `return_screen_upper`: R above it is a data error (§3.2)
+    min_valid_fraction: float  # `min_valid_fraction`: a window's valid share (§4.1, §5)
+    stale_run_max: int  # `stale_run_max`: zero returns in a row before a flag (§3.4)
+    trailing_return_months: tuple[int, ...]  # `trailing_return_months` (§5.1)
+    cc_vol_windows: tuple[int, ...]  # `cc_vol_windows` (§5.2)
+    range_vol_windows: tuple[int, ...]  # `range_vol_windows` (§5.4)
+    semidev_windows: tuple[int, ...]  # `semidev_windows` (§5.5)
+    yz_alpha: float  # `yz_alpha`: Yang–Zhang's α in k = (α − 1)/(α + (n+1)/(n−1)) (§5.4)
+    #: ADR 0004 decision 3: a range window in which ``ohlc_degenerate`` bars are more
+    #: than this share of its sessions is refused (``no_range``); within it, a stock's
+    #: one-trade bar is used as printed. 0.10 = 1 − ``min_valid_fraction``, the share
+    #: §5.4's rule already allowed, and ``har_degenerate_switch``'s value, since the ADR
+    #: applies "the same rule" to HAR's measure.
+    range_degenerate_max_share: float
+    bar_match_tol: float  # §3.6: |ln(C_s / close_adj_s)| above it is `bar_mismatch`
+    ewma: EwmaConfig  # `ewma_lambda`, `ewma_seed_n`: the realized EWMA is the state (§5.3)
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if not self.return_screen_upper > 0:
+            problems.append("return_screen_upper must be positive")
+        if not 0.0 < self.min_valid_fraction <= 1.0:
+            problems.append("min_valid_fraction must be in (0, 1]")
+        if self.stale_run_max < 1:
+            problems.append("stale_run_max must be at least 1")
+        for name in ("trailing_return_months", "cc_vol_windows", "semidev_windows"):
+            values = getattr(self, name)
+            if not values or not all(v >= 1 for v in values) or len(set(values)) != len(values):
+                problems.append(f"{name} must be distinct positive integers")
+        if (
+            not self.range_vol_windows
+            or not all(n >= 3 for n in self.range_vol_windows)
+            or len(set(self.range_vol_windows)) != len(self.range_vol_windows)
+        ):
+            problems.append("range_vol_windows must be distinct and at least 3 (Yang–Zhang)")
+        if not self.yz_alpha > 1.0:
+            problems.append("yz_alpha must exceed 1")
+        if not 0.0 <= self.range_degenerate_max_share < 1.0:
+            problems.append("range_degenerate_max_share must be in [0, 1)")
+        if not 0.0 < self.bar_match_tol < 1e-6:
+            problems.append("bar_match_tol must be in (0, 1e-6)")
+        if problems:
+            raise ValueError("RealizedConfig: " + "; ".join(problems))
+
+    @property
+    def windows(self) -> tuple[int, ...]:
+        """Every session window an estimate uses, ascending."""
+        return tuple(sorted({*self.cc_vol_windows, *self.range_vol_windows, *self.semidev_windows}))
+
+
+#: Version 1 (methodology Appendix A): ``definition_version`` 1 of the realized family.
+REALIZED_V1 = RealizedConfig(
+    realized_start=date(1999, 1, 4),
+    return_screen_upper=5.0,
+    min_valid_fraction=0.90,
+    stale_run_max=10,
+    trailing_return_months=(1, 3, 6, 12, 36, 60),
+    cc_vol_windows=(21, 63, 252),
+    range_vol_windows=(21, 63),
+    semidev_windows=(63, 252),
+    yz_alpha=1.34,
+    range_degenerate_max_share=0.10,
+    bar_match_tol=1e-9,
+    ewma=EWMA_V1,
 )

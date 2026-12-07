@@ -192,8 +192,11 @@ as `input_dq`, ids in lineage, never used to drop the row (memo Q4).
 the overnight ratio O_s/C_{s−1} clean, as it leaves the adjusted close. A bar has **no
 range** (counted by cause) when `ohlc_degenerate` is true (open = high = low = close, as a
 fund's NAV: `no_range`); when a price is ≤ 0, H_s < max(O_s, C_s) or L_s > min(O_s, C_s)
-(`bad_range`); or when |ln(C_s / `close_adj`_s)| > 10⁻⁹ against `panel_prices`
-(`bar_mismatch`: both reads must describe the same bar).
+(`bad_range`); or when |ln(C_s / `close_adj`_s)| > `bar_match_tol` (10⁻⁹) against
+`panel_prices`, or the bar has no `panel_bars` row (`bar_mismatch`: both reads must
+describe the same bar). A degenerate bar of a security that is not a fund priced at NAV
+(a stock's occasional one-trade bar) is **used as printed**, with its zero range, and
+counted (ADR 0004 decision 3), unless the window refuses it (§5.4).
 
 The overnight log return is defined from the total return, so that range and
 close-to-close estimators describe one return: o_s = r_s − c_s, with intraday terms u_s =
@@ -290,8 +293,12 @@ realized family under its own window rule.
 
 ### 5.4 Range-based estimators
 
-For n ∈ {21, 63}, over the window's valid one-session bars with a range (§3.6); fewer than
-`min_valid_fraction` such bars refuses the window (`no_range`).
+For n ∈ {21, 63}, over the window's valid one-session bars with a range, a stock's
+one-trade bar included as printed (§3.6). Refused (`no_range`, counted, never zero) for a
+fund priced at NAV, by its type on t (§4.1); for a window whose `ohlc_degenerate` bars
+are more than `range_degenerate_max_share` (0.10) of its n sessions (ADR 0004 decision
+3); and for fewer than `min_valid_fraction` of n such bars. Fewer than
+`min_valid_fraction` of n valid one-session returns is a short window, as for §5.2.
 
 - **Parkinson (1980):** σ̂²_P = (1/(4 ln 2 · n_v)) ∑ (ln(H_s/L_s))².
 - **Garman–Klass (1980):** σ̂²_GK = (1/n_v) ∑ [½(ln(H_s/L_s))² − (2 ln 2 − 1) c_s²].
@@ -1042,7 +1049,9 @@ recommendation and is never published as one.
 | `semidev_windows` | 63, 252 | def | §5.5 | the catalog leaves windows open; one quarter and one year |
 | `ewma_lambda` | 0.94 | def, vol | §5.3, §6.2 | RiskMetrics daily; the catalog's value |
 | `ewma_seed_n` | 63 | def, vol | §5.3 | the EWMA history floor (Q6) |
-| `yz_alpha` | 1.34 | def | §5.4 | Yang–Zhang's k = 0.34/(α + (n+1)/(n−1)) |
+| `yz_alpha` | 1.34 | def | §5.4 | Yang–Zhang's k = 0.34/(α + (n+1)/(n−1)), i.e. (α − 1)/(α + (n+1)/(n−1)) |
+| `range_degenerate_max_share` | 0.10 | def | §3.6, §5.4 | ADR 0004 decision 3's limit, named at A4-4: 1 − `min_valid_fraction`, and `har_degenerate_switch`'s value, as the ADR applies the same rule to HAR |
+| `bar_match_tol` | 10⁻⁹ | def | §3.6 | both reads describe one bar; the text's number, named at A4-4 |
 | `history_min_ewma_har` | 63 | vol | §4.1 | Q6 |
 | `history_min_garch` | 504 | vol | §4.1, §6.9 | Q6, Q8 |
 | `history_min_returns` | 252 sessions, 12 months | ret | §4.1, §7 | ADR 0004 |
