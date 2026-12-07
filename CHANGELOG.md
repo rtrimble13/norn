@@ -7,8 +7,6 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-07
-
 The data layer, the golden fixture and the coverage universe (roadmap milestone VM-A4,
 issues A4-1 to A4-3). No forecast is computed yet.
 
@@ -40,6 +38,36 @@ issues A4-1 to A4-3). No forecast is computed yet.
   at all 13 month-ends), coverage on the fixture including chunk invariance and the
   leakage rule, and that no module but `norn.data` imports `duk`, now over the
   scripts and tests too.
+
+## [0.2.0] - 2026-12-07
+
+The GARCH engine of milestone VM-A4 (A4-6, A4-7, and A4-11's GARCH part).
+
+- `norn.volatility.garch`: GARCH(1,1)-t and GJR(1,1)-skew-t (Hansen) fitted through
+  `arch` 9.0.0 on the most recent at most 2,520 sessions, at least 504 valid returns, on
+  y = 100·x with every parameter and the log-likelihood converted back to decimal units.
+- Fit acceptance (methodology §6.7): convergence, finite values, the configured bounds,
+  stationarity under the exact persistence α + β + γκ, and arch's parameter
+  covariance; a refused fit carries its reason code, and a failure no code names
+  raises `UnknownFitFailure`. Fits are byte-identical across runs and processes.
+- norn's own fixed-parameter filter, with a pluggable initial state: arch's backcast
+  (equal to arch's `fix()` to 1e-10 relative) or arima-garch's, for the A4-13
+  cross-check. Sessions without a valid return advance the state by its expectation.
+- κ = E[z²·1{z<0}] by quadrature per GJR-skew-t fit; the term structure 1–252 from
+  the exact persistence; the persistence cap and the blend above 63 sessions; VaR and
+  ES at 95% and 99%, 1 and 10 sessions, the 10-session figures flagged as an
+  approximation; the standardized constants `z_q95`, `z_q99`, `z_es95`, `z_es99`
+  stored with each fit (fafnir ADR 0038 §3). `arch`'s forecast functions are not used.
+- `norn.model.GarchConfig` and `GARCH_V1`, the version-1 numbers of methodology
+  Appendix A; `norn.errors.FallbackReason`, ADR 0005's reason codes, with `hessian`
+  added (ADR 0005, amendment).
+- Tests: the filter against `arch`, κ and the VaR/ES constants against closed forms,
+  `arch` and seeded simulation, the term structure and VaR/ES against fafnir's
+  contract example (vendored unedited), and synthetic recovery with tolerances derived
+  from the information matrix at the truth, including a planted one-session
+  misalignment.
+- Methodology: arch's backcast is taken about the sample mean (confirmed against the
+  pin); the history reason code is ADR 0005's `short_history`.
 
 ## [0.1.0] - 2026-12-06
 

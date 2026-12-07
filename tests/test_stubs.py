@@ -23,7 +23,6 @@ STUB_MODULES = [
     "norn.model",
     "norn.realized",
     "norn.volatility.ewma",
-    "norn.volatility.garch",
     "norn.volatility.har",
     "norn.returns",
     "norn.cma",
