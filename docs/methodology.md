@@ -344,9 +344,12 @@ or blended: it is the square-root-of-time rule the challengers must beat.
   (§6.11, §7.4).
 - **Scaling:** the optimizer sees y = 100·x; μ = μ₁₀₀/100, ω = ω₁₀₀/10⁴, the rest are
   scale-free; the stored log-likelihood is in decimal units, LL = LL₁₀₀ + T ln 100.
-- **Initialization, arch's backcast:** ε²₀ = σ²₀ = b = ∑_{j<τ} w_j ε_j², w_j ∝ 0.94^j
-  normalized, τ = min(75, T); GJR's asymmetric term starts at ½b. (arch 9.0.0 as read;
-  confirmed against the pin at VM-A4 and enforced by layer 1 of the cross-check.) It moves
+- **Initialization, arch's backcast:** ε²₀ = σ²₀ = b = ∑_{j<τ} w_j e_j², w_j ∝ 0.94^j
+  normalized, τ = min(75, T), with e_j = x_j − x̄ the fit's returns about their **sample
+  mean** (arch's starting value for `ConstantMean`), not about the fitted μ; GJR's
+  asymmetric term starts at ½b. (arch 9.0.0, confirmed against the pin at VM-A4: `fit` and
+  `fix` both compute b from the residuals at the mean model's starting value. Held by a
+  test of norn's filter against `fix()`, and by layer 1 of the cross-check.) It moves
   long horizons materially near unit persistence (S2); §6.6 bounds that.
 - **Constraints, arch's:** ω > 0, α ≥ 0, α + γ ≥ 0, β ≥ 0, α + ½γ + β < 1 (the symmetric
   weight ½, hence norn's own check of φ, §6.7); ν ∈ (2.05, 500) for t and (2.05, 300) for
@@ -441,12 +444,17 @@ cumulative horizons: V_t(h) = (1 − w̄_h) V_HAR(h) + w̄_h h V̄, with w̄_h =
 ### 6.7 Fit acceptance and the fallback rule
 
 A fit is **accepted** only if every check passes. Reason codes are ADR 0005's closed list;
-three conditions need codes it lacks, proposed here (marked *) for ADR 0005 before VM-A4,
-since an unknown condition is never mapped to the nearest code.
+three conditions needed codes it lacked, proposed here (marked *) for ADR 0005 before
+VM-A4, since an unknown condition is never mapped to the nearest code. `hessian` joined
+the list at VM-A4 (ADR 0005, amendment); `singular_design` and `nonpositive_forecast`
+join it with HAR. The GARCH checks run in this order and the first that fails names the
+reason: history; convergence; a finite likelihood and parameters; the bounds (ν, ζ, ω,
+and arch's sign constraints α ≥ 0, β ≥ 0, α + γ ≥ 0 as returned); κ finite;
+stationarity under κ; the Hessian; the state finite. Anything else is an error.
 
 | Check | Fails when | Reason |
 |---|---|---|
-| History | fewer than 504 valid one-session returns in the window | `insufficient_history` |
+| History | fewer than 504 valid one-session returns in the window | `short_history` |
 | Stale prices | §3.4 | `stale_input` |
 | Convergence | arch's `convergence_flag` ≠ 0 | `not_converged` |
 | Finite | a non-finite log-likelihood, parameter, κ or state | `non_finite` |
@@ -454,7 +462,7 @@ since an unknown condition is never mapped to the nearest code.
 | Degrees of freedom | ν̂ ≤ `nu_min_accept` = 2.10: within 0.05 of arch's bound 2.05, a boundary solution with barely a finite variance | `bound` |
 | Skewness | \|ζ̂\| ≥ `zeta_max_accept` = 0.99 | `bound` |
 | Intercept | ω̂ ≤ `omega_min` = 10⁻¹² (decimal units) | `bound` |
-| Hessian | arch's parameter covariance non-finite, not positive definite or not computable | `hessian`* |
+| Hessian | arch's parameter covariance (`robust`, arch's default) non-finite, not positive definite or not computable | `hessian` |
 
 φ in (`phi_cap`, 1) is accepted and flagged (§6.6). An unaccepted refit follows ADR 0005:
 (1) the previous accepted parameters, if at most `fallback_max_age_months` (3) old, are
@@ -483,7 +491,7 @@ V_HAR(h) = h · (b̂₀ + b̂_d RV^(d)_t + b̂_w RV^(w)_t + b̂_m RV^(m)_t)
 
 Coefficients are re-estimated at each month-end (§6.9) and held fixed between. Failures:
 fewer than `har_min_obs` (40) usable rows → no value for that horizon
-(`insufficient_history`); X′X condition number above `har_cond_max` (10¹²) → §6.7's steps
+(`short_history`); X′X condition number above `har_cond_max` (10¹²) → §6.7's steps
 (1)–(2), reason `singular_design`*; **a forecast ≤ 0 or non-finite is never clipped**:
 that origin and horizon take the EWMA state, flagged `nonpositive_forecast`*. HAR has no
 distribution, so no VaR or ES in v1.
@@ -499,7 +507,7 @@ GARCH-t, GJR-skew-t and HAR are **refit** at each month-end t_m on the most rece
 origin t_m itself (it uses nothing after it) and records `training_start` and
 `training_end` = t_m. Origins t_m + 1 … t_{m+1} − 1 are **filtered daily** with fixed
 parameters (§6.4). Before the first month-end with 504 valid returns, GARCH-family rows
-are served by the fallback rule (`insufficient_history`) from the EWMA state once it
+are served by the fallback rule (`short_history`) from the EWMA state once it
 exists. Forecast origins start 2001-01-02; earlier fits only supply state. A test asserts
 `training_end ≤ origin` on every stored row (ADR 0005).
 
@@ -1043,7 +1051,7 @@ recommendation and is never published as one.
 | `arch_version` | pinned by ADR 0002 | vol | §6.3 | determinism; an upgrade may be a new version |
 | `garch_mean` | ConstantMean, joint | vol | §6.3 | §6.3's reasons |
 | `fit_scale` | 100 | vol | §6.3 | optimizer conditioning; converted back exactly |
-| `backcast` | arch's: 75 residuals, weights 0.94^j | vol | §6.3 | as used in the likelihood; confirmed at VM-A4 |
+| `backcast` | arch's: 75 residuals about the sample mean, weights 0.94^j | vol | §6.3 | as used in the likelihood; confirmed against arch 9.0.0 at VM-A4 |
 | `fit_maxiter` | 1,000 | vol | §6.3 | ample against S4's 0.2–0.4% non-convergence; confirmed at VM-A4 |
 | `kappa_tol` | 10⁻¹⁰ absolute | vol | §6.5, §6.11 | far below float32 storage precision |
 | `nu_min_accept` | 2.10 | vol | §6.7 | within 0.05 of arch's 2.05 bound is a boundary solution |
