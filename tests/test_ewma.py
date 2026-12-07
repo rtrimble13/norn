@@ -9,11 +9,15 @@ the next-session variance, and a day-over-day fall faster than λ allows (fafnir
 from __future__ import annotations
 
 import math
+from datetime import date
 
 import numpy as np
 import pytest
 
-from norn.model import EWMA_V1, EwmaConfig
+from golden import READS_DIR
+from norn.data import FixtureSource
+from norn.model import EWMA_V1, REALIZED_V1, EwmaConfig
+from norn.realized import classify, session_inputs
 from norn.volatility.ewma import (
     INITIAL,
     EwmaState,
@@ -111,3 +115,39 @@ def test_the_horizon_is_h_times_the_next_session_variance() -> None:
     for bad_v in (0.0, -1e-4, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             horizon_variance(bad_v, 1)
+
+
+def test_the_day_over_day_ratio_is_never_below_sqrt_lambda_on_the_fixture() -> None:
+    """fafnir ADR 0042 §2, ``forecast_ewma_floor``: each EWMA variance ≥ λ × the previous
+    day's, σ_{t+1}/σ_t ≥ √λ. Asserted on every security and session of the fixture."""
+    source = FixtureSource(READS_DIR)
+    calendar = source.table("calendar").to_pylist()
+    sessions = sorted(r["date"] for r in calendar if r["is_open"])
+    start, end = date(2022, 1, 3), date(2025, 1, 31)
+    sessions = [d for d in sessions if start <= d <= end]
+    position = {d: i for i, d in enumerate(sessions)}
+    rho = np.full(len(sessions), np.nan)
+    for r in source.rates(start, end).table.to_pylist():
+        if r["rf_return"] is not None and r["date"] in position:
+            rho[position[r["date"]]] = math.log1p(r["rf_return"])
+    prices = source.prices(start, end).table.to_pylist()
+    ids = sorted({r["security_id"] for r in prices})
+    checked = 0
+    for sid in ids:
+        rows = [r for r in prices if r["security_id"] == sid]
+        price_rows = {
+            "idx": np.array([position[r["trade_date"]] for r in rows]),
+            "total_return": np.array([r["total_return"] for r in rows], dtype=object),
+            "sessions_spanned": np.array([r["sessions_spanned"] for r in rows], dtype=object),
+            "close_adj": np.array([r["close_adj"] for r in rows], dtype=object),
+        }
+        inputs = session_inputs(sid, len(sessions), price_rows, None, int(price_rows["idx"][0]))
+        v = ewma_path(classify(inputs, rho, REALIZED_V1).valid_x, EWMA_V1).variance
+        seeded = v[~np.isnan(v)]
+        if seeded.size < 2:
+            continue
+        prev, nxt = seeded[:-1], seeded[1:]
+        assert np.all(nxt >= LAM * prev), sid
+        assert np.all(np.sqrt(nxt) / np.sqrt(prev) >= math.sqrt(LAM) * (1 - 1e-15)), sid
+        checked += 1
+    assert checked >= 45

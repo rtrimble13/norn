@@ -21,7 +21,6 @@ ROOT = Path(norn.__file__).parent
 #: The module layout of CLAUDE.md ("Where things go"), every module planned until built.
 STUB_MODULES = [
     "norn.model",
-    "norn.realized",
     "norn.volatility.har",
     "norn.returns",
     "norn.cma",
@@ -120,3 +119,11 @@ def test_unbuilt_universe_inputs_still_raise() -> None:
 
     with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
         pending_inputs()
+
+
+def test_unbuilt_realized_targets_still_raise() -> None:
+    """The realized estimates are built (VM-A4); the targets wait on VM-A8."""
+    from norn.realized import realized_targets
+
+    with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
+        realized_targets()
