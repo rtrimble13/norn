@@ -22,7 +22,6 @@ ROOT = Path(norn.__file__).parent
 STUB_MODULES = [
     "norn.model",
     "norn.realized",
-    "norn.volatility.ewma",
     "norn.volatility.har",
     "norn.returns",
     "norn.cma",
