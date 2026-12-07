@@ -232,13 +232,37 @@ market cap in fafnir). A member for session s is, at the close of s − 1, cover
 stock with `share_class_role = own` (the primary class carries the issuer's whole cap),
 trading in USD, with point-in-time market cap > 0.
 
+Made exact at A4-9 (`norn.aggregates`), where this paragraph was silent:
+
+- *USD* is the bar's `panel_prices.currency` on s − 1 (`aggregate_currency`); *point-in-
+  time market cap* is one with `mcap_known_from` ≤ the bar's date, and a read that serves
+  a cap before it was known is refused (exit 3).
+- A class that is not `own` (a secondary class with no cap of its own) is **not a
+  member**: excluded and counted (`share_class_role`), never given a cap. This is the
+  rule for a covered security with no market cap; no other is applied.
+- A close whose return was **screened** (§3.2) is a bad print: its cap is not used, so the
+  member is not a member on the next session (counted `screened_close`), and the print's
+  reversal never enters the aggregate.
+- `share_class_role` is read as `panel_universe` serves it today (§11.4), stated on every
+  aggregate as a limitation.
+- Every exclusion is counted by session and reason: `share_class_role`, `currency`,
+  `no_market_cap`, `screened_close`, `carry_expired`, `delisted`.
+
 ### 4.3 Aggregate returns
 
 - **The market** is cap-weighted over all members: R_{A,s} = ∑_i w_{i,s} R_{i,s}, w_{i,s}
   = MC_{i,s−1} / ∑_j MC_{j,s−1}.
 - **A halted member** keeps its weight with its last price carried (zero return), and its
   gap return enters in full on the session it reopens: the index's own buy-and-hold
-  return.
+  return. It is carried for at most `halt_carry_max_days` (400 calendar days) after its
+  last bar, then dropped (`carry_expired`); without a limit a security that stops
+  trading with no recorded delisting would hold its weight for ever.
+- **A member's screened or missing return** on s is excluded from that session's sum and
+  the other members' weights renormalized, counted, never zero (§3.2–§3.3, by the one
+  validity rule of the realized module).
+- **A delisting is known** on its `delist_event_date`, or its `delisted_date` when no event
+  date is recorded (§3.5). Until it is known, a member without a bar is a halted member;
+  on the first session without a bar on which it is known, the member leaves.
 - **Size buckets:** five, by count quintile of members' market cap at each month-end (ties
   by `security_id`; bucket 1 smallest), effective from the next session until the next
   month-end, cap-weighted within. Count quintiles put microcaps in buckets 1–2; NYSE
@@ -454,7 +478,7 @@ A fit is **accepted** only if every check passes. Reason codes are ADR 0005's cl
 three conditions needed codes it lacked, proposed here (marked *) for ADR 0005 before
 VM-A4, since an unknown condition is never mapped to the nearest code. `hessian` joined
 the list at VM-A4 (ADR 0005, amendment); `singular_design` and `nonpositive_forecast`
-join it with HAR. The GARCH checks run in this order and the first that fails names the
+joined it with HAR at A4-8 (ADR 0005, second amendment). The GARCH checks run in this order and the first that fails names the
 reason: history; convergence; a finite likelihood and parameters; the bounds (ν, ζ, ω,
 and arch's sign constraints α ≥ 0, β ≥ 0, α + γ ≥ 0 as returned); κ finite;
 stationarity under κ; the Hessian; the state finite. Anything else is an error.
@@ -481,11 +505,22 @@ own cases are in §6.8.
 
 **Realized measure.** For a valid one-session bar with a range, RV_s = o_s² + GK_s, the
 squared overnight return plus the Garman–Klass term GK_s = ½(ln(H_s/L_s))² − (2 ln 2 −
-1)c_s². Without a range, and for aggregates, RV_s = x_s², flagged; if more than
-`har_degenerate_switch` (10%) of the window's bars lack a range, the whole window uses
-x_s² (one proxy per window; funds always). **Regressors:** RV^(d)_s = RV_s, RV^(w)_s =
-mean of RV over s−4 … s, RV^(m)_s = mean over s−21 … s, each over the valid sessions among
-its lags; a row missing more than one monthly lag is unusable.
+1)c_s². **One proxy per window:** the window uses x_s² throughout, flagged, for an
+aggregate, for a fund (its type at the refit origin), and when more than
+`har_degenerate_switch` (10%) of its valid one-session bars lack a range
+(`ohlc_degenerate`, `bad_range` or `bar_mismatch`, §3.6); otherwise the range measure.
+In a range window a stock's one-trade bar is used as printed, with its zero range (ADR
+0004 decision 3), and a bar with a bad or mismatched range has **no** measure: refused
+`no_range` and counted, never replaced by x², which would mix two proxies in one window.
+The daily values between refits use their refit's proxy. *(Corrected at A4-8: this
+paragraph said both "without a range, RV_s = x_s²" bar by bar and "one proxy per
+window"; the second governs.)* **Regressors:** RV^(d)_s = RV_s, RV^(w)_s = mean of RV over
+s−4 … s, RV^(m)_s = mean over s−21 … s, each over the sessions among its lags that have a
+measure. A row is usable when it has its daily lag and misses at most
+`har_lags_missing_max` (1) monthly lag; a session before the fit window counts as
+missing. A **target** (1/h)∑RV_{s+k} is usable when ⌈`min_valid_fraction` · h⌉ of its h
+sessions have a measure (the rule of every realized window, §4.1) and s + h ≤ the refit
+origin.
 
 **Direct regressions**, for h ∈ {1, 5, 21} (daily state) and {63, 126, 252} (month-end,
 stored per fafnir ADR 0038), by OLS on the rows whose target window lies inside the fit
@@ -497,15 +532,25 @@ V_HAR(h) = h · (b̂₀ + b̂_d RV^(d)_t + b̂_w RV^(w)_t + b̂_m RV^(m)_t)
 ```
 
 Coefficients are re-estimated at each month-end (§6.9) and held fixed between. Failures:
-fewer than `har_min_obs` (40) usable rows → no value for that horizon
-(`short_history`); X′X condition number above `har_cond_max` (10¹²) → §6.7's steps
-(1)–(2), reason `singular_design`*; **a forecast ≤ 0 or non-finite is never clipped**:
-that origin and horizon take the EWMA state, flagged `nonpositive_forecast`*. HAR has no
-distribution, so no VaR or ES in v1.
+fewer than `history_min_ewma_har` (63) valid returns in the window (every horizon), or
+fewer than `har_min_obs` (40) usable rows (that horizon) → no value (`short_history`);
+X′X condition number above `har_cond_max` (10¹²) → §6.7's steps (1)–(2), reason
+`singular_design`. The condition number is that of the design with each column scaled to
+unit length: unscaled, decimal variances near 10⁻⁴ beside the column of ones put a
+well-posed design above 10¹² by units alone *(made exact at A4-8)*. **A forecast ≤ 0 or
+non-finite is never clipped**: that origin and horizon take the EWMA state, flagged
+`nonpositive_forecast`. At a daily origin, a bar without a range in a range window is
+refused `no_range`, and a row that cannot be formed (no valid return on the origin, or
+more than `har_lags_missing_max` monthly lags missing) is refused `lags_missing`, a
+HAR-local code that is not in ADR 0005's list: whether that origin falls back to the
+EWMA state is decided with the fallback rule (A4-10). HAR has no distribution, so no VaR
+or ES in v1.
 
-Q6 lets HAR start at 63 sessions; with 22 monthly lags that window gives about 41 rows at
-h = 1 and 21 at h = 21, so `har_min_obs` delays HAR at h = 21 to about 82 sessions, and at
-h ≥ 63 until the window supplies 40 rows. Stated, not hidden.
+Q6 lets HAR start at 63 sessions; with 22 monthly lags and the first row allowed its one
+missing lag, that window gives 42 rows at h = 1, 38 at h = 5 and 22 at h = 21, so
+`har_min_obs` delays HAR at h = 5 to 65 sessions, at h = 21 to 81, and at h ≥ 63 until the
+window supplies 40 rows. Stated, not hidden. *(Corrected at A4-8 from "about 41 and 21
+rows" and "about 82 sessions".)*
 
 ### 6.9 Walk-forward schedule
 
@@ -919,7 +964,8 @@ the test. A new input path joins the test in the same commit.
 ### 11.4 Residual look-ahead, known and stated
 
 Instrument type, fund flags, currency and exchange are current-only before fafnir ADR
-0030's first snapshot (2026), so coverage and aggregate membership read today's values.
+0030's first snapshot (2026), so coverage and aggregate membership read today's values;
+`share_class_role`, which decides aggregate membership (§4.2), is current-only throughout.
 Prices are not bitemporal; pre-framework DQ flags are today's; risk-free vintages are
 `estimated`; statement restatements before fafnir's 2026 SF1 backfill are dated to it;
 fu's delisting return uses reasons recorded later, in targets only.
@@ -963,7 +1009,8 @@ weights; NAV bars have no range; arima-garch has no GJR; no origin before 2001-0
 
 **Added by this methodology:** horizon aggregation assumes serially uncorrelated daily
 returns, and long horizons no mean reversion over years (§2.5, §8.5); the input
-aggregates omit delisting returns, which targets include (§4.3); the fit concatenates
+aggregates omit delisting returns, which targets include (§4.3), read `share_class_role`
+as of today, and drop a halted member after `halt_carry_max_days` (§4.2–§4.3); the fit concatenates
 returns across gaps while the filter respects them (§6.3–6.4); arch's GJR stationarity
 bound uses ½, so some fits it accepts fall back as non-stationary under κ (§6.7); three
 range estimators omit the overnight move, all are biased low by discrete sampling, and
@@ -1052,7 +1099,7 @@ recommendation and is never published as one.
 | `yz_alpha` | 1.34 | def | §5.4 | Yang–Zhang's k = 0.34/(α + (n+1)/(n−1)), i.e. (α − 1)/(α + (n+1)/(n−1)) |
 | `range_degenerate_max_share` | 0.10 | def | §3.6, §5.4 | ADR 0004 decision 3's limit, named at A4-4: 1 − `min_valid_fraction`, and `har_degenerate_switch`'s value, as the ADR applies the same rule to HAR |
 | `bar_match_tol` | 10⁻⁹ | def | §3.6 | both reads describe one bar; the text's number, named at A4-4 |
-| `history_min_ewma_har` | 63 | vol | §4.1 | Q6 |
+| `history_min_ewma_har` | 63 | vol | §4.1, §6.8 | Q6 |
 | `history_min_garch` | 504 | vol | §4.1, §6.9 | Q6, Q8 |
 | `history_min_returns` | 252 sessions, 12 months | ret | §4.1, §7 | ADR 0004 |
 | `fit_window_max` | 2,520 sessions | vol | §6.9 | Q8 |
@@ -1080,9 +1127,14 @@ recommendation and is never published as one.
 | `har_min_obs` | 40 rows | vol | §6.8 | ten rows per coefficient |
 | `har_cond_max` | 10¹² | vol | §6.8 | a singular design is refused, not solved |
 | `har_degenerate_switch` | 0.10 | vol | §6.8 | one consistent proxy per window |
+| `har_lags_missing_max` | 1 monthly lag | vol | §6.8 | the text's "more than one monthly lag", named at A4-8; owner to confirm |
+| `min_valid_fraction` (HAR targets) | 0.90 | vol | §6.8 | the `def` value applied to a HAR target window at A4-8, so also in `us_vol_v1`'s hash; owner to confirm |
 | `var_levels` | a = 0.05, 0.01 | vol | §6.11 | the catalog |
 | `var_horizons` | 1, 10 sessions | vol | §6.11 | the catalog |
 | `size_buckets` | 5, count quintiles, month-end | vol, ret, cma | §4.3 | Q6 |
+| `aggregate_share_class_role` | `own` | vol, ret, cma | §4.2 | the text's rule, named at A4-9 |
+| `aggregate_currency` | USD | vol, ret, cma | §4.2 | the text's rule, named at A4-9 |
+| `halt_carry_max_days` | 400 calendar days | vol, ret, cma | §4.3 | added at A4-9: a halt longer than a year without a recorded delisting is not a halt; **owner to confirm** |
 | `js_window_months` | 60 | ret | §7.2 | the catalog |
 | `js_intensity_min`, `js_intensity_max` | 0.50, 1.00 | ret | §7.2 | own history never carries more than half the weight |
 | `beta_window_months` | 60 | ret | §7.3 | the catalog |
