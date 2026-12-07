@@ -123,3 +123,17 @@ Costs and constraints (memo Q8, Q5, S1, S4):
 - **Daily refits.** About 21 times the fit cost for parameters that barely move.
 - **Falling back silently to EWMA, or to the last value.** A plausible number in place
   of an answer (CLAUDE.md, invariant 11).
+
+## Amendment (VM-A4, A4-6, 2026-12-07): `hessian` joins the reason codes
+
+Methodology §6.7 proposed three codes for this list before VM-A4. The GARCH fits need
+one of them now, so it is added in the release that builds them:
+
+| Code | Meaning |
+|---|---|
+| `hessian` | arch's parameter covariance is non-finite, not positive definite, or cannot be computed |
+
+`singular_design` and `nonpositive_forecast` (HAR, §6.8) join with HAR's pull request.
+The methodology had named the history code `insufficient_history`; this ADR's
+`short_history`, which the contract also uses, governs, and the methodology is
+corrected. The list is `norn.errors.FallbackReason`.
