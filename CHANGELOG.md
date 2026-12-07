@@ -35,7 +35,7 @@ of A4-11). Nothing here changes a model version, since none is published yet.
   `no_range`.
 - `norn.model`: `HarConfig` (`HAR_V1`) and `AggregatesConfig`'s defaults (`AGGREGATES_V1`);
   new keys `har_lags_missing_max`, `halt_carry_max_days`, `member_share_class_role` and
-  `member_currency` (Appendix A, for the owner to confirm). `norn.errors`:
+  `member_currency` (Appendix A, confirmed by the owner). `norn.errors`:
   `singular_design` and `nonpositive_forecast` join `FallbackReason` (ADR 0005,
   amendment); `HarRefusal`.
 - Methodology: §4.2–§4.3 state the aggregates' rules the text left open; §6.8 is

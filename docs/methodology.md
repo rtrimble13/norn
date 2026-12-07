@@ -1097,8 +1097,8 @@ recommendation and is never published as one.
 | `ewma_lambda` | 0.94 | def, vol | §5.3, §6.2 | RiskMetrics daily; the catalog's value |
 | `ewma_seed_n` | 63 | def, vol | §5.3 | the EWMA history floor (Q6) |
 | `yz_alpha` | 1.34 | def | §5.4 | Yang–Zhang's k = 0.34/(α + (n+1)/(n−1)), i.e. (α − 1)/(α + (n+1)/(n−1)) |
-| `range_degenerate_max_share` | 0.10 | def | §3.6, §5.4 | ADR 0004 decision 3's limit, named at A4-4: 1 − `min_valid_fraction`, and `har_degenerate_switch`'s value, as the ADR applies the same rule to HAR |
-| `bar_match_tol` | 10⁻⁹ | def | §3.6 | both reads describe one bar; the text's number, named at A4-4 |
+| `range_degenerate_max_share` | 0.10 | def | §3.6, §5.4 | ADR 0004 decision 3's limit, named at A4-4: 1 − `min_valid_fraction`, and `har_degenerate_switch`'s value, as the ADR applies the same rule to HAR; confirmed by the owner, 2026-12-07 |
+| `bar_match_tol` | 10⁻⁹ | def | §3.6 | both reads describe one bar; the text's number, named at A4-4; confirmed by the owner, 2026-12-07 |
 | `history_min_ewma_har` | 63 | vol | §4.1, §6.8 | Q6 |
 | `history_min_garch` | 504 | vol | §4.1, §6.9 | Q6, Q8 |
 | `history_min_returns` | 252 sessions, 12 months | ret | §4.1, §7 | ADR 0004 |
@@ -1127,14 +1127,14 @@ recommendation and is never published as one.
 | `har_min_obs` | 40 rows | vol | §6.8 | ten rows per coefficient |
 | `har_cond_max` | 10¹² | vol | §6.8 | a singular design is refused, not solved |
 | `har_degenerate_switch` | 0.10 | vol | §6.8 | one consistent proxy per window |
-| `har_lags_missing_max` | 1 monthly lag | vol | §6.8 | the text's "more than one monthly lag", named at A4-8; owner to confirm |
-| `min_valid_fraction` (HAR targets) | 0.90 | vol | §6.8 | the `def` value applied to a HAR target window at A4-8, so also in `us_vol_v1`'s hash; owner to confirm |
+| `har_lags_missing_max` | 1 monthly lag | vol | §6.8 | the text's "more than one monthly lag", named at A4-8; confirmed by the owner, 2026-12-07 |
+| `min_valid_fraction` (HAR targets) | 0.90 | vol | §6.8 | the `def` value applied to a HAR target window at A4-8, so also in `us_vol_v1`'s hash; confirmed by the owner, 2026-12-07 |
 | `var_levels` | a = 0.05, 0.01 | vol | §6.11 | the catalog |
 | `var_horizons` | 1, 10 sessions | vol | §6.11 | the catalog |
 | `size_buckets` | 5, count quintiles, month-end | vol, ret, cma | §4.3 | Q6 |
 | `aggregate_share_class_role` | `own` | vol, ret, cma | §4.2 | the text's rule, named at A4-9 |
 | `aggregate_currency` | USD | vol, ret, cma | §4.2 | the text's rule, named at A4-9 |
-| `halt_carry_max_days` | 400 calendar days | vol, ret, cma | §4.3 | added at A4-9: a halt longer than a year without a recorded delisting is not a halt; **owner to confirm** |
+| `halt_carry_max_days` | 400 calendar days | vol, ret, cma | §4.3 | added at A4-9: a halt longer than a year without a recorded delisting is not a halt; confirmed by the owner, 2026-12-07 |
 | `js_window_months` | 60 | ret | §7.2 | the catalog |
 | `js_intensity_min`, `js_intensity_max` | 0.50, 1.00 | ret | §7.2 | own history never carries more than half the weight |
 | `beta_window_months` | 60 | ret | §7.3 | the catalog |
