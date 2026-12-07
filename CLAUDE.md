@@ -24,7 +24,7 @@ feature. When in doubt, refuse and explain.
 | Area | Milestone | State |
 |---|---|---|
 | Package, CLI shell, CI, version gate, release automation, these documents moved in | VM-A1 | **built** (0.1.0) |
-| Data layer, coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, walk-forward, fallback, the arima-garch cross-check | VM-A4 | not started |
+| Data layer, coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, walk-forward, fallback, the arima-garch cross-check | VM-A4 | in progress: data layer, golden fixture, universe (0.2.0); the bulk DQ-flags read waits on `duk` |
 | Security-return benchmarks, asset-class proxies, CMAs, asset-class covariance, reverse-optimization cross-check | VM-A5 | not started |
 | Artifact writer, manifest (contract v1), run state, backfill, reproduce, model versions, registry export | VM-A6 | not started |
 | Targets at maturity, the pending rule, the two evaluation layers, accuracy, diagnostics | VM-A8 (norn's part) | not started |
@@ -148,7 +148,8 @@ minor release while the version is `0.y.z`.
 
 ```
 src/norn/
-  data.py          the only module that touches duk; FixtureSource for tests
+  data.py          the only module that touches duk; FixtureSource for tests; the
+                   column contract and READS, the registry of every read
   model.py         the model configuration: every number that changes an output
   universe.py      coverage universe, history requirements, delistings, the pending inputs
   realized.py      realized estimators (trailing returns, close-to-close, EWMA,
@@ -173,8 +174,8 @@ src/norn/
   cli.py           the command; thin
   errors.py        exit codes, error classes, the fallback reason codes
 tests/             tests; fixtures/golden is the generated fixture (make_golden_fixture.py)
-scripts/           bootstrap, install, the version gate, the bump, the golden fixture,
-                   timing runs
+scripts/           bootstrap, install, the version gate, the bump, the golden fixture
+                   (and nyse_sessions.py, its calendar), timing runs
 docs/adr/          decisions; docs/ holds the methodology, the test strategy and budgets
 docs/runbooks/     adding and retiring a series, a model version, reproducing a run
 .claude/skills/    add-series, retire-series, promote-model (VM-A12); host steps go
