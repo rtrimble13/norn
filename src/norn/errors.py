@@ -2,12 +2,12 @@
 
 The table is an interface: fafnir's ``scripts/forecast_update.sh`` branches on these
 numbers. Changing one is a breaking change. The fallback reason codes of ADR 0005
-join this module with the walk-forward driver (VM-A4, norn#14).
+are ``FallbackReason``, at the end of this module.
 """
 
 from __future__ import annotations
 
-from enum import IntEnum
+from enum import IntEnum, StrEnum
 
 
 class ExitCode(IntEnum):
@@ -67,3 +67,33 @@ class ReproductionMismatch(NornError):
 
     exit_code = ExitCode.REPRODUCTION_MISMATCH
     code = "reproduction_mismatch"
+
+
+# ---------------------------------------------------------------------------------------
+# The fallback reason codes (ADR 0005 decision 7, with its VM-A4 amendment) and the
+# error for a fit that fails in a way none of them names (VM-A4: A4-6, norn#10).
+# ---------------------------------------------------------------------------------------
+
+
+class FallbackReason(StrEnum):
+    """Why a fit was not accepted, or a value not produced: a closed list.
+
+    The codes are an interface (fafnir's checks, the contract's ``fallback_reason`` and
+    ``by_reason`` counts). Adding one is a release; mapping an unknown condition to the
+    nearest one is never allowed (``UnknownFitFailure``).
+    """
+
+    SHORT_HISTORY = "short_history"  # fewer sessions in the window than the minimum
+    NOT_CONVERGED = "not_converged"  # the optimizer reported failure
+    NONSTATIONARY = "nonstationary"  # persistence (α + β, or α + β + γκ) ≥ 1
+    BOUND = "bound"  # a parameter at or outside its configured bound
+    NON_FINITE = "non_finite"  # a non-finite likelihood, parameter, κ or state
+    NO_RANGE = "no_range"  # a range-based input on a bar without a range
+    HESSIAN = "hessian"  # arch's parameter covariance non-finite, not PD or not computable
+
+
+class UnknownFitFailure(NornError):
+    """A fit failed in a way no reason code names: an error, never a fallback (exit 1)."""
+
+    exit_code = ExitCode.ERROR
+    code = "unknown_fit_failure"

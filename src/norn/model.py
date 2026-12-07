@@ -9,7 +9,9 @@ Not built yet: milestone VM-A4, VM-A6. Every function here raises
 
 from __future__ import annotations
 
-from typing import NoReturn
+import math
+from dataclasses import dataclass
+from typing import Literal, NoReturn
 
 from norn._planned import planned
 
@@ -22,3 +24,106 @@ def configuration() -> NoReturn:
 def resolve_model() -> NoReturn:
     """Planned: resolving NAME@VERSION or a model file to its configuration (VM-A6, norn#29)."""
     planned("VM-A6", "Resolving NAME@VERSION or a model file to its configuration", 29)
+
+
+# ---------------------------------------------------------------------------------------
+# GARCH-t and GJR-skew-t (VM-A4: A4-6, norn#10; A4-7, norn#11)
+#
+# Every number the GARCH engine (norn.volatility.garch) uses, named by its key in
+# methodology Appendix A. Nothing in the engine has a number of its own: a change here
+# changes outputs, so it is a new model version (ADR 0008).
+# ---------------------------------------------------------------------------------------
+
+#: The backcast arch 9.0.0 computes and cannot be told to change (``GARCH.backcast``):
+#: the first 75 residuals, weights 0.94^j normalized (methodology §6.3, Appendix A
+#: ``backcast``). The configuration states them so they are hashed; they must equal
+#: arch's, or norn's filter would not be the recursion arch's likelihood was maximized on.
+ARCH_BACKCAST_TAU = 75
+ARCH_BACKCAST_DECAY = 0.94
+
+
+@dataclass(frozen=True)
+class GarchConfig:
+    """The GARCH engine's numbers (methodology §6.3–§6.7, §6.11; Appendix A).
+
+    Every field is required: there are no defaults in the class, so a configuration
+    states each number. ``GARCH_V1`` holds the version-1 values.
+    """
+
+    fit_window_max: int  # `fit_window_max`: the most recent sessions a fit sees (§6.9)
+    history_min_garch: int  # `history_min_garch`: valid one-session returns a fit needs
+    fit_scale: float  # `fit_scale`: the optimizer sees y = fit_scale·x (§6.3)
+    fit_maxiter: int  # `fit_maxiter`: the optimizer's iteration limit (§6.3)
+    param_cov_type: Literal["robust", "classic"]  # arch's covariance (§6.7)
+    backcast_tau: int  # `backcast`: residuals in arch's backcast (§6.3)
+    backcast_decay: float  # `backcast`: their weights' decay (§6.3)
+    kappa_tol: float  # `kappa_tol`: absolute quadrature tolerance for κ and ES (§6.5, §6.11)
+    nu_min_accept: float  # `nu_min_accept`: ν̂ at or below is a boundary solution (§6.7)
+    zeta_max_accept: float  # `zeta_max_accept`: |ζ̂| at or above is refused (§6.7)
+    omega_min: float  # `omega_min`: ω̂ at or below, in decimal units, is refused (§6.7)
+    phi_cap: float  # `phi_cap`: the persistence cap above blend_start_h (§6.6)
+    blend_start_h: int  # `blend_start_h`: the last session the fitted model is untouched
+    blend_delta: float  # `blend_delta`: δ of the blend weight w_k = 1 − δ^(k − 63) (§6.6)
+    var_levels: tuple[float, ...]  # `var_levels`: tail probabilities a (§6.11)
+    var_horizons: tuple[int, ...]  # `var_horizons`: VaR and ES horizons in sessions (§6.11)
+    max_derived_horizon: int  # the term structure's daily horizons, 1 … 252 (§2.1)
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if not 0 < self.history_min_garch <= self.fit_window_max:
+            problems.append("need 0 < history_min_garch <= fit_window_max")
+        if not (math.isfinite(self.fit_scale) and self.fit_scale > 0):
+            problems.append("fit_scale must be positive and finite")
+        if self.fit_maxiter <= 0:
+            problems.append("fit_maxiter must be positive")
+        if self.param_cov_type not in ("robust", "classic"):
+            problems.append("param_cov_type must be 'robust' or 'classic' (arch's names)")
+        if (self.backcast_tau, self.backcast_decay) != (ARCH_BACKCAST_TAU, ARCH_BACKCAST_DECAY):
+            problems.append(
+                f"backcast must be arch's ({ARCH_BACKCAST_TAU}, {ARCH_BACKCAST_DECAY}): "
+                "arch fits with it and cannot be told otherwise"
+            )
+        if not 0 < self.kappa_tol < 1e-6:
+            problems.append("kappa_tol must be in (0, 1e-6)")
+        if not self.nu_min_accept > 2:
+            problems.append("nu_min_accept must exceed 2 (a finite variance)")
+        if not 0 < self.zeta_max_accept < 1:
+            problems.append("zeta_max_accept must be in (0, 1)")
+        if not self.omega_min >= 0:
+            problems.append("omega_min must be non-negative")
+        if not 0 < self.phi_cap < 1:
+            problems.append("phi_cap must be in (0, 1)")
+        if self.blend_start_h < 1:
+            problems.append("blend_start_h must be at least 1")
+        if not 0 < self.blend_delta < 1:
+            problems.append("blend_delta must be in (0, 1)")
+        if not self.var_levels or not all(0 < a < 0.5 for a in self.var_levels):
+            problems.append("var_levels must be tail probabilities in (0, 0.5)")
+        if not self.var_horizons or not all(h >= 1 for h in self.var_horizons):
+            problems.append("var_horizons must be positive session counts")
+        if self.max_derived_horizon < max(self.var_horizons, default=1):
+            problems.append("max_derived_horizon must cover every VaR horizon")
+        if problems:
+            raise ValueError("GarchConfig: " + "; ".join(problems))
+
+
+#: Version 1 (methodology Appendix A). ``us_vol_v1@1`` adopts these at VM-A6.
+GARCH_V1 = GarchConfig(
+    fit_window_max=2520,
+    history_min_garch=504,
+    fit_scale=100.0,
+    fit_maxiter=1000,
+    param_cov_type="robust",  # arch's default, the covariance §6.7 and §10 read
+    backcast_tau=ARCH_BACKCAST_TAU,
+    backcast_decay=ARCH_BACKCAST_DECAY,
+    kappa_tol=1e-10,
+    nu_min_accept=2.10,
+    zeta_max_accept=0.99,
+    omega_min=1e-12,
+    phi_cap=0.995,
+    blend_start_h=63,
+    blend_delta=0.998,
+    var_levels=(0.05, 0.01),
+    var_horizons=(1, 10),
+    max_derived_horizon=252,
+)
