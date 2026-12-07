@@ -17,7 +17,8 @@ Deterministic, byte for byte (CLAUDE.md invariant 10): every draw comes from one
 fixed seed per series through NumPy's PCG64 *bit* generator, whose raw 64-bit stream
 is fixed by its specification, and is transformed here, in Python floats, by the
 inverse-free constructions below (Box–Muller; a Student t with integer degrees of
-freedom as a normal over the root of a mean of squared normals). Nothing depends on
+freedom as a normal over the root of a mean of squared normals, summed by
+``math.fsum`` so that no Python version's ``sum()`` changes a bit). Nothing depends on
 NumPy's distribution samplers, whose streams are not guaranteed across releases. A
 test regenerates the files and compares their bytes.
 
@@ -65,7 +66,9 @@ class Draws:
 
     def unit_t(self, nu: int) -> float:
         """A Student t(ν) draw scaled to unit variance, ν an integer above 2."""
-        chi2 = sum(self.normal() ** 2 for _ in range(nu))
+        # math.fsum, not sum: sum() over floats compensates from Python 3.12 and not
+        # before, so its last bits differ by version; fsum is correctly rounded on all.
+        chi2 = math.fsum(self.normal() ** 2 for _ in range(nu))
         return self.normal() / math.sqrt(chi2 / nu) * math.sqrt((nu - 2) / nu)
 
 
