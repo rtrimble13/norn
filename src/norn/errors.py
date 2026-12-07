@@ -117,3 +117,21 @@ class UnknownFitFailure(NornError):
 
     exit_code = ExitCode.ERROR
     code = "unknown_fit_failure"
+
+
+# ---------------------------------------------------------------------------------------
+# Why a realized estimate has no value (VM-A4: A4-4, norn#8; methodology §3.2–§3.6, §5).
+# ---------------------------------------------------------------------------------------
+
+
+class RealizedRefusal(StrEnum):
+    """Why a realized estimate is null: a closed list, each counted, never a zero.
+
+    The first two share their codes with :class:`FallbackReason`; the last two are
+    methodology §3.2 and §3.3's names for a cumulative window that cannot be summed.
+    """
+
+    SHORT_HISTORY = "short_history"  # a Coverage shortfall, or under min_valid_fraction valid
+    NO_RANGE = "no_range"  # a range estimator on a fund at NAV, or a window without ranges
+    SCREENED_RETURN = "screened_return"  # a cumulative window holds a screened return
+    RETURN_MISSING = "return_missing"  # a cumulative window holds a NULL return or rf_return
