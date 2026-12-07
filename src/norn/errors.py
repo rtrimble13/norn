@@ -90,7 +90,7 @@ class ReadGated(InputError):
 
 
 # ---------------------------------------------------------------------------------------
-# The fallback reason codes (ADR 0005 decision 7, with its VM-A4 amendment) and the
+# The fallback reason codes (ADR 0005 decision 7, with its VM-A4 amendments) and the
 # error for a fit that fails in a way none of them names (VM-A4: A4-6, norn#10).
 # ---------------------------------------------------------------------------------------
 
@@ -110,6 +110,8 @@ class FallbackReason(StrEnum):
     NON_FINITE = "non_finite"  # a non-finite likelihood, parameter, κ or state
     NO_RANGE = "no_range"  # a range-based input on a bar without a range
     HESSIAN = "hessian"  # arch's parameter covariance non-finite, not PD or not computable
+    SINGULAR_DESIGN = "singular_design"  # HAR: the scaled design's X'X condition too high
+    NONPOSITIVE_FORECAST = "nonpositive_forecast"  # HAR: a forecast <= 0 or non-finite
 
 
 class UnknownFitFailure(NornError):
@@ -135,3 +137,25 @@ class RealizedRefusal(StrEnum):
     NO_RANGE = "no_range"  # a range estimator on a fund at NAV, or a window without ranges
     SCREENED_RETURN = "screened_return"  # a cumulative window holds a screened return
     RETURN_MISSING = "return_missing"  # a cumulative window holds a NULL return or rf_return
+
+
+# ---------------------------------------------------------------------------------------
+# Why a HAR value is absent or falls back (VM-A4: A4-8, norn#12; methodology §6.8).
+# ---------------------------------------------------------------------------------------
+
+
+class HarRefusal(StrEnum):
+    """Why a HAR regression or one origin's HAR value has none: a closed list.
+
+    The first four share their codes with :class:`FallbackReason`. ``lags_missing`` is
+    HAR's own and is not a fallback code: the origin's regressor row lacks its daily
+    lag (the origin has no valid one-session return, §3.2–§3.3) or misses more than
+    ``har_lags_missing_max`` monthly lags. The value is absent and counted; whether
+    such an origin should fall back to the EWMA state instead is open (A4-10).
+    """
+
+    SHORT_HISTORY = "short_history"  # under history_min_ewma_har returns or har_min_obs rows
+    NO_RANGE = "no_range"  # the origin's bar has no usable range in a range window
+    SINGULAR_DESIGN = "singular_design"  # the regression's design is singular
+    NONPOSITIVE_FORECAST = "nonpositive_forecast"  # the forecast is <= 0 or not finite
+    LAGS_MISSING = "lags_missing"  # the origin's regressors cannot be formed

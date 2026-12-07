@@ -22,6 +22,9 @@ from norn._planned import planned
 #: accepts. A model file that sets them must set both sections alike (VM-A6).
 FIT_WINDOW_MAX = 2520
 HISTORY_MIN_GARCH = 504
+#: `history_min_ewma_har` (§4.1): the valid one-session returns EWMA and HAR need, read
+#: by the coverage universe and HAR's configuration alike, as the two above.
+HISTORY_MIN_EWMA_HAR = 63
 
 #: `sessions_per_year` (methodology §2.6, Appendix A, every scope): volatility is shown
 #: as √(252 · variance per session); a return is annualized only over 252 sessions or more.
@@ -84,7 +87,7 @@ class UniverseConfig:
     #: Trailing-return months (§5.1): each needs a bar on or before its anchor.
     trailing_return_months: tuple[int, ...] = (1, 3, 6, 12, 36, 60)
     #: Valid one-session returns an EWMA or HAR forecast needs (``history_min_ewma_har``).
-    history_min_ewma_har: int = 63
+    history_min_ewma_har: int = HISTORY_MIN_EWMA_HAR
     #: Valid one-session returns a GARCH-family fit needs in its window
     #: (``history_min_garch``).
     history_min_garch: int = HISTORY_MIN_GARCH
@@ -104,23 +107,56 @@ UNIVERSE_V1 = UniverseConfig()
 
 
 # ---------------------------------------------------------------------------
-# The aggregates' gate on sectors (ADR 0004 decision 6; methodology §4.4). The read
-# gate is A4-1, norn#5; the market and size buckets join this section with A4-9.
+# The aggregates (ADR 0004 decisions 5-7; methodology §4.2-§4.4, Appendix A). The
+# sectors gate is A4-1, norn#5; the market and size buckets are A4-9, norn#13.
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class AggregatesConfig:
-    """What the aggregates are built over."""
+    """What the aggregates are built over (methodology §4.2-§4.4; Appendix A).
+
+    The defaults are version 1's (:data:`AGGREGATES_V1`); a model file that changes one
+    is a new model version (an aggregate's breakpoints are invariant 7's example).
+    """
 
     #: SIC sector aggregates. Gated on fafnir ADR 0028's point-in-time history being
     #: loaded and reviewed: ``panel_classification`` is read only when this is set,
-    #: and the gate refuses the read otherwise (exit 3). Today's classification is
-    #: never used.
+    #: and the gate refuses the read otherwise (exit 3). ``norn.aggregates`` refuses to
+    #: build them even when it is set, naming the gate (ADR 0004 decision 6). Today's
+    #: classification is never used.
     sectors: bool = False
+    #: `size_buckets`: count quantiles of members' market cap at each month-end, bucket
+    #: 1 smallest, ties by ``security_id`` (§4.3).
+    size_buckets: int = 5
+    #: `aggregate_share_class_role` (§4.2, named at A4-9): a member is the class that
+    #: carries the issuer's whole cap; a secondary class (no cap of its own) is not.
+    member_share_class_role: str = "own"
+    #: `aggregate_currency` (§4.2, named at A4-9): the trading currency of a member's bar.
+    member_currency: str = "USD"
+    #: `halt_carry_max_days` (§4.3, named at A4-9): a halted member is carried, its
+    #: last price held, for at most this many calendar days after its last bar.
+    #: fafnir's ``total_return`` is NULL across a gap of more than 400 days (§3.3), so a
+    #: longer halt can never re-enter as a gap return; the member is dropped instead
+    #: of being carried at a stale weight for ever. Read back as the aggregates'
+    #: lookback: chunk invariance holds for any halt within it.
+    halt_carry_max_days: int = 400
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if self.size_buckets < 1:
+            problems.append("size_buckets must be at least 1")
+        if not self.member_share_class_role:
+            problems.append("member_share_class_role must be named")
+        if not self.member_currency:
+            problems.append("member_currency must be named")
+        if self.halt_carry_max_days < 1:
+            problems.append("halt_carry_max_days must be at least 1")
+        if problems:
+            raise ValueError("AggregatesConfig: " + "; ".join(problems))
 
 
-#: The version-1 aggregates configuration: no sectors.
+#: The version-1 aggregates configuration: the market and five size buckets, no sectors.
 AGGREGATES_V1 = AggregatesConfig()
 
 
@@ -334,4 +370,78 @@ REALIZED_V1 = RealizedConfig(
     range_degenerate_max_share=0.10,
     bar_match_tol=1e-9,
     ewma=EWMA_V1,
+)
+
+
+# ---------------------------------------------------------------------------------------
+# HAR-RV (VM-A4: A4-8, norn#12)
+#
+# Every number norn.volatility.har uses, named by its key in methodology Appendix A.
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HarConfig:
+    """HAR-RV's numbers (methodology §4.1, §6.8; Appendix A, scope ``vol``).
+
+    Every field is required, as in :class:`GarchConfig`. Two are not in Appendix A
+    under their own names and are stated from the text that fixes them, both added to
+    Appendix A with this release: ``har_lags_missing_max`` is §6.8's "a row missing
+    more than one monthly lag is unusable", and the regression's target, a mean of the
+    realized measure over h sessions, needs ``min_valid_fraction`` of them (§4.1, §5:
+    the rule every realized window over n sessions follows).
+    """
+
+    fit_window_max: int  # `fit_window_max`: the GARCH refits' rolling window (§6.9)
+    history_min_ewma_har: int  # `history_min_ewma_har`: valid returns HAR needs (§4.1)
+    har_lags: tuple[int, int, int]  # `har_lags`: daily, weekly, monthly components (§6.8)
+    har_horizons_daily: tuple[int, ...]  # `har_horizons`: stored daily (§6.8; ADR 0005 1)
+    har_horizons_month_end: tuple[int, ...]  # `har_horizons`: stored at month-end
+    har_min_obs: int  # `har_min_obs`: usable rows a regression needs (§6.8)
+    har_cond_max: float  # `har_cond_max`: the scaled design's X'X condition limit (§6.8)
+    har_degenerate_switch: float  # `har_degenerate_switch`: the window's no-range share
+    har_lags_missing_max: int  # §6.8: monthly lags a usable row may miss
+    min_valid_fraction: float  # `min_valid_fraction`: a target's valid sessions (§4.1)
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if not 0 < self.history_min_ewma_har <= self.fit_window_max:
+            problems.append("need 0 < history_min_ewma_har <= fit_window_max")
+        d, w, m = self.har_lags
+        if not 1 == d < w < m:
+            problems.append("har_lags must be (1, w, m) with 1 < w < m")
+        horizons = (*self.har_horizons_daily, *self.har_horizons_month_end)
+        if not horizons or not all(h >= 1 for h in horizons) or len(set(horizons)) != len(horizons):
+            problems.append("har horizons must be distinct positive session counts")
+        if self.har_min_obs < 5:
+            problems.append("har_min_obs must exceed the four coefficients")
+        if not (math.isfinite(self.har_cond_max) and self.har_cond_max > 1.0):
+            problems.append("har_cond_max must be finite and above 1")
+        if not 0.0 <= self.har_degenerate_switch < 1.0:
+            problems.append("har_degenerate_switch must be in [0, 1)")
+        if not 0 <= self.har_lags_missing_max < m:
+            problems.append("har_lags_missing_max must be in [0, monthly lag)")
+        if not 0.0 < self.min_valid_fraction <= 1.0:
+            problems.append("min_valid_fraction must be in (0, 1]")
+        if problems:
+            raise ValueError("HarConfig: " + "; ".join(problems))
+
+    @property
+    def horizons(self) -> tuple[int, ...]:
+        """Every horizon refitted at month-end: the daily ones, then the month-end ones."""
+        return (*self.har_horizons_daily, *self.har_horizons_month_end)
+
+
+#: Version 1 (methodology Appendix A). ``us_vol_v1@1`` adopts these at VM-A6.
+HAR_V1 = HarConfig(
+    fit_window_max=FIT_WINDOW_MAX,
+    history_min_ewma_har=HISTORY_MIN_EWMA_HAR,
+    har_lags=(1, 5, 22),
+    har_horizons_daily=(1, 5, 21),
+    har_horizons_month_end=(63, 126, 252),
+    har_min_obs=40,
+    har_cond_max=1e12,
+    har_degenerate_switch=0.10,
+    har_lags_missing_max=1,
+    min_valid_fraction=0.90,
 )
