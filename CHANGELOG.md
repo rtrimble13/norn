@@ -7,6 +7,8 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
 The walk-forward driver and the fallback rule (roadmap milestone VM-A4, issue A4-10,
 norn#14). Nothing here changes a model version, since none is published yet.
 
