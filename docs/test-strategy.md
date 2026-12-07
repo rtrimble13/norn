@@ -51,7 +51,8 @@ timing convention and the term structure.
 ### 2. The reference cross-check against arima-garch
 
 ADR 0002's two layers, in a CI job of their own that builds `ag` at a pinned
-arima-garch release. Blocked until arima-garch's VM-A0 fixes are released.
+arima-garch release (v1.4.0, `tests/crosscheck/arima-garch.pin`): `make crosscheck`,
+`tests/crosscheck/`, on the committed series in `tests/crosscheck/series/` (A4-13).
 
 - **Layer 1, fixed parameters, matched initialisation.** On committed series and
   parameter vectors (GARCH(1,1) under Normal and t): norn's filter started as `ag`
@@ -61,7 +62,8 @@ arima-garch release. Blocked until arima-garch's VM-A0 fixes are released.
 - **Layer 2, fit level.** Each tool fits the same series; each tool's parameters are
   evaluated under both likelihood definitions. Under its own definition each tool's
   parameters score at least as well as the other's, within the tolerance recorded in
-  ADR 0002. A shortfall is reported per series and is never averaged into a pass.
+  ADR 0002 (1e-4 nats, absolute; its A4-13 amendment). A shortfall is reported per
+  series and is never averaged into a pass.
 - **Not covered:** GJR and skew-t, which arima-garch lacks. They rest on tests 1 and 3.
 
 ### 3. Closed forms
