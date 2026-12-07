@@ -94,12 +94,17 @@ def ohlc(security_id: int, day: date) -> dict[str, Any]:
 
 
 def valid_excess(security_id: int, day: date) -> float | None:
-    """x_s on a valid one-session return (§3.2), worked from the raw columns."""
+    """x_s on a valid one-session return (§3.2), worked from the raw columns: not the
+    reversal of a screened print on the session before (norn#51)."""
     b = bar(security_id, day)
     if b is None or b["total_return"] is None or b["sessions_spanned"] != 1:
         return None
     total = b["total_return"]
     if not (-1 < total <= 5.0) or rf(day) is None:
+        return None
+    before = last_sessions(day, 2)
+    prev = bar(security_id, before[0]) if len(before) == 2 else None
+    if prev is not None and prev["total_return"] is not None and prev["total_return"] > 5.0:
         return None
     return math.log(1 + total) - math.log(1 + rf(day))  # type: ignore[operator]
 
@@ -281,14 +286,30 @@ def test_a_stock_window_over_the_degenerate_share_is_refused(est: RealizedEstima
 
 
 def test_a_screened_return_refuses_the_cumulative_window(est: RealizedEstimates) -> None:
-    """§3.2: 1011's +600% print is excluded everywhere, and a trailing window that holds
-    it is refused (``screened_return``), counted."""
+    """§3.2: 1011's +600% print and its reversal the next session (norn#51) are excluded
+    everywhere, and a trailing window that holds them is refused (``screened_return``),
+    counted."""
     t = date(2024, 11, 29)
     for kind in ("total", "excess"):
         assert est.value(t, 1011, f"trailing_{kind}_1m") is None
         assert est.reason(t, 1011, f"trailing_{kind}_1m") == "screened_return"
     assert est.count(t, "trailing_total_1m", "screened_return") == 1
-    assert _window(est, t, 1011, 21)["screened"] == 1
+    assert _window(est, t, 1011, 21)["screened"] == 2
+
+
+def test_a_screened_prints_reversal_enters_no_estimate(est: RealizedEstimates) -> None:
+    """norn#51: the −85.7% reversal on 2024-11-05 of 1011's bad print on 2024-11-04 is
+    not a valid return, so close-to-close after it is the mean of the other squared
+    returns, not one inflated by the reversal (0.185 per session before the fix)."""
+    t, sid = date(2024, 11, 29), 1011
+    raw = bar(sid, date(2024, 11, 5))
+    assert raw is not None and -1 < raw["total_return"] < -0.8  # inside the screen
+    assert valid_excess(sid, date(2024, 11, 5)) is None
+    xs = [x for d in last_sessions(t, 21) if (x := valid_excess(sid, d)) is not None]
+    assert len(xs) == 19
+    cc = est.value(t, sid, "cc_21")
+    assert cc == pytest.approx(sum(x * x for x in xs) / 19, rel=1e-12)
+    assert cc < 0.01
 
 
 def test_coverage_shortfalls_are_refused_as_short_history(est: RealizedEstimates) -> None:

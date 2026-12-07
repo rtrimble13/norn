@@ -138,10 +138,17 @@ lineage block, copied into the manifest.
 ### 3.2 Valid one-session returns
 
 A return is **valid one-session** when the bar exists, `total_return` is not NULL, n_s =
-1, −1 < R_s ≤ `return_screen_upper` (5.0, fu's screen) and `rf_return` is not NULL. A
-return above the screen is a data error: excluded everywhere, flagged and counted, and a
-cumulative window containing it is refused (`screened_return`). A NULL `rf_return`
-excludes the session wherever excess returns are used.
+1, −1 < R_s ≤ `return_screen_upper` (5.0, fu's screen), the return is not the reversal
+of a screened print, and `rf_return` is not NULL. A return above the screen is a data
+error, a bad print. The next bar's return is computed from the same bad close, so it is
+the print's **reversal** and is wrong too, though it usually falls inside the screen
+(a +600% print reverses at about −86%). The pair is invalid: both are excluded
+everywhere, flagged and counted as screened, and a cumulative window containing either
+is refused (`screened_return`). A reversal that is NULL is missing, not counted twice;
+the bar after a reversal is not touched, since its close is a good one. The rule is
+`norn.universe.screen_pairs`, the one place the screen is applied *(decided by the owner
+on 2026-12-07, norn#51; before it, the reversal passed as a valid return)*. A NULL
+`rf_return` excludes the session wherever excess returns are used.
 
 ### 3.3 Gap returns (n_s > 1)
 

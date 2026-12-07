@@ -110,7 +110,7 @@ from norn.model import (
     RealizedConfig,
     UniverseConfig,
 )
-from norn.universe import FUND, Coverage, coverage, minus_months
+from norn.universe import FUND, Coverage, coverage, minus_months, screen_pairs
 from norn.volatility.ewma import ewma_path
 
 FloatArray = NDArray[np.float64]
@@ -188,8 +188,10 @@ class Returns:
     ``r`` is ln(1 + R) on every bar with a return at or under the screen (NaN otherwise),
     ``x`` the excess log return (NaN where r is, or a ρ the bar spans is NULL).
     ``valid`` marks valid one-session returns, ``gap`` returns across more than one
-    session, ``screened`` returns above the screen, ``missing`` NULL returns on a bar
-    other than the first. ``range_cause`` is the bar's range by cause.
+    session, ``screened`` returns excluded by the screen (a return above it, and the
+    next bar's return, its reversal: :func:`norn.universe.screen_pairs`), ``reversal``
+    the second of those alone, ``missing`` NULL returns on a bar other than the first.
+    ``range_cause`` is the bar's range by cause.
     """
 
     r: FloatArray
@@ -200,6 +202,7 @@ class Returns:
     missing: BoolArray
     zero: BoolArray  # a valid return with R exactly zero (§3.4)
     range_cause: NDArray[np.int8]
+    reversal: BoolArray  # a screened return that is a print's reversal (norn#51)
 
     @property
     def valid_x(self) -> FloatArray:
@@ -234,7 +237,12 @@ def classify(
             f"security {inputs.security_id} has a total return at or below -1",
             security_id=inputs.security_id,
         )
-    screened = has_return & (R_s > config.return_screen_upper)
+    bars = np.flatnonzero(inputs.has_bar)
+    printed, reversed_ = screen_pairs(R_s[bars], config.return_screen_upper)
+    screened = np.zeros(size, dtype=bool)
+    screened[bars[printed | reversed_]] = True
+    reversal = np.zeros(size, dtype=bool)
+    reversal[bars[reversed_]] = True
     usable = has_return & ~screened
     r = np.full(size, np.nan)
     r[usable] = np.log1p(R_s[usable])
@@ -264,7 +272,7 @@ def classify(
     cause[bar & inputs.degenerate] = DEGENERATE
     cause[bar & ~no_row & bad] = BAD_RANGE
     cause[bar & (no_row | (~bad & ~matched))] = BAR_MISMATCH
-    return Returns(r, x, valid, gap, screened, missing, zero, cause)
+    return Returns(r, x, valid, gap, screened, missing, zero, cause, reversal)
 
 
 # ---------------------------------------------------------------------------------------

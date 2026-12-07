@@ -129,10 +129,11 @@ def test_a_fund_uses_the_squared_excess_return() -> None:
 
 
 def test_golden_short_history_and_gap_origin() -> None:
-    # 1011: first bar 2024-10-01, 62 valid returns by 2024-12-31 (63 needed).
+    # 1011: first bar 2024-10-01, 61 valid returns by 2024-12-31 (63 needed): the
+    # screened print and its reversal (norn#51) are not among them.
     inputs, pos = _golden(1011)
     fit = H.fit(inputs, pos[date(2024, 12, 31)], HAR_V1)
-    assert fit.n_obs == 62
+    assert fit.n_obs == 61
     assert {r.reason for r in fit.regressions.values()} == {HarRefusal.SHORT_HISTORY}
     # 1012's gap return on 2024-04-12: no daily lag, so no value there (lags_missing);
     # the next session's row misses three monthly lags (the halt): still none.

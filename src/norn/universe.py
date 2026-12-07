@@ -31,7 +31,8 @@ neither. Anything else is out of scope, and counted.
   returns are counted with the benchmarks, VM-A5).
 
 A valid one-session return (§3.2): a bar with a non-null ``total_return``, one session
-spanned, −1 < R ≤ ``return_screen_upper``, and a non-null ``rf_return`` that session.
+spanned, −1 < R ≤ ``return_screen_upper``, not the reversal of a screened print (the
+next bar's return, :func:`screen_pairs`), and a non-null ``rf_return`` that session.
 A covered security short of a requirement gets no value for that output, and the
 shortfall is counted by reason (``short_history_<requirement>``) on every origin.
 
@@ -183,7 +184,9 @@ def coverage(
     back = start - timedelta(days=int(config.history_window * 7 / 5 * 1.1) + 31)
     calendar = source.calendar(min([back, *firsts]), end)
     sessions = _sessions(calendar.table)
-    lookback = _lookback_start(sessions, start, config.history_window)
+    # One session more than the window, so that the window's first return can be
+    # recognised as the reversal of a screened print on the session before it (§3.2).
+    lookback = _lookback_start(sessions, start, config.history_window + 1)
     ids = sorted(int(s) for s in universe.table["security_id"].to_pylist())
     if not ids:
         raise InputError(f"coverage: no security has a bar from {start} to {end}")
@@ -213,6 +216,25 @@ def _sessions(calendar: pa.Table) -> list[date]:
         if is_open
     ]
     return sorted(set(days))
+
+
+def screen_pairs(total_return: np.ndarray, upper: float) -> tuple[np.ndarray, np.ndarray]:
+    """The return screen of methodology §3.2 on one security's bars, in session order.
+
+    Returns ``(printed, reversal)``: ``printed`` marks a return above ``upper``, a bad
+    print; ``reversal`` marks the next bar's return, computed from the same bad close,
+    unless it is NULL or itself screened. Both are excluded and counted under the
+    screen (norn#51). A reversal does not invalidate the bar after it: the close it
+    ends on is a good one. ``total_return`` is NaN where NULL. This is the one place
+    the screen is applied: the coverage count and :func:`norn.realized.classify` both
+    call it.
+    """
+    ret = np.asarray(total_return, dtype=np.float64)
+    has = ~np.isnan(ret)
+    printed = has & (ret > upper)
+    reversal = np.zeros(ret.size, dtype=bool)
+    reversal[1:] = printed[:-1] & has[1:] & ~printed[1:]
+    return printed, reversal
 
 
 def _lookback_start(sessions: Sequence[date], start: date, window: int) -> date:
@@ -299,12 +321,8 @@ def compute_coverage(
                 security_id=sid,
             )
         valid = np.zeros(n, bool)
-        ok = (
-            ~np.isnan(total_return)
-            & (spanned == 1)
-            & (total_return > -1.0)
-            & (total_return <= config.return_screen_upper)
-        )
+        printed, reversal = screen_pairs(total_return, config.return_screen_upper)
+        ok = ~np.isnan(total_return) & (spanned == 1) & (total_return > -1.0) & ~printed & ~reversal
         valid[idx[ok]] = True
         valid &= rf_ok
         cum = np.concatenate([[0], np.cumsum(valid)])
