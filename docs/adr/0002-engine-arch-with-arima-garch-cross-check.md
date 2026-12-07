@@ -129,3 +129,72 @@ Two findings shape the decision beyond the choice of tool:
   need a tolerance that hides real errors too.
 - **Implementing the GARCH likelihood in norn.** A third implementation, with none of
   `arch`'s years of use.
+
+## Amendment (VM-A4, A4-13, 2026-12-07): the cross-check as built, and layer 2's tolerance
+
+Decision 6 is built against arima-garch **v1.4.0** (commit `36f9fce`), VM-A0's release.
+The pin is `tests/crosscheck/arima-garch.pin`, tag and commit, and nowhere else:
+`scripts/build_ag.sh` builds `ag` from it (refusing a tag that no longer names the
+commit), `make crosscheck` and CI's `crosscheck` job run both layers against that
+binary, and a test refuses any `ag` that reports another version. CI caches the
+binary by the pin, the runner image and the build script. Moving the pin is a pull
+request that runs the cross-check on the new release.
+
+**The committed set** is `tests/crosscheck/series/`: three GARCH(1,1)-t series simulated
+from stated truths (typical, persistence 0.99, a short 756-session one) and four
+real-shaped synthetic ones (GJR dynamics with t errors, jumps, a quadrupled variance
+intercept, persistence near 0.995, and sessions without a valid return). No real data.
+`scripts/make_crosscheck_series.py` writes them from fixed seeds through NumPy's PCG64
+bit stream and its own transforms; a test regenerates them byte for byte.
+
+**Layer 1** compares every session's variance, and V_t(h) and σ²_{t+h|t} for h = 1 …
+252 from the last session, for three parameter vectors on every series, under Normal
+and t, from both initialisations (arima-garch's own, and arch's backcast stated to
+`ag filter`). A session without a valid return is checked against `ag forecast` from
+the state before it, then `ag filter` resumes from the gap's last variance stated as
+h₀ = ε²₀, which is the expectation step of methodology §6.4. At arch's backcast,
+`ag filter`'s log-likelihood equals `arch`'s `fix()` to 1e-10 relative under both
+laws: the two likelihood definitions differ only in their initialisation. Agreement
+found at the build: 2.2e-16 on variances, 3.3e-13 on σ²_{t+h|t}. `ag` floors every
+variance at 1e-10 and norn does not; every compared variance is held above 100 times
+that floor.
+
+**Layer 2, as specified.** arima-garch v1.4.0 estimates no intercept at ARIMA(0,0,0)
+and fixes Student t's degrees of freedom (its roadmap, "Later"). So `ag fit` is handed
+norn's μ̂ (the series less μ̂) and ν̂, at norn's fit scale y = 100·x, and fits ω, α
+and β. The problems are then nested: norn's parameters are feasible for `ag`'s
+problem and `ag`'s, with μ̂ and ν̂, for arch's. Each definition is evaluated by its own
+tool: arch's by `fix()`, arima-garch's by `ag filter` from a fresh model. Each series
+and definition is a test of its own, and the margins are printed for every series.
+
+**The tolerance is 1e-4 nats of log-likelihood, absolute** (`LL_TOLERANCE`): under its
+own definition, a tool's parameters may score at most 1e-4 below the other tool's.
+It replaces the 1e-6 *relative* proposed in decision 6, for these reasons:
+
+- **Relative is not unit-free.** A difference of log-likelihoods at two parameter
+  vectors on the same data does not depend on the units of the data; a log-likelihood
+  does, by T·ln(scale). The same ten-year fit is about −4,200 in the fit's units and
+  about +7,400 in decimal units, so "1e-6 relative" means 4e-3 or 7e-3 nats depending
+  on a convention that has nothing to do with the optimizers.
+- **The optimizers' own precision is about 1e-6 nats.** `arch` stops SLSQP at a change
+  of 1e-6 in the total negative log-likelihood; `ag`'s Nelder–Mead at a spread of 1e-6
+  in it and in every parameter. Measured at the build by polishing each tool's
+  optimum of its own definition with a tight Nelder–Mead (1e-10 on both), every fit
+  of the committed set was within 4e-7 nats of its definition's maximum (`ag` at most
+  3.9e-7, `arch` at most 1.4e-7).
+- **1e-4 is 250 times that slack, and small beside a real fault.** The smallest
+  margin by which one tool's own optimum beat the other's on the committed set was
+  9.6e-4 nats, ten times the tolerance; a local optimum, a wrong likelihood term or
+  a mis-scaled parameter moves the log-likelihood by more than that. 1e-4 nats is a
+  likelihood-ratio statistic of 2e-4, statistically nothing. The 1e-6 relative
+  proposed would have tolerated 4e-3 nats, ten thousand times the optimizers' slack,
+  and more than the smallest real difference measured.
+
+At the build every margin was positive, each tool scoring better under its own
+definition: by 9.6e-4 to 2.0 nats under arch's and 1.0e-3 to 10.7 nats under
+arima-garch's, the largest where persistence is nearest one (`shape_calm_fund`),
+where the initialisation matters most. No shortfall was found.
+
+What the cross-check does not cover is unchanged: GJR and skew-t, which arima-garch
+lacks. Methodology §6.3, which expected `ag` to gain a mean term in VM-A0, is
+corrected.

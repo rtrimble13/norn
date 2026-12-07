@@ -24,7 +24,7 @@ feature. When in doubt, refuse and explain.
 | Area | Milestone | State |
 |---|---|---|
 | Package, CLI shell, CI, version gate, release automation, these documents moved in | VM-A1 | **built** (0.1.0) |
-| Data layer, coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, walk-forward, fallback, the arima-garch cross-check | VM-A4 | in progress: the GARCH engine (fits, filter, κ, term structure, cap and blend, VaR/ES) built (0.2.0) |
+| Data layer, coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, walk-forward, fallback, the arima-garch cross-check | VM-A4 | in progress: the GARCH engine (fits, filter, κ, term structure, cap and blend, VaR/ES) built (0.2.0); the arima-garch cross-check built (A4-13) |
 | Security-return benchmarks, asset-class proxies, CMAs, asset-class covariance, reverse-optimization cross-check | VM-A5 | not started |
 | Artifact writer, manifest (contract v1), run state, backfill, reproduce, model versions, registry export | VM-A6 | not started |
 | Targets at maturity, the pending rule, the two evaluation layers, accuracy, diagnostics | VM-A8 (norn's part) | not started |
@@ -104,9 +104,9 @@ next ADR; do not work around it.
 
 ```bash
 scripts/bootstrap.sh        # create .venv, install norn editable with the dev tools
-make check                  # everything CI runs: lint, types, tests, the version gate (the cross-check from A4-13)
+make check                  # everything CI runs: lint, types, tests, the cross-check, the version gate
 make lint | types | test    # one at a time
-make crosscheck             # the two-layer arima-garch cross-check (needs ag at its pinned release; A4-13)
+make crosscheck             # the two-layer arima-garch cross-check; builds ag at its pin unless NORN_AG names it
 make format                 # apply ruff's fixes
 make version                # this branch's version, main's, the last tag
 make bump BUMP=minor        # set the version this branch releases
@@ -172,9 +172,10 @@ src/norn/
                    accuracy, fit diagnostics)
   cli.py           the command; thin
   errors.py        exit codes, error classes, the fallback reason codes
-tests/             tests; fixtures/golden is the generated fixture (make_golden_fixture.py)
+tests/             tests; fixtures/golden is the generated fixture (make_golden_fixture.py);
+                   crosscheck/ the arima-garch cross-check, its pin and committed series
 scripts/           bootstrap, install, the version gate, the bump, the golden fixture,
-                   timing runs
+                   timing runs, build_ag.sh and the cross-check's series
 docs/adr/          decisions; docs/ holds the methodology, the test strategy and budgets
 docs/runbooks/     adding and retiring a series, a model version, reproducing a run
 .claude/skills/    add-series, retire-series, promote-model (VM-A12); host steps go

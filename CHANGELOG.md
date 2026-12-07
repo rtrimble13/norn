@@ -7,6 +7,12 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+- The arima-garch cross-check (A4-13, ADR 0002 and its amendment): `make crosscheck`,
+  part of `make check`, and CI's `crosscheck` job build `ag` at arima-garch v1.4.0
+  (pinned with its commit) and run both layers on seven committed synthetic series.
+  Layer 2's tolerance is 1e-4 nats of log-likelihood, absolute. No change to what
+  ships.
+
 ## [0.2.0] - 2026-12-07
 
 The GARCH engine of milestone VM-A4 (A4-6, A4-7, and A4-11's GARCH part).
