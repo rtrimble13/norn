@@ -24,14 +24,16 @@ types:  ## mypy, strict, on the package
 	$(BIN)/mypy
 
 test:  ## The test suite
-	$(BIN)/python -m pytest
+	$(BIN)/python -m pytest -rs
 
-# The two-layer cross-check against arima-garch (ADR 0002) is built by A4-13 (norn#17),
-# which waits on arima-garch's VM-A0 release. Until then it fails, saying so, rather
-# than pass without checking anything; it joins `check` (and CI's job runs) with A4-13.
-crosscheck:  ## The arima-garch cross-check (needs ag at its pinned release)
-	@echo "make crosscheck: not built yet: it is delivered in milestone VM-A4 (norn#17; see ROADMAP.md)." >&2
-	@exit 1
+# The two-layer cross-check against arima-garch (ADR 0002 decision 6; A4-13). `ag` is
+# NORN_AG if set, else built once at the release pinned in tests/crosscheck/arima-garch.pin
+# (scripts/build_ag.sh; it needs git, cmake, ninja and a C++20 compiler). Here a missing
+# `ag` fails; a plain `make test` skips only the tests that need it, saying why.
+crosscheck:  ## The arima-garch cross-check, both layers (builds ag at its pin unless NORN_AG)
+	@ag="$${NORN_AG:-$$(scripts/build_ag.sh)}" && test -n "$$ag" && \
+	NORN_AG="$$ag" NORN_CROSSCHECK=required $(BIN)/python -m pytest -rs \
+		tests/crosscheck tests/test_garch_filter.py
 
 # One version, in one place (ADR 0001). `make bump` sets the version a pull request
 # releases; merging it publishes the release. Never tag by hand.
@@ -45,7 +47,7 @@ bump:  ## Set this branch's version: make bump BUMP=patch|minor|major|X.Y.Z [DRY
 	$(if $(BUMP),,$(error Usage: make bump BUMP=patch|minor|major|X.Y.Z [DRY_RUN=1]))
 	$(BIN)/python scripts/release.py $(BUMP) $(if $(DRY_RUN),--dry-run,)
 
-check: lint types test version-check  ## Everything CI runs
+check: lint types test crosscheck version-check  ## Everything CI runs
 	@echo "make check: all green."
 
 clean:  ## Remove build and cache directories (not the venv)

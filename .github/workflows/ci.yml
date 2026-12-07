@@ -1,8 +1,8 @@
 name: ci
 
 # Linux only (ADR 0001; copied from fu). Lint, types, tests, and on a pull request the
-# version gate: a change to what ships must raise the version (scripts/check_version.py).
-# The arima-garch cross-check job is a placeholder, skipped until A4-13.
+# version gate: a change to what ships must raise the version (scripts/check_version.py),
+# and the arima-garch cross-check (ADR 0002 decision 6), a job of its own.
 on:
   pull_request:
   push:
@@ -44,7 +44,9 @@ jobs:
       - name: Types
         run: mypy
       - name: Tests
-        run: python -m pytest
+        # -rs: the cross-check's tests that need `ag` are skipped here, saying so; the
+        # crosscheck job below runs them.
+        run: python -m pytest -rs
 
   version:
     name: version gate
@@ -62,16 +64,48 @@ jobs:
       - name: A change to what ships raises the version
         run: python scripts/check_version.py
 
-  # The two-layer cross-check against arima-garch (ADR 0002; test strategy, test 2).
-  # A placeholder until A4-13 (norn#17), which waits on arima-garch's VM-A0 release:
-  # the job is skipped, never passed. A4-13 replaces it with the build of `ag` at a
-  # pinned release (cached by tag) and both layers, and makes it required for merge.
+  # The two-layer cross-check against arima-garch (ADR 0002 decision 6; test strategy,
+  # test 2; A4-13). `ag` is built by scripts/build_ag.sh at the release pinned in
+  # tests/crosscheck/arima-garch.pin (tag and commit; a moved tag is refused) and cached
+  # by that pin, the runner image and the build script. `make crosscheck` then runs
+  # both layers, and fails, never skips, without `ag`. Required for merge: a branch-
+  # protection setting on main, the owner's.
   crosscheck:
-    name: arima-garch cross-check (not built; A4-13)
-    if: false
+    name: arima-garch cross-check
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: The pinned arima-garch release
+        id: pin
+        run: |
+          echo "tag=$(sed -n 's/^tag=//p' tests/crosscheck/arima-garch.pin)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(sed -n 's/^commit=//p' tests/crosscheck/arima-garch.pin)" >> "$GITHUB_OUTPUT"
+          echo "prefix=$RUNNER_TEMP/arima-garch" >> "$GITHUB_OUTPUT"
+      - name: Cache ag
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pin.outputs.prefix }}
+          key: ag-${{ steps.pin.outputs.tag }}-${{ steps.pin.outputs.commit }}-${{ runner.os }}-${{ env.ImageOS }}-${{ hashFiles('scripts/build_ag.sh') }}
+      - name: Build tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Build ag (reused from the cache when it reports the pinned version)
+        id: ag
+        env:
+          NORN_AG_PREFIX: ${{ steps.pin.outputs.prefix }}
+        run: |
+          path="$(scripts/build_ag.sh)"
+          echo "path=${path}" >> "$GITHUB_OUTPUT"
+      - name: Install
+        run: scripts/bootstrap.sh
       - name: Cross-check
+        env:
+          NORN_AG: ${{ steps.ag.outputs.path }}
         run: make crosscheck

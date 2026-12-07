@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); HAR and aggregates (0.5.0) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -313,12 +313,20 @@ from a released fafnir.
 - Goal: an independent implementation checks norn's GARCH path on every pull request.
 - RV-IDs: RV10. ADRs: 0002. Blocked by: A4-7; **arima-garch VM-A0 released**.
 - Acceptance:
-  - [ ] CI builds `ag` at a pinned arima-garch release, cached by tag; the job is required for merge
-  - [ ] layer 1: at fixed parameters, norn's filter with arima-garch's initialisation and `ag`'s filter-only path agree on every filtered variance and every horizon 1–252 to 1e-10 relative, under Normal and t
-  - [ ] layer 1: norn's filter with `arch`'s backcast agrees with `arch`'s `fix()` to 1e-10 relative
-  - [ ] layer 2: each tool's fitted parameters evaluated under both likelihood definitions; under its own definition each scores at least as well as the other within the stated tolerance; any shortfall reported per series, never averaged
-  - [ ] the committed series include simulated GARCH-t and a sample of real-shaped synthetic series; no real data is committed
-  - [ ] the tolerance chosen for layer 2 is recorded in an ADR 0002 amendment
+  - [ ] CI builds `ag` at a pinned arima-garch release, cached by tag; the job is required for merge (built and cached; *required* is a branch-protection setting, the owner's)
+  - [x] layer 1: at fixed parameters, norn's filter with arima-garch's initialisation and `ag`'s filter-only path agree on every filtered variance and every horizon 1–252 to 1e-10 relative, under Normal and t
+  - [x] layer 1: norn's filter with `arch`'s backcast agrees with `arch`'s `fix()` to 1e-10 relative
+  - [x] layer 2: each tool's fitted parameters evaluated under both likelihood definitions; under its own definition each scores at least as well as the other within the stated tolerance; any shortfall reported per series, never averaged
+  - [x] the committed series include simulated GARCH-t and a sample of real-shaped synthetic series; no real data is committed
+  - [x] the tolerance chosen for layer 2 is recorded in an ADR 0002 amendment
+
+As built (A4-13): `make crosscheck` (also in `make check`) and CI's `crosscheck` job run
+`tests/crosscheck/` against `ag` built by `scripts/build_ag.sh` at arima-garch v1.4.0,
+pinned with its commit in `tests/crosscheck/arima-garch.pin`; seven committed series
+(three simulated GARCH-t, four real-shaped synthetic) from
+`scripts/make_crosscheck_series.py`. Layer 1 agreed to 3.3e-13 at worst; in layer 2
+each tool scored better under its own definition on every series, by at least 9.6e-4
+nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
 
 **A4-14 — Timing and memory on a synthetic year** ([norn#18](https://github.com/rtrimble13/norn/issues/18))
 - Labels: `op-forecasts`, `milestone:VM-A4`

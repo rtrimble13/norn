@@ -369,9 +369,9 @@ or blended: it is the square-root-of-time rule the challengers must beat.
   gap, for the fit only; norn's filter respects the gap (§6.4).
 - **Mean: `ConstantMean`, estimated jointly**, rather than S2's demeaning: under t and
   skew-t errors the likelihood's location resists the outliers that dominate a sample
-  mean; the likelihood stays exact instead of treating an estimated mean as known; and
-  arima-garch gains a mean term at ARIMA(0,0,0) in VM-A0, so layer 2 of the cross-check
-  compares the same model. μ enters ε_s = x_s − μ and is **never** a return forecast
+  mean; and the likelihood stays exact instead of treating an estimated mean as known.
+  arima-garch v1.4.0 estimates no mean at ARIMA(0,0,0), so layer 2 of the cross-check
+  hands `ag` the series less norn's μ̂ (ADR 0002, A4-13 amendment). μ enters ε_s = x_s − μ and is **never** a return forecast
   (§6.11, §7.4).
 - **Scaling:** the optimizer sees y = 100·x; μ = μ₁₀₀/100, ω = ω₁₀₀/10⁴, the rest are
   scale-free; the stored log-likelihood is in decimal units, LL = LL₁₀₀ + T ln 100.
