@@ -3,8 +3,10 @@
 A change to any of them is a new model version. ``us_vol_v1@1``, ``us_ret_v1@1``
 and ``us_cma_v1@1`` are defined at VM-A6.
 
-Not built yet: milestone VM-A4, VM-A6. Every function here raises
-``NotImplementedError`` naming its milestone and issue.
+Built: the universe, aggregates, GARCH, EWMA, realized, HAR and walk-forward sections
+(VM-A4). Not built yet: assembling a model version's whole configuration and resolving
+NAME@VERSION (VM-A6); those functions raise ``NotImplementedError`` naming their
+milestone and issue.
 """
 
 from __future__ import annotations
@@ -32,8 +34,9 @@ SESSIONS_PER_YEAR = 252
 
 
 def configuration() -> NoReturn:
-    """Planned: the model configuration (VM-A4, norn#14)."""
-    planned("VM-A4", "The model configuration", 14)
+    """Planned: a model version's whole configuration, every section hashed together
+    (VM-A6, norn#29). The volatility sections are built (:data:`WALK_FORWARD_V1`)."""
+    planned("VM-A6", "A model version's whole configuration", 29)
 
 
 def resolve_model() -> NoReturn:
@@ -444,4 +447,68 @@ HAR_V1 = HarConfig(
     har_degenerate_switch=0.10,
     har_lags_missing_max=1,
     min_valid_fraction=0.90,
+)
+
+
+# ---------------------------------------------------------------------------------------
+# The walk-forward driver and the fallback rule (VM-A4: A4-10, norn#14)
+#
+# ADR 0005 decisions 1-6; methodology §6.7, §6.9, Appendix A. The sections the driver
+# runs, held together so that they cannot disagree on a shared number.
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class WalkForwardConfig:
+    """The walk-forward schedule and the fallback rule, with the sections they drive.
+
+    Every field is required, as in :class:`GarchConfig`. The sections must agree where
+    they share a number (the fit window, the history minimums, the return screen):
+    one number each, stated once (methodology Appendix A).
+    """
+
+    #: `forecast_origin_start` (§6.9): no forecast origin before it; earlier refits
+    #: only supply state.
+    forecast_origin_start: date
+    #: `fallback_max_age_months` (ADR 0005 decision 6, §6.7): an unaccepted refit carries
+    #: the last accepted parameters forward only if they are at most this many calendar
+    #: months old, counted from the month of their ``training_end`` to the month of the
+    #: refit (made exact at A4-10).
+    fallback_max_age_months: int
+    garch: GarchConfig
+    har: HarConfig
+    realized: RealizedConfig  # the return classification and the EWMA state (§3.2, §5.3)
+    universe: UniverseConfig  # who is covered on an origin (§4.1)
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if self.fallback_max_age_months < 0:
+            problems.append("fallback_max_age_months must be non-negative")
+        if not self.garch.fit_window_max == self.har.fit_window_max == self.universe.history_window:
+            problems.append("fit_window_max must be one number in garch, har and universe")
+        if self.garch.history_min_garch != self.universe.history_min_garch:
+            problems.append("history_min_garch must be one number in garch and universe")
+        if self.har.history_min_ewma_har != self.universe.history_min_ewma_har:
+            problems.append("history_min_ewma_har must be one number in har and universe")
+        if self.realized.return_screen_upper != self.universe.return_screen_upper:
+            problems.append("return_screen_upper must be one number in realized and universe")
+        if self.forecast_origin_start < self.realized.realized_start:
+            problems.append("forecast_origin_start must not precede realized_start")
+        if problems:
+            raise ValueError("WalkForwardConfig: " + "; ".join(problems))
+
+    @property
+    def ewma(self) -> EwmaConfig:
+        """The EWMA recursion: the realized estimate's and the benchmark's (§5.3, §6.2)."""
+        return self.realized.ewma
+
+
+#: Version 1 (methodology Appendix A). ``us_vol_v1@1`` adopts these at VM-A6.
+WALK_FORWARD_V1 = WalkForwardConfig(
+    forecast_origin_start=date(2001, 1, 2),
+    fallback_max_age_months=3,
+    garch=GARCH_V1,
+    har=HAR_V1,
+    realized=REALIZED_V1,
+    universe=UNIVERSE_V1,
 )
