@@ -1,0 +1,6 @@
+# The arima-garch release the cross-check builds `ag` from (ADR 0002 decision 6; A4-13).
+# The one place it is pinned: scripts/build_ag.sh builds it, tests/crosscheck/conftest.py
+# refuses any other `ag`, and CI's crosscheck job keys its cache on it. Moving the pin
+# is a pull request that re-runs `make crosscheck` on the new release.
+tag=v1.4.0
+commit=36f9fce27135ae5566a9822b4537a4dca6935e68

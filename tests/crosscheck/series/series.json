@@ -1,0 +1,164 @@
+{
+  "generator": "scripts/make_crosscheck_series.py",
+  "units": "decimal log returns, one row per session; empty: no valid return",
+  "burn_in": 500,
+  "series": [
+    {
+      "name": "sim_t_typical",
+      "file": "sim_t_typical.csv",
+      "kind": "simulated",
+      "description": "GARCH(1,1)-t at typical single-stock values, ten years",
+      "seed": 20261207,
+      "sessions": 2520,
+      "params": {
+        "mu": 0.0003,
+        "omega": 4e-06,
+        "alpha": 0.08,
+        "beta": 0.9,
+        "nu": 6
+      }
+    },
+    {
+      "name": "sim_t_persistent",
+      "file": "sim_t_persistent.csv",
+      "kind": "simulated",
+      "description": "GARCH(1,1)-t with persistence 0.99, heavy tails, ten years",
+      "seed": 20261208,
+      "sessions": 2520,
+      "params": {
+        "mu": 0.0001,
+        "omega": 1.5e-06,
+        "alpha": 0.05,
+        "beta": 0.94,
+        "nu": 5
+      }
+    },
+    {
+      "name": "sim_t_short",
+      "file": "sim_t_short.csv",
+      "kind": "simulated",
+      "description": "GARCH(1,1)-t, low persistence, three years: just above history_min_garch",
+      "seed": 20261209,
+      "sessions": 756,
+      "params": {
+        "mu": 0.0005,
+        "omega": 2e-05,
+        "alpha": 0.12,
+        "beta": 0.8,
+        "nu": 8
+      }
+    },
+    {
+      "name": "shape_large_cap",
+      "file": "shape_large_cap.csv",
+      "kind": "real_shaped",
+      "description": "a large cap: 1.1%/day, leverage effect, t(6), one three-session halt",
+      "seed": 20261210,
+      "sessions": 2520,
+      "params": {
+        "mu": 0.0003,
+        "omega": 3.6e-06,
+        "alpha": 0.02,
+        "gamma": 0.1,
+        "beta": 0.9,
+        "nu": 6,
+        "jump_prob": 0.002,
+        "jump_mean": -0.01,
+        "jump_sd": 0.03,
+        "shift_at": 0,
+        "shift_factor": 1.0,
+        "gaps": [
+          [
+            1400,
+            3
+          ]
+        ]
+      }
+    },
+    {
+      "name": "shape_small_cap",
+      "file": "shape_small_cap.csv",
+      "kind": "real_shaped",
+      "description": "a small cap: 2.6%/day, t(4), jumps, a one-session and a five-session gap",
+      "seed": 20261211,
+      "sessions": 2520,
+      "params": {
+        "mu": 0.0002,
+        "omega": 2.7e-05,
+        "alpha": 0.08,
+        "gamma": 0.04,
+        "beta": 0.86,
+        "nu": 4,
+        "jump_prob": 0.006,
+        "jump_mean": -0.02,
+        "jump_sd": 0.08,
+        "shift_at": 0,
+        "shift_factor": 1.0,
+        "gaps": [
+          [
+            600,
+            1
+          ],
+          [
+            1900,
+            5
+          ]
+        ]
+      }
+    },
+    {
+      "name": "shape_regime_shift",
+      "file": "shape_regime_shift.csv",
+      "kind": "real_shaped",
+      "description": "a regime shift: the variance intercept quadruples at session 1500; t(7)",
+      "seed": 20261212,
+      "sessions": 2520,
+      "params": {
+        "mu": 0.0004,
+        "omega": 2e-06,
+        "alpha": 0.05,
+        "gamma": 0.05,
+        "beta": 0.9,
+        "nu": 7,
+        "jump_prob": 0.002,
+        "jump_mean": -0.015,
+        "jump_sd": 0.04,
+        "shift_at": 1500,
+        "shift_factor": 4.0,
+        "gaps": [
+          [
+            1499,
+            2
+          ]
+        ]
+      }
+    },
+    {
+      "name": "shape_calm_fund",
+      "file": "shape_calm_fund.csv",
+      "kind": "real_shaped",
+      "description": "a calm fund: 0.7%/day, persistence near 0.99, t(8), six years, one halt",
+      "seed": 20261213,
+      "sessions": 1512,
+      "params": {
+        "mu": 0.0002,
+        "omega": 2.5e-07,
+        "alpha": 0.03,
+        "gamma": 0.06,
+        "beta": 0.935,
+        "nu": 8,
+        "jump_prob": 0.001,
+        "jump_mean": -0.01,
+        "jump_sd": 0.02,
+        "shift_at": 0,
+        "shift_factor": 1.0,
+        "gaps": [
+          [
+            800,
+            1
+          ]
+        ]
+      }
+    }
+  ]
+}
