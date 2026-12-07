@@ -7,6 +7,46 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
+HAR-RV and the aggregates (roadmap milestone VM-A4, issues A4-8 and A4-9, and HAR's part
+of A4-11). Nothing here changes a model version, since none is published yet.
+
+- `norn.volatility.har`: HAR-RV (Corsi 2009) as direct regressions for h = 1, 5, 21
+  (daily) and 63, 126, 252 (month-end), by OLS on the GARCH refits' rolling window
+  (`fit_window_max`, ending at the month-end origin, `training_end` recorded), with the
+  values at each daily origin computed from the stored coefficients and refused for an
+  origin before `training_end` (exit 4). The realized measure is o² + GK on a bar with
+  a range, or x², one proxy per window: x² for aggregates, funds and windows with more
+  than 10% of bars lacking a range. Refusals: `short_history`, `singular_design`
+  (scaled condition number above `har_cond_max`), `no_range`, `nonpositive_forecast`
+  (never clipped) and the HAR-local `lags_missing`. The month-end values feed the
+  existing cap-and-blend (`blended_horizon_variance`).
+- `norn.aggregates`: the market and five count-quintile size buckets, point in time:
+  weights from caps at the close of s − 1, buckets from each month-end review held to
+  the next, halted members carried at zero return with the gap return on reopening,
+  delisted members dropped once the delisting is known, screened returns excluded and
+  counted. Every exclusion is counted by session and reason, every delisting is listed
+  and `pending_delistings` marks it pending until fu's imputed return is loaded. A
+  configuration asking for sectors exits 3 naming fafnir ADR 0028; the target aggregate
+  is VM-A8's (`planned`).
+- `norn.realized`: `aggregate_returns` and `aggregate_estimates`, so an aggregate's
+  validity is the one rule of `classify` and its range estimators are refused
+  `no_range`.
+- `norn.model`: `HarConfig` (`HAR_V1`) and `AggregatesConfig`'s defaults (`AGGREGATES_V1`);
+  new keys `har_lags_missing_max`, `halt_carry_max_days`, `member_share_class_role` and
+  `member_currency` (Appendix A, for the owner to confirm). `norn.errors`:
+  `singular_design` and `nonpositive_forecast` join `FallbackReason` (ADR 0005,
+  amendment); `HarRefusal`.
+- Methodology: §4.2–§4.3 state the aggregates' rules the text left open; §6.8 is
+  corrected (one proxy per window governs; rows at 63 sessions are 42, 38 and 22, not
+  "about 41 and 21"; the target's coverage rule; the scaled condition number;
+  `lags_missing`); §11.4 and §14 add `share_class_role` as current-only.
+- Tests: the measure, regressors and values by hand; a hand-built aggregate; the
+  golden fixture's hard cases; recovery on a simulated HAR process with tolerances
+  from the sandwich covariance at the truth, and a planted one-session misalignment;
+  no look-ahead and chunk invariance.
+
 ## [0.4.0] - 2026-12-07
 
 The realized estimators and the EWMA state (roadmap milestone VM-A4, issues A4-4 and
