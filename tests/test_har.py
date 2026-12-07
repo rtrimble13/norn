@@ -324,6 +324,21 @@ def test_values_from_stored_coefficients_by_hand() -> None:
         assert out.values[h][0] == pytest.approx(h * float(x @ b.as_array()), rel=1e-12)
 
 
+def test_a_value_does_not_depend_on_the_origins_computed_with_it() -> None:
+    """The value at an origin is the same bits whether it is computed alone or with
+    others (A4-10): a matrix product's summation order depends on its size, so a
+    chunked walk-forward would differ from one run in the last bit (ADR 0005, 9)."""
+    inputs, _ = _synthetic(300)
+    fit = H.fit(inputs, 250, HAR_V1)
+    together = H.forecasts(fit, inputs, list(range(250, 300)), HAR_V1)
+    for k, origin in enumerate(range(250, 300)):
+        alone = H.forecasts(fit, inputs, [origin], HAR_V1)
+        for h in (1, 5, 21):
+            assert alone.values[h][0] == together.values[h][k] or (
+                np.isnan(alone.values[h][0]) and np.isnan(together.values[h][k])
+            )
+
+
 def test_an_origin_before_training_end_is_refused() -> None:
     inputs, _ = _synthetic(300)
     fit = H.fit(inputs, 250, HAR_V1)
