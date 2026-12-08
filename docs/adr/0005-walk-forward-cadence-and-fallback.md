@@ -180,7 +180,7 @@ the text above left open are fixed there:
   exception from a fit) propagates as exit 1. The driver also applies decision 4's check
   to its own rows (exit 4), and the writer (VM-A6) will apply it again.
 
-**`lags_missing` — owner to confirm.** A HAR origin whose regressor row cannot be
+**`lags_missing` — confirmed by the owner, 2026-12-08: no value, counted.** A HAR origin whose regressor row cannot be
 formed (no valid return on the origin, or more than `har_lags_missing_max` monthly lags
 missing) is built in the most conservative reading: the origin has **no HAR value**,
 the row is absent and counted under `lags_missing`, and **no fallback is served**. The
@@ -193,3 +193,19 @@ contract in a release. That serves more rows, and every one of them is flagged, 
 gives HAR's series EWMA values on exactly the sessions where the input is thinnest. The
 owner decides. Either way is a model-configuration choice, and changing it after a model
 version is published is a new model version (ADR 0008).
+
+## Amendment (VM-A4, A4-16, 2026-12-08): `stale_input` joins the reason codes
+
+Methodology §3.4 and §6.7 refuse a fit whose window holds a stale price, and name the
+code; the list did not have it, so the walk-forward driver fitted such windows (norn#56).
+It is added in the release that builds the refusal:
+
+| Code | Meaning |
+|---|---|
+| `stale_input` | the refit's fit window holds more than `stale_run_max` consecutive valid returns exactly zero: a stale price (§3.4) |
+
+It is a refit's refusal and takes decision 6's steps (1)–(2), for GARCH-t, GJR-skew-t
+and HAR's regressions alike. It is checked after history and before the fit, so a
+window short of history is still `short_history`. The list is
+`norn.errors.FallbackReason`; HAR's own refusals carry it too
+(`norn.errors.HarRefusal`). No model version is published yet, so no version changes.

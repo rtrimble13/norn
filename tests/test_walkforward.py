@@ -32,7 +32,7 @@ from norn.errors import (
     UnknownFitFailure,
 )
 from norn.model import GARCH_V1, WALK_FORWARD_V1
-from norn.realized import SessionInputs, classify
+from norn.realized import SessionInputs, classify, longest_zero_run
 from norn.volatility import garch
 from norn.volatility import har as H
 from norn.volatility.ewma import advance as ewma_advance
@@ -360,6 +360,117 @@ def test_coverage_short_of_ewma_history_is_step_three(monkeypatch: pytest.Monkey
 # ---------------------------------------------------------------------------------------
 # HAR: singular_design steps 1-2, nonpositive_forecast step 2, lags_missing absent
 # ---------------------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------------------
+# Stale prices: §3.4, §6.7 (norn#56)
+# ---------------------------------------------------------------------------------------
+
+
+def test_the_longest_zero_run_is_clipped_at_the_window_and_broken_by_any_other_session() -> None:
+    ret = _series(_returns()).returns
+    zero = np.zeros(ret.zero.size, dtype=bool)
+    zero[10:22] = True  # 12 in a row
+    zero[30:35] = True
+    zero[36:40] = True  # 5 and 4: the session between breaks the run
+    r = dataclasses.replace(ret, zero=zero)
+    assert longest_zero_run(r, 0, 100) == 12
+    assert longest_zero_run(r, 15, 100) == 7  # a run that starts before the window
+    assert longest_zero_run(r, 25, 100) == 5
+    assert longest_zero_run(r, 40, 100) == 0
+    with pytest.raises(InputError):
+        longest_zero_run(r, 5, 4)
+
+
+def _with_zero_run(length: int, last: date) -> np.ndarray:
+    """The synthetic returns with ``length`` exact zeros ending on ``last``."""
+    x = _returns()
+    k = CAL.sessions.index(last)
+    x[k - length + 1 : k + 1] = 0.0
+    return x
+
+
+def _counting_fit(script: dict[date, FallbackReason | None], calls: list[date]) -> Any:
+    inner = _scripted_fit(script)
+
+    def fit(family: garch.Family, returns: np.ndarray, sessions: np.ndarray, config: Any) -> Any:
+        calls.append(sessions[-1].astype("datetime64[D]").item())
+        return inner(family, returns, sessions, config)
+
+    return fit
+
+
+ACCEPT_ALL: dict[date, FallbackReason | None] = {
+    d: None for d in W.month_ends(CAL, date(2023, 9, 1), END)
+}
+
+
+def test_a_run_of_stale_run_max_zero_returns_is_fitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exactly ``stale_run_max`` (10) zero returns in a row is a quiet stock, not a stale
+    price: every refit is accepted, GARCH and HAR alike."""
+    assert WALK_FORWARD_V1.realized.stale_run_max == 10
+    calls: list[date] = []
+    monkeypatch.setattr(garch, "fit", _counting_fit(ACCEPT_ALL, calls))
+    result = W.walk_forward(CAL, [_series(_with_zero_run(10, date(2024, 2, 27)))], START, END)
+    assert date(2024, 2, 29) in calls
+    for model in ("garch_t", "gjr_skewt"):
+        assert not any(r["fallback"] for r in _rows(result, model).values())
+    assert not any(r["fallback"] for r in _rows(result, "har", 1).values())
+
+
+def test_a_stale_window_is_refused_before_the_fit_and_falls_back_by_the_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Eleven zero returns in a row ending 2024-02-27 stay in every later window: each
+    refit from 2024-02-29 is refused ``stale_input`` without the fit being called. GARCH
+    and HAR carry January's parameters at ages 1-3 (step 1), then serve the EWMA state
+    (step 2), under ``stale_input``."""
+    calls: list[date] = []
+    monkeypatch.setattr(garch, "fit", _counting_fit(ACCEPT_ALL, calls))
+    result = W.walk_forward(CAL, [_series(_with_zero_run(11, date(2024, 2, 27)))], START, END)
+    assert all(d <= date(2024, 1, 31) for d in calls), "a stale window reached the fit"
+    refits = [
+        r
+        for r in result.refits.to_pylist()
+        if r["refit"] >= date(2024, 2, 29) and r["model"] in ("garch_t", "har")
+    ]
+    assert refits and {r["reason"] for r in refits} == {"stale_input"}
+    assert all("11 consecutive zero returns" in r["detail"] for r in refits)
+    ewma = _rows(result, "ewma")
+    for model, h in (("garch_t", 1), ("gjr_skewt", 1), ("har", 1), ("har", 21)):
+        rows = _rows(result, model, h)
+        assert not rows[date(2024, 2, 28)]["fallback"], model
+        for day in (date(2024, 2, 29), date(2024, 4, 30), date(2024, 5, 30)):
+            r = rows[day]
+            assert (r["fallback_step"], r["fallback_reason"]) == (1, "stale_input"), (model, day)
+            assert r["training_end"] == date(2024, 1, 31)
+        r = rows[date(2024, 5, 31)]
+        assert (r["fallback_step"], r["fallback_reason"]) == (2, "stale_input"), model
+        assert r["value"] == h * ewma[date(2024, 5, 31)]["value"]
+    W.check_integrity(result.rows)
+
+
+def test_short_history_names_itself_before_a_stale_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§6.7 checks history before stale prices. With 300 valid returns and eleven zeros
+    in them, GARCH (``history_min_garch`` = 504) goes to the fit, which refuses it
+    ``short_history``; HAR (63) has the history, so its regressions are refused
+    ``stale_input``, except h = 252, which is short of rows and keeps ``short_history``."""
+    k = CAL.sessions.index(date(2024, 2, 29))
+    first = k - 300  # well short of history_min_garch = 504
+    calls: list[date] = []
+    script = {**ACCEPT_ALL, date(2024, 2, 29): FallbackReason.SHORT_HISTORY}
+    monkeypatch.setattr(garch, "fit", _counting_fit(script, calls))
+    x = _with_zero_run(11, date(2024, 2, 27))
+    result = W.walk_forward(CAL, [_series(x, first_index=first)], START, END)
+    assert date(2024, 2, 29) in calls
+    reasons = {
+        (r["model"], r["horizon"]): r["reason"]
+        for r in result.refits.to_pylist()
+        if r["refit"] == date(2024, 2, 29)
+    }
+    assert reasons[("garch_t", None)] == reasons[("gjr_skewt", None)] == "short_history"
+    assert reasons[("har", 252)] == "short_history"
+    assert {reasons[("har", h)] for h in (1, 5, 21, 63, 126)} == {"stale_input"}
 
 
 def _har_patched(

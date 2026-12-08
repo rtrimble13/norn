@@ -110,6 +110,7 @@ class FallbackReason(StrEnum):
     NON_FINITE = "non_finite"  # a non-finite likelihood, parameter, κ or state
     NO_RANGE = "no_range"  # a range-based input on a bar without a range
     HESSIAN = "hessian"  # arch's parameter covariance non-finite, not PD or not computable
+    STALE_INPUT = "stale_input"  # over stale_run_max zero returns in a row in the window
     SINGULAR_DESIGN = "singular_design"  # HAR: the scaled design's X'X condition too high
     NONPOSITIVE_FORECAST = "nonpositive_forecast"  # HAR: a forecast <= 0 or non-finite
 
@@ -157,5 +158,6 @@ class HarRefusal(StrEnum):
     SHORT_HISTORY = "short_history"  # under history_min_ewma_har returns or har_min_obs rows
     NO_RANGE = "no_range"  # the origin's bar has no usable range in a range window
     SINGULAR_DESIGN = "singular_design"  # the regression's design is singular
+    STALE_INPUT = "stale_input"  # the window holds a stale price run (§3.4)
     NONPOSITIVE_FORECAST = "nonpositive_forecast"  # the forecast is <= 0 or not finite
     LAGS_MISSING = "lags_missing"  # the origin's regressors cannot be formed
