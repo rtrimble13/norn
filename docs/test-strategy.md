@@ -103,6 +103,7 @@ fail.
 
 Every read in `norn.data` is in the test. A check fails if a read is added without
 extending it, so a new input path cannot arrive untested (CLAUDE.md, invariant 1).
+Built at A4-12 as `tests/test_leakage.py`; what it holds and why is in methodology §11.3.
 
 ### 5. Walk-forward integrity
 

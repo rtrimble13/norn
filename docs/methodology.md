@@ -1005,6 +1005,22 @@ imputed returns. Every output with origin ≤ t* and every target whose window e
 must be byte-identical; an injected look-ahead (a fit window ending at t* + 1) must fail
 the test. A new input path joins the test in the same commit.
 
+*(Built at A4-12, `tests/test_leakage.py`.)* t* is 2024-06-28 on the golden fixture, a
+month-end refit with the attribute snapshots beginning on t* + 1 and two delistings after
+it. Coverage, the realized estimates, the aggregates and the walk-forward are compared
+table by table, each cut at the column that dates its rows. A later row has its values
+scaled, its flags flipped and its labels changed, and later lifecycle events move later
+still. Three things are held, each with its reason in the test: identifiers and the
+columns that tie a row to the calendar; the published XNYS schedule, from which a
+month-end is read (§6.9); and the current-only attributes of §11.4. The injected
+look-ahead keeps `training_end` at the origin, so the driver's own check (exit 4) cannot
+see it and only the comparison can. Reads that no computing path makes yet (the curve,
+statements, DQ flags, fu's delisting returns, classification) are held to their as-of
+semantics at the reader. A statement version known after t* is not read as of t*, and a
+reader joining on period end is caught. A path that starts making one of those reads
+fails the test until its outputs join the comparison. No target exists before A8-1, so
+"every target whose window ends by t*" joins with it.
+
 ### 11.4 Residual look-ahead, known and stated
 
 Instrument type, fund flags, currency and exchange are current-only before fafnir ADR
