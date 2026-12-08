@@ -7,6 +7,29 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-08
+
+The stale-price refusal in the fits (roadmap milestone VM-A4, issue A4-16, norn#56). No
+model version is published yet, so none changes.
+
+- `stale_input` joins ADR 0005's reason codes (`norn.errors.FallbackReason`, and HAR's
+  `norn.errors.HarRefusal`), in an A4-16 amendment. A GARCH-t, GJR-skew-t or HAR refit
+  whose fit window holds more than `stale_run_max` (10) consecutive valid returns
+  exactly zero is refused `stale_input` before the fit, and takes the fallback rule's
+  steps 1 and 2 (methodology §3.4, §6.7). History is checked first, per model: a window
+  short of history is still `short_history`. A run of 10 is fitted; a run of 11 is
+  refused. `norn.realized.longest_zero_run` counts the run, clipped at the window.
+- HAR's `lags_missing` at an origin stays absent and counted, with no fallback: the
+  owner confirmed this reading on 2026-12-08 (ADR 0005, A4-10 amendment).
+
+### Numbers move
+
+- A security whose fit window holds a stale run of more than 10 zero returns no longer
+  gets a fitted GARCH or HAR value from that window: from the first refit whose window
+  holds the run, and while the run stays in the 2,520-session window, its rows carry the
+  last accepted parameters for up to 3 calendar months (step 1), then the EWMA state
+  (step 2), flagged `stale_input`. Other securities are unchanged.
+
 ## [0.7.0] - 2026-12-07
 
 The walk-forward driver and the fallback rule (roadmap milestone VM-A4, issue A4-10,

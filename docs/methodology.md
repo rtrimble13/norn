@@ -513,10 +513,18 @@ of January are carried at the April refit and not at the May one *(made exact at
 A4-10)*. A failure no check names (`UnknownFitFailure`, or any other exception from a fit)
 is an error (exit 1), never a fallback. HAR's own cases are in §6.8.
 
-The stale-price check (§3.4, `stale_input` in the table) is not built: no fit refuses on
-it and `stale_input` is not in ADR 0005's list (`norn.errors.FallbackReason`), so adding it
-is a release with an ADR 0005 amendment. Until then a window with a stale run is fitted,
-and its realized estimates are flagged (§3.4) *(stated at A4-10; open, norn#56)*.
+The stale-price check (§3.4) runs second, after history: a refit whose fit window (the
+most recent `fit_window_max` sessions to the refit origin) holds more than
+`stale_run_max` (10) consecutive valid returns exactly zero is refused `stale_input` and
+takes the steps above, for GARCH-t, GJR-skew-t and every HAR regression alike. The run
+is counted among valid returns only (a session with no valid return breaks it), and a
+run that began before the window counts only its sessions inside it. A window short of
+history names `short_history`, not `stale_input`, because history is checked first: per
+model, so HAR, which needs 63 valid returns, can be refused `stale_input` where GARCH,
+which needs 504, is refused `short_history`, and a HAR horizon short of usable rows keeps
+`short_history`. The fit is never called on a stale window
+(`norn.realized.longest_zero_run`) *(built at A4-16, norn#56; ADR 0005, A4-16
+amendment)*.
 
 ### 6.8 HAR-RV (Corsi 2009)
 
@@ -561,9 +569,10 @@ refused `no_range`, and a row that cannot be formed (no valid return on the orig
 more than `har_lags_missing_max` monthly lags missing) is refused `lags_missing`, a
 HAR-local code that is not in ADR 0005's list. Both have no value and no fallback: the
 row is absent and counted under its code. For `lags_missing` that is the most
-conservative reading, built at A4-10 for the owner to confirm; the alternative, the EWMA
-state under a new fallback code, is named in ADR 0005's A4-10 amendment *(made exact at
-A4-10; owner to confirm)*. HAR has no distribution, so no VaR or ES in v1.
+conservative reading, built at A4-10; the alternative, the EWMA state under a new
+fallback code, is named in ADR 0005's A4-10 amendment *(made exact at A4-10; confirmed by
+the owner, 2026-12-08)*. A HAR refit refused `stale_input` (§6.7) takes §6.7's steps
+(1)–(2), like `singular_design`. HAR has no distribution, so no VaR or ES in v1.
 
 Q6 lets HAR start at 63 sessions; with 22 monthly lags and the first row allowed its one
 missing lag, that window gives 42 rows at h = 1, 38 at h = 5 and 22 at h = 21, so

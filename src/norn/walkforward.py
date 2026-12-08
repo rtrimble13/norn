@@ -93,7 +93,14 @@ from norn.errors import (
     UnknownFitFailure,
 )
 from norn.model import WALK_FORWARD_V1, WalkForwardConfig
-from norn.realized import Returns, SessionInputs, classify, per_security, session_inputs
+from norn.realized import (
+    Returns,
+    SessionInputs,
+    classify,
+    longest_zero_run,
+    per_security,
+    session_inputs,
+)
 from norn.universe import FUND, compute_coverage, types_by_session
 from norn.volatility import garch
 from norn.volatility import har as H
@@ -820,11 +827,50 @@ class _Walk:
                 var = garch.advance(st.last_accepted.params, var, float(self.x[i]))
             if i in self.refit_set:
                 _need(self.s, i - cfg.garch.fit_window_max, day, f"the {model} refit's window")
-                result = garch.fit(family, self.x[: i + 1], self.sess64[: i + 1], cfg.garch)
+                result = self._stale_garch(family, i) or garch.fit(
+                    family, self.x[: i + 1], self.sess64[: i + 1], cfg.garch
+                )
                 st, var = self._after_garch_refit(model, i, st, var, result)
             if i >= self.a and self.s.covered[i]:
                 self._garch_row(model, i, st, var)
         return replace(st, variance=var) if st.regime is not Regime.EWMA else st
+
+    def _stale(self, i: int, window: int) -> str | None:
+        """Why the fit window of ``window`` sessions ending at ``i`` is stale (§3.4: more
+        than ``stale_run_max`` consecutive valid returns exactly zero), or ``None``."""
+        lo = max(0, i - window + 1)
+        run = longest_zero_run(self.returns, lo, i)
+        limit = self.config.realized.stale_run_max
+        if run <= limit:
+            return None
+        return (
+            f"{run} consecutive zero returns in the window ending {self.days[i]}, over "
+            f"stale_run_max = {limit}: a stale price (§3.4)"
+        )
+
+    def _stale_garch(self, family: garch.Family, i: int) -> garch.RejectedFit | None:
+        """§6.7's second check, after history: a window with a stale run is refused
+        ``stale_input`` before arch sees it. A window short of history is left to the
+        fit, which names ``short_history`` first."""
+        cfg = self.config.garch
+        lo = max(0, i - cfg.fit_window_max + 1)
+        valid = np.flatnonzero(self.returns.valid[lo : i + 1])
+        if valid.size < cfg.history_min_garch:
+            return None
+        why = self._stale(i, cfg.fit_window_max)
+        if why is None:
+            return None
+        return garch.RejectedFit(
+            family=family,
+            reason=FallbackReason.STALE_INPUT,
+            detail=why,
+            n_obs=int(valid.size),
+            training_start=self.days[lo + int(valid[0])],
+            training_end=self.days[i],
+            params=None,
+            loglik=None,
+            converged=None,
+        )
 
     def _after_garch_refit(
         self,
@@ -932,12 +978,31 @@ class _Walk:
         for r in self.refits:
             self._har_values(seg, r - 1, states)
             _need(self.s, r - hcfg.fit_window_max, self.days[r], "the HAR refit's window")
-            fit = H.fit(self._har_inputs(self._subject(r)), r, hcfg)
+            fit = self._stale_har(r, H.fit(self._har_inputs(self._subject(r)), r, hcfg))
             for h in horizons:
                 states[h] = self._after_har_refit(r, h, states[h], fit)
             seg = r
         self._har_values(seg, self.b, states)
         return states
+
+    def _stale_har(self, r: int, fit: H.HarFit) -> H.HarFit:
+        """§6.7's stale check for HAR, after history: every regression the refit would
+        accept or refuse for another reason is refused ``stale_input`` instead, so its
+        coefficients are never served; ``short_history`` still names itself."""
+        why = self._stale(r, self.config.har.fit_window_max)
+        if why is None:
+            return fit
+        regs = {
+            h: (
+                reg
+                if reg.reason is HarRefusal.SHORT_HISTORY
+                else H.HarRegression(
+                    h, None, reg.n_rows, reg.condition, HarRefusal.STALE_INPUT, why
+                )
+            )
+            for h, reg in fit.regressions.items()
+        }
+        return replace(fit, regressions=regs)
 
     def _subject(self, i: int) -> H.Subject:
         if self.s.aggregate:
@@ -969,13 +1034,13 @@ class _Walk:
         if reg.reason is HarRefusal.SHORT_HISTORY:
             detail = f"refit on {day} gave no regression ({reg.detail}): no value (§6.8)"
             return HarState(Regime.ABSENT, st.last_accepted, reg.reason.value, detail)
-        if reg.reason is not HarRefusal.SINGULAR_DESIGN:
+        if reg.reason not in (HarRefusal.SINGULAR_DESIGN, HarRefusal.STALE_INPUT):
             raise UnknownFitFailure(
                 f"security {self.sid}: HAR's refit on {day} at h = {h} refused with "
                 f"{reg.reason!r}, which no fallback step names"
             )
         last = st.last_accepted
-        code = FallbackReason.SINGULAR_DESIGN.value
+        code = FallbackReason(reg.reason.value).value
         if last is not None and may_carry(last.training_end, day, self.config):
             age = fallback_age_months(last.training_end, day)
             detail = (

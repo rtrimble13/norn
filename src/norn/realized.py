@@ -442,6 +442,22 @@ def trailing(
     return total, excess
 
 
+def longest_zero_run(ret: Returns, lo: int, hi: int) -> int:
+    """The longest run of consecutive valid returns exactly zero among sessions ``lo`` …
+    ``hi`` (§3.4), a run that starts before ``lo`` counted from ``lo``. A session
+    without a valid zero return (no bar, a gap, a non-zero or screened return) ends a
+    run. The fits refuse a window whose run exceeds ``stale_run_max`` (``stale_input``,
+    §6.7); the realized estimates flag it (:func:`stale_flags`)."""
+    if lo < 0 or hi < lo or hi >= ret.zero.size:
+        raise InputError(f"longest_zero_run: sessions {lo}..{hi} are not in the returns")
+    zero = ret.zero[lo : hi + 1].astype(np.int8)
+    if not zero.any():
+        return 0
+    edges = np.diff(np.concatenate([[0], zero, [0]]))
+    starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    return int(np.max(ends - starts))
+
+
 def stale_flags(ret: Returns, n: int, config: RealizedConfig = REALIZED_V1) -> BoolArray:
     """Whether each window holds more than ``stale_run_max`` consecutive valid returns
     exactly zero (§3.4: the estimates are produced and flagged)."""
