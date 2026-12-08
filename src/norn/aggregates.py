@@ -434,7 +434,9 @@ def _security_state(
         reason[wrong] = "currency"
         no_cap = bar & (reason == None) & ~(cap > 0)  # noqa: E711
         reason[no_cap] = "no_market_cap"
-        reason[bar & (reason == None) & ret.screened] = "screened_close"  # noqa: E711
+        # The print's close is bad; its reversal's close is good, so only the print's is.
+        printed = ret.screened & ~ret.reversal
+        reason[bar & (reason == None) & printed] = "screened_close"  # noqa: E711
     eligible = bar & (reason == None)  # noqa: E711
 
     positions = np.where(inputs.has_bar, np.arange(size), -1)

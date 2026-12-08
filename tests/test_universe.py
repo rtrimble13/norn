@@ -7,8 +7,10 @@ does not add up, and an inconsistent read guessed around instead of refused.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
@@ -25,6 +27,7 @@ from norn.universe import (
     minus_months,
     reasons,
     requirements,
+    screen_pairs,
 )
 
 START = date(2024, 1, 2)
@@ -113,22 +116,26 @@ def test_short_history_is_ineligible_for_garch(cov: Coverage) -> None:
 
 
 def test_ewma_har_eligibility_matches_a_hand_count(cov: Coverage) -> None:
-    """1011 (first bar 2024-10-01) has one screened return; count its valid returns."""
+    """1011 (first bar 2024-10-01) has one screened print and its reversal (§3.2,
+    norn#51); count its valid returns."""
     source = FixtureSource(READS_DIR)
     prices = source.prices(date(2024, 10, 1), END, [1011]).table.to_pylist()
     rates = source.rates(date(2024, 10, 1), END).table
     rf = dict(zip(rates["date"].to_pylist(), rates["rf_return"].to_pylist(), strict=True))
     running = 0
     by_day: dict[date, int] = {}
+    after_print = False  # the previous bar's return was screened: this one is its reversal
     for p in prices:
         r = p["total_return"]
         if (
             r is not None
             and p["sessions_spanned"] == 1
             and -1 < r <= 5.0
+            and not after_print
             and rf.get(p["trade_date"]) is not None
         ):
             running += 1
+        after_print = r is not None and r > 5.0
         by_day[p["trade_date"]] = running
     crossing = None
     for origin, count in by_day.items():
@@ -138,9 +145,10 @@ def test_ewma_har_eligibility_matches_a_hand_count(cov: Coverage) -> None:
         if crossing is None and count >= 63:
             crossing = origin
     assert crossing is not None and crossing.year == 2025
-    # The screened +600% print does not count: one fewer than the sessions since the first.
+    # The screened +600% print and its reversal do not count: two fewer than the sessions
+    # since the first.
     last = row(cov, END, 1011)
-    assert last["valid_returns"] == last["sessions_since_first"] - 1
+    assert last["valid_returns"] == last["sessions_since_first"] - 2
 
 
 def test_counts_equal_the_rows_lacking_each_requirement(cov: Coverage) -> None:
@@ -260,3 +268,29 @@ def test_the_universe_counts_history_over_the_garch_fit_window() -> None:
 
     assert UNIVERSE_V1.history_window == GARCH_V1.fit_window_max
     assert UNIVERSE_V1.history_min_garch == GARCH_V1.history_min_garch
+
+
+def test_a_screened_print_takes_its_reversal_with_it() -> None:
+    """§3.2 (norn#51): a return above the screen is a bad print, and the next bar's
+    return, computed from the same bad close, goes with it; nothing further does."""
+    nan, up = float("nan"), 5.0
+    printed, reversal = screen_pairs(np.array([0.01, 6.0, -0.857, 0.02, 7.0, nan, 0.03]), up)
+    assert printed.tolist() == [False, True, False, False, True, False, False]
+    # The reversal of the second print is NULL: missing already, not counted twice.
+    assert reversal.tolist() == [False, False, True, False, False, False, False]
+    # Two prints in a row: both are prints; the bar after them is the reversal.
+    printed, reversal = screen_pairs(np.array([6.0, 6.5, -0.9, 0.01]), up)
+    assert printed.tolist() == [True, True, False, False]
+    assert reversal.tolist() == [False, False, True, False]
+    # A print on the last bar has no reversal yet.
+    assert not screen_pairs(np.array([0.01, 6.0]), up)[1].any()
+
+
+def test_a_reversal_on_the_windows_first_session_is_seen() -> None:
+    """1011's print is on 2024-11-04 and its reversal on 2024-11-05. A five-session
+    window ending 2024-11-11 starts on the reversal, so the print lies before the
+    window: the read reaches one session further back to recognise it."""
+    config = replace(UNIVERSE_V1, history_window=5)
+    t = date(2024, 11, 11)
+    got = coverage(FixtureSource(READS_DIR), t, t, config)
+    assert row(got, t, 1011)["valid_returns"] == 4  # 11-06, 11-07, 11-08, 11-11

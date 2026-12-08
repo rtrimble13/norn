@@ -7,6 +7,21 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-07
+
+- The return screen takes a bad print's reversal with it (norn#51, decided by the owner
+  on 2026-12-07). A return above `return_screen_upper` is a bad print. The next bar's
+  return is computed from the same bad close, falls inside the screen, and used to
+  enter every estimate as valid: in the golden fixture, 1011's −85.7% reversal put
+  `cc_21` at 0.185 per session for the 21 sessions after the print. Both returns are
+  now excluded and counted as screened, by one function, `norn.universe.screen_pairs`,
+  which the coverage count and `norn.realized.classify` share. The coverage read
+  reaches one session before the history window, so a reversal on the window's first
+  session is recognised. `Returns.reversal` tells the reversal from the print, so the
+  aggregates still use the reversal's close, which is a good one. Methodology §3.2 says
+  so. **Numbers move**: every estimate, valid-return count and eligibility whose
+  window holds a reversal; nothing is published yet, so no model version changes.
+
 ## [0.5.0] - 2026-12-07
 
 HAR-RV and the aggregates (roadmap milestone VM-A4, issues A4-8 and A4-9, and HAR's part
@@ -35,7 +50,7 @@ of A4-11). Nothing here changes a model version, since none is published yet.
   `no_range`.
 - `norn.model`: `HarConfig` (`HAR_V1`) and `AggregatesConfig`'s defaults (`AGGREGATES_V1`);
   new keys `har_lags_missing_max`, `halt_carry_max_days`, `member_share_class_role` and
-  `member_currency` (Appendix A, for the owner to confirm). `norn.errors`:
+  `member_currency` (Appendix A, confirmed by the owner). `norn.errors`:
   `singular_design` and `nonpositive_forecast` join `FallbackReason` (ADR 0005,
   amendment); `HarRefusal`.
 - Methodology: §4.2–§4.3 state the aggregates' rules the text left open; §6.8 is
