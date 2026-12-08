@@ -710,7 +710,7 @@ def realized(
     return result
 
 
-def _per_security(
+def per_security(
     table: pa.Table, columns: Sequence[str], position: dict[date, int], read: str
 ) -> dict[int, dict[str, NDArray[Any]]]:
     """A read's rows grouped by security: session positions and the named columns."""
@@ -840,12 +840,12 @@ def compute_realized(
         if i is not None and rf is not None:
             rho[i] = math.log1p(rf)
 
-    price_rows = _per_security(
+    price_rows = per_security(
         prices, ("total_return", "sessions_spanned", "close_adj"), position, "prices"
     )
     bar_lo = bars["trade_date"].to_pylist()
     bar_start = position[min(bar_lo)] if bar_lo else size
-    bar_rows = _per_security(
+    bar_rows = per_security(
         bars,
         ("open_adj", "high_adj", "low_adj", "close_adj", "ohlc_degenerate"),
         position,

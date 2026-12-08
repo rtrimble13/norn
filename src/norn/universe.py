@@ -438,6 +438,28 @@ def _types_on(
     return kinds.astype(str), sources.astype(str)
 
 
+def types_by_session(
+    sessions: Sequence[date],
+    universe: pa.Table,
+    snapshots: pa.Table,
+    config: UniverseConfig = UNIVERSE_V1,
+) -> dict[int, np.ndarray]:
+    """Each security's instrument type on every session of ``sessions``, by the rule
+    :func:`compute_coverage` applies on an origin: the attribute snapshot in force,
+    else today's ``*_current`` attributes (ADR 0004 decision 4). The walk-forward reads
+    it on a refit's session, which need not be an origin of the run (HAR's proxy is
+    chosen by the type on the refit origin, methodology §6.8)."""
+    cal = np.array(sorted(sessions), dtype="datetime64[D]")
+    every = np.arange(cal.size)
+    snaps = _snapshots_by_security(snapshots)
+    out: dict[int, np.ndarray] = {}
+    for row in sorted(universe.to_pylist(), key=lambda r: int(r["security_id"])):
+        sid = int(row["security_id"])
+        kinds, _ = _types_on(every, cal, snaps.get(sid), row, config)
+        out[sid] = kinds
+    return out
+
+
 def _covered_table(columns: dict[str, list[np.ndarray]], reqs: Sequence[str]) -> pa.Table:
     def cat(name: str, dtype: Any) -> np.ndarray:
         parts = columns[name]

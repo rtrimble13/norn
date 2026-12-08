@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -283,10 +283,14 @@ from a released fafnir.
 - Goal: daily origins, month-end refits and the recorded fallback, in one place.
 - RV-IDs: RV2, RV9. ADRs: 0005. Blocked by: A4-6, A4-7, A4-8.
 - Acceptance:
-  - [ ] daily origins for state; month-end origins for stored horizons; refits on the month's last session
-  - [ ] every stored forecast has `training_end ≤ origin`; a planted violation is refused (exit 4)
-  - [ ] fallback steps 1–3 of ADR 0005 with `fallback_max_age_months` from the configuration; each fallback row carries its code and reason
-  - [ ] an unknown failure is an error (exit 1), never mapped to the nearest reason code
+  - [x] daily origins for state; month-end origins for stored horizons; refits on the month's last session
+  - [x] every stored forecast has `training_end ≤ origin`; a planted violation is refused (exit 4)
+  - [x] fallback steps 1–3 of ADR 0005 with `fallback_max_age_months` from the configuration; each fallback row carries its code and reason
+  - [x] an unknown failure is an error (exit 1), never mapped to the nearest reason code
+  (0.7.0: `norn.walkforward`, typed results sorted by origin, security, model and
+  horizon, with chunk invariance on the golden fixture through an explicit state
+  handoff; HAR's `lags_missing` is absent and counted, with no fallback, pending the
+  owner's confirmation in ADR 0005's A4-10 amendment; the artifact is VM-A6's)
 
 **A4-11 — Synthetic recovery tests** ([norn#15](https://github.com/rtrimble13/norn/issues/15))
 - Labels: `op-forecasts`, `milestone:VM-A4`
@@ -336,6 +340,24 @@ nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
   - [ ] `scripts/time_run.py`: one synthetic year, 5,300 securities, every Phase A volatility model, 4 cores
   - [ ] wall time and peak memory recorded in `docs/performance-budgets.md` against the budget
   - [ ] the month-end refit night and an ordinary night measured separately
+
+**A4-15 — V̄, the long-run anchor, and the blend above 63 sessions** ([norn#55](https://github.com/rtrimble13/norn/issues/55))
+- Labels: `op-forecasts`, `milestone:VM-A4`
+- Goal: §6.10's V̄ per security and month-end, so §6.6's blend can serve HAR's 126 and 252 and GARCH's stored horizons above 63.
+- RV-IDs: RV1. ADRs: 0005. Blocked by: A4-9 (the size buckets), A4-10. Found at A4-10.
+- Acceptance:
+  - [ ] V̄ from §6.10 in one function, its refusals counted; a hand-built peer median, kurtosis clamp, τ² and intensity
+  - [ ] HAR's 126 and 252 and GARCH's stored horizons above 63 served through the blend; until then none is served (0.7.0)
+  - [ ] in the leakage test (A4-12)
+
+**A4-16 — The stale-price refusal in the fits** ([norn#56](https://github.com/rtrimble13/norn/issues/56))
+- Labels: `op-forecasts`, `milestone:VM-A4`
+- Goal: a fit whose window holds more than `stale_run_max` consecutive zero returns is refused `stale_input` (§3.4, §6.7).
+- RV-IDs: RV1, RV9. ADRs: 0005 (an amendment adds the code). Blocked by: A4-10. Found at A4-10.
+- Acceptance:
+  - [ ] `stale_input` in ADR 0005's list and `FallbackReason`
+  - [ ] GARCH-t, GJR-skew-t and HAR refuse such a refit, and the fallback rule applies; a run of 10 is fitted, a run of 11 refused
+  - [ ] before any model version is published (it changes computed values)
 
 ### VM-A5 — Returns and CMAs
 

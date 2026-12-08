@@ -509,7 +509,7 @@ def forecasts(
     reasons: dict[int, NDArray[np.object_]] = {}
     no_range = measure.no_range[idx]
     usable = reg.usable[idx]
-    X = np.column_stack([np.ones(idx.size), reg.daily[idx], reg.weekly[idx], reg.monthly[idx]])
+    d, w, m = reg.daily[idx], reg.weekly[idx], reg.monthly[idx]
     for h in hs:
         r = fit.regression(h)
         value = np.full(idx.size, np.nan)
@@ -522,7 +522,12 @@ def forecasts(
             reason[~usable & ~no_range] = HarRefusal.LAGS_MISSING.value
             ok = usable
             with np.errstate(invalid="ignore", over="ignore"):
-                v = h * (X[ok] @ r.coefficients.as_array())
+                # Term by term, in a fixed order, never a matrix product: BLAS sums in an
+                # order that depends on how many origins are in the call, so the value at
+                # an origin would depend on its batch (and a chunked run would differ from
+                # one run in the last bit; ADR 0005 decision 9).
+                c = r.coefficients
+                v = h * (((c.b0 + c.b_d * d[ok]) + c.b_w * w[ok]) + c.b_m * m[ok])
             value[ok] = v
             bad = ok.copy()
             bad[ok] = ~(np.isfinite(v) & (v > 0.0))

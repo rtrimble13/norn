@@ -24,7 +24,6 @@ STUB_MODULES = [
     "norn.returns",
     "norn.cma",
     "norn.covariance",
-    "norn.walkforward",
     "norn.run",
     "norn.state",
     "norn.reproduce",
