@@ -77,6 +77,10 @@ Non-convergence was 0.2% (GARCH-t) and 0.4% (GJR-skew-t).
 | Coverage universe | about 151,000 | about 9 h | about 11 h |
 | Every priced security | about 312,000 | about 18 h | about 23 h |
 
+The full backfill covers the coverage universe (ADR 0004). After A4-14 measured about
+1.4 s per security-year, the owner decided on 2026-12-09 to keep the 24-hour budget and
+hold the full backfill to the coverage universe; the pilot re-measures on the host.
+
 ## Memory design
 
 Nothing in the spikes measured memory; these are the sizing report's estimates.
@@ -94,9 +98,14 @@ history:
 - **Chunks aligned on month-ends, with a lookback buffer** (ADR 0005, ADR 0009): each
   reads its own origins plus the windows it needs (up to 1,260 sessions for the
   realized estimators, 2,520 for a refit).
-- **Read by security batch.** 500 securities × 2,520 sessions × 6 fields in float64 is
-  about 60 MB; a whole 1,260-session panel of every priced security would be about
-  0.9 GB for six fields, and is never held.
+- **Read by security batch.** 100 securities at a time (`norn.data.READ_BATCH_SIZE`):
+  coverage, the realized estimators, the aggregates' coverage and the walk read a batch
+  and merge, so memory grows with the batch, not the universe (A4-17). 100 securities ×
+  2,520 sessions × 6 fields in float64 is about 12 MB; a whole 1,260-session panel of
+  every priced security would be about 0.9 GB for six fields, and is never held.
+- **Freed memory goes back to the system between steps.** Arrow's pool and the C heap
+  keep the pages a finished step freed, and the next step's peak sits on top of them;
+  the runner hands them back after each step (A4-17).
 - **The daily filter advances stored state**, a handful of floats per security, rather
   than refitting or re-reading the window.
 - **Streaming writes**: a chunk writes its files and releases its panels before the
@@ -133,6 +142,7 @@ norn's night depends on these, set in the sizing report and measured in fafnir:
 | Date | Milestone | Run | Result |
 |---|---|---|---|
 | 2026-12-09 | A4-14 | one synthetic year, 5,300 securities, 4 workers, `scripts/time_run.py` | time within every budget but the widest backfill; **memory 2 to 2¾ times the 2 GB cap**; below |
+| 2026-12-09 | A4-17 | the same, reading by batches of 100 and handing freed memory back between steps | **every run under the 2 GB cap**: 1.47 GB on the chunk, 1.10 GB at most on a night; below |
 
 A6-2 ([norn#25](https://github.com/rtrimble13/norn/issues/25)) records bytes per
 security-date, and A6-4 ([norn#27](https://github.com/rtrimble13/norn/issues/27)) peak
@@ -187,16 +197,62 @@ Where the memory goes:
   (126 s) before the workers read them again for the walk. The realized estimators
   recompute their whole history window every night (108 s).
 
-The fix is [norn#61](https://github.com/rtrimble13/norn/issues/61):
-
-1. coverage and the realized estimators read by security batch;
-2. the walk's default batch is 100;
-3. the month-end night reads each window once;
-4. the run is measured again against the 2 GB cap.
+The fix was [norn#61](https://github.com/rtrimble13/norn/issues/61): A4-17, below.
 
 Fallbacks on the synthetic data are not comparable with S4's real ones. Its
 persistences run to 0.99, near arch's boundary: GARCH-t was refused `nonstationary` on
 0.7% of refits, and GJR-skew-t on 1.0%, plus 0.2% `bound`.
+
+### A4-17: memory within the cap (2026-12-09)
+
+The same script and machine, after four changes:
+
+1. Coverage and the realized estimators read the prices, snapshots and bars 100
+   securities at a time (`norn.data.READ_BATCH_SIZE`) and merge. Nothing in them depends
+   on another security, and a test holds every batch size to the tables of one read, to
+   the byte (`tests/test_batching.py`). The aggregates' coverage and V̄'s cross section
+   read the same way.
+2. The walk's default batch is 100: 0.29 GB a worker against 0.8 at 500, at no cost in
+   time.
+3. The aggregates turn one security's prices into Python objects at a time, and drop
+   them before assembling. Over a year they held every row's at once, beside the
+   assembly: about 1.9 GB at their peak, now about 1.1 GB (memray).
+4. The runner hands the memory a finished step freed back to the system
+   (`release` in the script: Arrow's pool, then `malloc_trim`). Without it the parent
+   held 1.4 GB after the realized estimators with 62 MiB of it in use, and the next
+   step's peak sat on top. **VM-A6's runner must do the same** (A6-3).
+
+| Run | Wall | Coverage | Realized | Aggregates | V̄ cross section | Walk | Peak, all processes | Parent | Largest worker |
+|---|---|---|---|---|---|---|---|---|---|
+| Backfill chunk: the origins of 2023, cold | **43.0 min** | 21 s | 197 s | 42 s | 124 s | 36.6 min | **1.47 GB** | 1.52 GB | 0.38 GB |
+| Ordinary night, 2024-01-02 | **2.7 min** | 17 s | 92 s | 30 s | none | 21 s | **1.10 GB** | 0.66 GB | 0.29 GB |
+| Month-end refit night, 2024-01-31 | **6.1 min** | 17 s | 87 s | 30 s | 92 s | 141 s | **1.06 GB** | 0.73 GB | 0.29 GB |
+
+"Peak, all processes" is the summed proportional set size, which is what the unit's
+cgroup is charged; "Parent" is its peak resident set, which counts shared pages whole.
+The 2 GB cap is `MemoryMax=2G`, 2,048 MiB, and a GB in this section is 1,024 MiB. The chunk's first minutes shared the machine
+with the end of an earlier run, so its wall time is if anything long. The walk's
+compute was 8,334 worker-seconds over the chunk, against 9,274 at A4-14.
+
+| Budget | Measured | |
+|---|---|---|
+| Memory, 2 GB | 1.47 GB on the chunk (the realized estimators over a year), 1.10 GB on an ordinary night, 1.06 GB on a month-end night | **within**: 26% to spare on the chunk, 45% on the nights |
+| One backfill chunk, 2 hours | 43 min | within |
+| The nightly step, 15 minutes | 2.7 min and 6.1 min | within |
+
+What is left, if the host is tighter:
+
+- **The chunk's peak is the realized estimators over a year**: the batches' tables and
+  the merged copy are held together while the merge sorts (0.48 GB and 0.55 GB at
+  memray's peak). A merge that sorts one column at a time and lets each batch's go
+  would hold about one copy. A chunk of half a year halves it too (A6-4 measures two
+  chunk sizes).
+- **The month-end night reads each window twice**: V̄'s cross section reads every
+  bucket member's (92 s), and the workers read them again for the walk. The double read
+  costs time, not memory, since each read is one batch at a time, and the night ends in
+  6.1 min against the 15. It stays.
+- **The realized estimators recompute their whole history window every night** (87 to
+  92 s, the largest fixed step). The state a run leaves (A6-3) could carry them.
 
 ## What the pilot measures
 

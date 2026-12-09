@@ -7,6 +7,8 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-09
+
 - The timing run (roadmap milestone VM-A4, issue A4-14, norn#18;
   `scripts/time_run.py`). It runs 5,300 synthetic securities at production windows on
   4 workers, with every Phase A volatility model and V̄'s cross section: a backfill
@@ -17,6 +19,21 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
   5.5 GB against the 2 GB cap**: coverage and the realized estimators read every
   security at once, and the walk's batches of 500 cost 0.8 GB a worker. A4-17 (norn#61)
   fixes it. A script and documents only: nothing that ships changes.
+
+- Memory within the 2 GB cap (roadmap milestone VM-A4, issue A4-17, norn#61). The
+  coverage universe and the realized estimators read the prices, snapshots and bars
+  100 securities at a time (`norn.data.READ_BATCH_SIZE`, and a `batch_size` argument
+  on `coverage`, `realized` and `aggregates`). They merge with the new
+  `norn.universe.merge_coverage` and `norn.realized.merge_realized`. The walk-forward's
+  default batch falls from 500 to 100. The aggregates turn one security's price rows
+  into Python objects at a time. `scripts/time_run.py` hands the memory each step freed
+  back to the system, as VM-A6's runner must (A6-3). Measured again on the synthetic
+  year: **1.47 GB on a backfill chunk and 1.10 GB at most on a night**, against 5.5 and
+  4.3 GB; the times are within budget (`docs/performance-budgets.md`). The month-end
+  night still reads each window twice, which costs 92 s and no memory. **No number
+  moves**: a test holds every batch size to one read's tables, to the byte
+  (`tests/test_batching.py`). The owner's decision of 2026-12-09 is recorded: the full
+  backfill keeps its 24-hour budget and covers the coverage universe only.
 
 ## [0.9.0] - 2026-12-09
 

@@ -56,6 +56,20 @@ MIN_FAFNIR = (3, 23, 0)
 #: fafnir's code for the XNYS calendar in ``ref.trading_calendar``.
 CALENDAR_EXCHANGE = "NYSE"
 
+#: Securities per read when a pass covers the whole universe: coverage, the realized
+#: estimators and the walk-forward read this many at a time and merge, so memory grows
+#: with the batch, never with the universe (performance budgets; A4-17, norn#61). It
+#: changes no output, so it is not part of a model's configuration.
+READ_BATCH_SIZE = 100
+
+
+def batches(ids: Sequence[int], size: int) -> list[list[int]]:
+    """``ids`` in consecutive batches of at most ``size``."""
+    if size < 1:
+        raise ValueError(f"a batch holds at least one security: {size!r}")
+    return [list(ids[k : k + size]) for k in range(0, len(ids), size)]
+
+
 _UTC_US = pa.timestamp("us", tz="UTC")
 
 #: The columns norn requires of each read, with their Arrow types. A read may carry

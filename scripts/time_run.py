@@ -20,7 +20,8 @@ The walk-forward runs in ``--workers`` processes over batches of ``--batch-size`
 securities, as ``norn.walkforward.run`` does in one: V̄'s cross section first, in the
 parent (it needs every bucket member), then each batch read and walked in a worker,
 which writes its tables to Parquet and hands back only its state and counts (the
-streaming writes of the budgets). VM-A6's runner takes the same shape. Each phase runs
+streaming writes of the budgets); after each step the parent hands the memory it freed
+back to the system (``release``). VM-A6's runner takes the same shape. Each phase runs
 in a fresh process, as each night and chunk does on the host. Memory is the proportional
 set size of the phase's processes, summed and sampled every 0.2 s (and per step), with
 each process's own peak resident set; the synthetic source stands in for ``duk`` inside
@@ -36,6 +37,9 @@ machine they were measured on.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import ctypes.util
+import gc
 import json
 import os
 import pickle
@@ -65,7 +69,7 @@ from norn import aggregates as AG  # noqa: E402
 from norn import realized as R  # noqa: E402
 from norn import universe as U  # noqa: E402
 from norn import walkforward as W  # noqa: E402
-from norn.data import CALENDAR_EXCHANGE, CONTRACT, Read  # noqa: E402
+from norn.data import CALENDAR_EXCHANGE, CONTRACT, READ_BATCH_SIZE, Read  # noqa: E402
 from norn.model import WALK_FORWARD_V1, AggregatesConfig, WalkForwardConfig  # noqa: E402
 
 SEED = 20261209
@@ -168,7 +172,7 @@ class SyntheticSource:
     """The six reads the computing paths make, generated per security on demand, as
     ``duk`` would serve them (``norn.data.Source``)."""
 
-    def __init__(self, n: int, batch: int = 500) -> None:
+    def __init__(self, n: int, batch: int = READ_BATCH_SIZE) -> None:
         self.securities = universe_spec(n)
         self.by_id = {s.sid: s for s in self.securities}
         self.batch = batch
@@ -444,9 +448,24 @@ def step(m: Measure, name: str) -> Iterator[None]:
         _SAMPLER.mark()
     t0 = time.perf_counter()
     yield
+    release()
     m.steps[name] = round(time.perf_counter() - t0, 2)
     if _SAMPLER is not None:
         m.step_peak_mib[name] = _SAMPLER.mark()
+
+
+_LIBC = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
+
+
+def release() -> None:
+    """Hand the memory a finished step freed back to the system, as VM-A6's runner must
+    (norn#61). The step's tables are gone, but Arrow's pool (mimalloc) and the C heap
+    keep the pages, and the next step's peak would sit on top of them: on a year chunk
+    the parent held 1.4 GB after the realized estimators with 62 MiB of it in use, and
+    285 MiB after this."""
+    gc.collect()
+    pa.default_memory_pool().release_unused()
+    _LIBC.malloc_trim(0)
 
 
 # ---------------------------------------------------------------------------------------
@@ -626,7 +645,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--securities", type=int, default=5_300)
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--batch-size", type=int, default=500)
+    ap.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE)
     ap.add_argument("--out", type=Path, required=True, help="tables, states and the report")
     ap.add_argument("--phase", choices=sorted(PHASES), help="run one phase (internal)")
     args = ap.parse_args(argv)
