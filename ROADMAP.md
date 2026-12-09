@@ -34,7 +34,7 @@ same pull request that settles it.
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
-| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
+| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
 | VM-A12 | Skills and runbooks (norn's part) | VM-A11's pilot | RV9, RV12 | not started |
@@ -485,11 +485,14 @@ tolerance and resumes after interruption; a published version cannot be edited.
 - Goal: fafnir's schemas, byte for byte, and one `config_hash`.
 - RV-IDs: RV4, RV7. ADRs: 0006, 0008. Blocked by: fafnir VM-A2 released.
 - Acceptance:
-  - [ ] `forecast-manifest.schema.json` and `forecast-registry.schema.json` under `src/norn/artifacts/schema/`, sha256 recorded in `tests/test_registry.py`
-  - [ ] fafnir's example manifest and registry validate
-  - [ ] `norn.artifacts.registry.config_hash` reproduces the example model's published hash
-  - [ ] norn's term structure, cap and blend, and VaR/ES reproduce the expected derived values in the contract's examples, the same values `duk.datasource.forecast_horizons` is held to (fafnir ADR 0044)
-  - [ ] no other module computes a hash of a model
+  - [x] `forecast-manifest.schema.json` and `forecast-registry.schema.json` under `src/norn/artifacts/schema/`, sha256 recorded in `tests/test_registry.py`
+  - [x] fafnir's example manifest and registry validate
+  - [x] `norn.artifacts.registry.config_hash` reproduces the example model's published hash
+  - [x] norn's term structure, cap and blend, and VaR/ES reproduce the expected derived values in the contract's examples, the same values `duk.datasource.forecast_horizons` is held to (fafnir ADR 0044)
+  - [x] no other module computes a hash of a model
+  (0.11.0: copied from fafnir at d825300, released in v3.28.0; both example models'
+  hashes reproduced; the horizons example's EWMA case joins its GARCH cases;
+  `validate_manifest` and `validate_registry` refuse a non-conforming file with exit 4)
 
 **A6-2 — The artifact writer and manifest** ([norn#25](https://github.com/rtrimble13/norn/issues/25))
 - Labels: `op-forecasts`, `milestone:VM-A6`

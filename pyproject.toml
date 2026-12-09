@@ -43,7 +43,7 @@ version = { attr = "norn.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-norn = ["py.typed"]
+norn = ["py.typed", "artifacts/schema/*.json"]
 
 [tool.ruff]
 line-length = 100
