@@ -132,12 +132,71 @@ norn's night depends on these, set in the sizing report and measured in fafnir:
 
 | Date | Milestone | Run | Result |
 |---|---|---|---|
+| 2026-12-09 | A4-14 | one synthetic year, 5,300 securities, 4 workers, `scripts/time_run.py` | time within every budget but the widest backfill; **memory 2 to 2¾ times the 2 GB cap**; below |
 
-Nothing yet. A4-14 ([norn#18](https://github.com/rtrimble13/norn/issues/18)) records
-one synthetic year of 5,300 securities, the month-end refit night and an ordinary night
-apart; A6-2 ([norn#25](https://github.com/rtrimble13/norn/issues/25)) bytes per
-security-date; A6-4 ([norn#27](https://github.com/rtrimble13/norn/issues/27)) peak
+A6-2 ([norn#25](https://github.com/rtrimble13/norn/issues/25)) records bytes per
+security-date, and A6-4 ([norn#27](https://github.com/rtrimble13/norn/issues/27)) peak
 memory at two chunk sizes.
+
+### A4-14: a synthetic year (2026-12-09)
+
+`scripts/time_run.py` builds 5,300 synthetic securities: 5,000 common stocks and 300
+ETFs, one in twenty listed late. Each has GARCH(1,1)-t returns from 2012, so every
+refit fits the full 2,520-session window. The script then runs every Phase A volatility
+model (EWMA, GARCH-t, GJR-skew-t, HAR, and V̄ across the size buckets), with coverage,
+the realized estimators and the aggregates beside them. The walk runs on 4 workers in
+batches of 500. Each phase is a fresh process, and its memory is the summed
+proportional set size of its processes.
+
+It was measured on a cloud container: 4 vCPU, 15.7 GiB, Python 3.13. That is **not the
+host**, which has 4 vCPU and 4 GiB available, so the times are indicative. The
+synthetic source stands in for `duk` inside the process. Reading, loading, promoting
+and scoring are not in these figures.
+
+| Run | Wall | Coverage | Realized | Aggregates | V̄ cross section | Walk | Peak, all processes | Parent | Largest worker |
+|---|---|---|---|---|---|---|---|---|---|
+| Backfill chunk: the origins of 2023, cold (15 month-end refits) | **51.2 min** | 25 s | 226 s | 45 s | 142 s | 43.9 min | **5.5 GB** | 5.0 GB | 1.0 GB |
+| Ordinary night, 2024-01-02 | **3.0 min** | 20 s | 108 s | 32 s | none | 22 s | **4.3 GB** | 3.5 GB | 0.80 GB |
+| Month-end refit night, 2024-01-31 | **8.3 min** | 21 s | 112 s | 39 s | 126 s | 198 s | **4.3 GB** | 3.5 GB | 0.82 GB |
+| The same night, batches of 100 | 8.2 min | 24 s | 112 s | 38 s | 129 s | 190 s | **3.4 GB** | 3.5 GB | 0.29 GB |
+
+Compute in the walk was 9,274 worker-seconds over the chunk. That is **1.75 s per
+security-year** with the cold start's three extra month-ends, and **about 1.4 s** for a
+warm year of 12 refits. A refit night cost 0.118 s per security, and the chunk's 15
+month-ends cost the same. Against the budgets:
+
+| Budget | Measured | |
+|---|---|---|
+| One backfill chunk, 2 hours | 51 min of compute and fixed steps, before reads and the load | within |
+| The nightly step, 15 minutes end to end | 3.0 min (ordinary) and 8.3 min (month-end) of norn's compute | within; the month-end night leaves 6.7 min for the load, promotion, scoring and checks, against an estimate of 2 to 5 min |
+| Compute per security-year, estimated 0.80 to 1.05 s | about 1.4 s warm | **33 to 75% above**: raised with the owner (the pilot's 50% rule, below) |
+| The full backfill, 24 hours | coverage universe (about 151,000 security-years): about 15 h of walk plus about 3 h of fixed steps over 24 chunks. Every priced security (about 312,000): about 30 h of walk | within for the coverage universe; **over** for every priced security |
+| Memory, 2 GB (`MemoryMax=2G`) | 4.3 GB on either night, 5.5 GB on the chunk | **over**: the unit would be killed |
+
+Where the memory goes:
+
+- **The parent: 2.5 to 5.0 GB.** Coverage and the realized estimators read the
+  history window (2,520 sessions) of every security in one call. On its own, coverage's
+  read of every security's prices reaches 2.5 GB. Both functions' documents say to read
+  a batch at a time, but neither takes the securities to read, so no caller can. The
+  peak grows step by step, because the process keeps what earlier steps allocated.
+- **The workers: 0.8 to 1.0 GB each at batches of 500, 0.29 GB at 100.** The window of
+  500 securities and the walk's buffers outgrow the 150 to 250 MB baseline the sizing
+  report assumed. Batches of 100 cost no time.
+- **The month-end night reads every window twice.** V̄'s cross section reads them
+  (126 s) before the workers read them again for the walk. The realized estimators
+  recompute their whole history window every night (108 s).
+
+The fix is [norn#61](https://github.com/rtrimble13/norn/issues/61):
+
+1. coverage and the realized estimators read by security batch;
+2. the walk's default batch is 100;
+3. the month-end night reads each window once;
+4. the run is measured again against the 2 GB cap.
+
+Fallbacks on the synthetic data are not comparable with S4's real ones. Its
+persistences run to 0.99, near arch's boundary: GARCH-t was refused `nonstationary` on
+0.7% of refits, and GJR-skew-t on 1.0%, plus 0.2% `bound`.
 
 ## What the pilot measures
 
