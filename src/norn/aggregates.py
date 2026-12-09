@@ -68,7 +68,7 @@ import pyarrow.compute as pc
 from numpy.typing import NDArray
 
 from norn._planned import planned
-from norn.data import Source
+from norn.data import READ_BATCH_SIZE, Source
 from norn.errors import InputError, ReadGated
 from norn.model import (
     AGGREGATES_V1,
@@ -193,6 +193,7 @@ def aggregates(
     universe: UniverseConfig = UNIVERSE_V1,
     *,
     final_review: bool = False,
+    batch_size: int = READ_BATCH_SIZE,
 ) -> Aggregates:
     """The market and the size buckets on every session from ``start`` to ``end``.
 
@@ -245,7 +246,7 @@ def aggregates(
         raise InputError(f"aggregates: the calendar read has no month-end before {start}")
     lo_date = min(days[before[-1]], days[first - 1]) - timedelta(days=config.halt_carry_max_days)
     lo = int(np.searchsorted(cal, np.datetime64(lo_date)))
-    cov = coverage(source, days[lo], end, universe)
+    cov = coverage(source, days[lo], end, universe, batch_size=batch_size)
     ids = sorted(
         {
             int(s)
@@ -368,28 +369,33 @@ def compute_aggregates(
         if kind == COMMON_STOCK and i is not None:
             common.setdefault(int(s), np.zeros(size, dtype=bool))[i] = True
     meta = {int(r["security_id"]): r for r in universe.to_pylist()}
-    rows = _prices_by_security(prices, position)
+    rows = _PriceRows(prices, cal)
 
+    # One security's rows become Python objects only while its state is built: the
+    # whole read's would be held at once (A4-17, norn#61).
     states: list[_Security] = []
     for sid in sorted(common):
         if sid not in meta:
             raise InputError(f"aggregates: security {sid} has no panel_universe row")
-        if sid not in rows:
+        if sid not in rows.spans:
             raise InputError(f"aggregates: covered security {sid} has no prices")
         states.append(
             _security_state(
-                sid, size, cal, rows[sid], common[sid], meta[sid], position, config, realized
+                sid, size, cal, rows.of(sid), common[sid], meta[sid], position, config, realized
             )
         )
+    del rows, meta, common
 
     after = None if following is None else np.datetime64(following, "D")
     return _assemble(states, cal, rho, out, reviews, coverage, config, after)
 
 
-def _prices_by_security(
-    prices: pa.Table, position: dict[date, int]
-) -> dict[int, dict[str, NDArray[Any]]]:
-    columns = (
+class _PriceRows:
+    """The prices read grouped by security, each security's rows in the order read, with
+    each row's session position (internal). Every row is checked on construction: a bar
+    on a day that is not a session read, or two bars on one session, is refused."""
+
+    _COLUMNS = (
         "trade_date",
         "total_return",
         "sessions_spanned",
@@ -398,26 +404,45 @@ def _prices_by_security(
         "market_cap",
         "mcap_known_from",
     )
-    data = {c: np.array(prices[c].to_pylist(), dtype=object) for c in columns}
-    sid = prices["security_id"].to_numpy()
-    out: dict[int, dict[str, NDArray[Any]]] = {}
-    order = np.argsort(sid, kind="stable")
-    for part in np.split(order, np.flatnonzero(np.diff(sid[order])) + 1):
-        if part.size == 0:
-            continue
-        idx = np.empty(part.size, dtype=np.int64)
-        for k, d in enumerate(data["trade_date"][part].tolist()):
-            i = position.get(d)
-            if i is None:
+
+    def __init__(self, prices: pa.Table, cal: NDArray[np.datetime64]) -> None:
+        sid = prices["security_id"].to_numpy()
+        order = np.argsort(sid, kind="stable")
+        self.table = prices.take(pa.array(order)).select(list(self._COLUMNS))
+        sid = sid[order]
+        days = np.asarray(
+            self.table["trade_date"].to_numpy(zero_copy_only=False), dtype="datetime64[D]"
+        )
+        at = np.searchsorted(cal, days)
+        inside = at < cal.size
+        on_session = np.zeros(days.size, dtype=bool)
+        on_session[inside] = cal[at[inside]] == days[inside]
+        self.idx = at.astype(np.int64)
+        self.spans: dict[int, tuple[int, int]] = {}
+        bounds = np.flatnonzero(np.diff(sid)) + 1
+        for a, b in zip([0, *bounds.tolist()], [*bounds.tolist(), sid.size], strict=True):
+            if a == b:
+                continue
+            who = int(sid[a])
+            bad = np.flatnonzero(~on_session[a:b])
+            if bad.size:
+                d = self.table["trade_date"][a + int(bad[0])].as_py()
                 raise InputError(
-                    f"aggregates: security {int(sid[part[0]])} has a bar on {d}, which is not "
+                    f"aggregates: security {who} has a bar on {d}, which is not "
                     "an XNYS session read"
                 )
-            idx[k] = i
-        if np.unique(idx).size != idx.size:
-            raise InputError(f"aggregates: security {int(sid[part[0]])} has two bars on a session")
-        out[int(sid[part[0]])] = {"idx": idx, **{c: data[c][part] for c in columns}}
-    return out
+            if np.unique(self.idx[a:b]).size != b - a:
+                raise InputError(f"aggregates: security {who} has two bars on a session")
+            self.spans[who] = (a, b)
+
+    def of(self, sid: int) -> dict[str, NDArray[Any]]:
+        """``sid``'s rows: ``idx`` and each column as an object array."""
+        a, b = self.spans[sid]
+        part = self.table.slice(a, b - a)
+        return {
+            "idx": self.idx[a:b],
+            **{c: np.array(part[c].to_pylist(), dtype=object) for c in self._COLUMNS},
+        }
 
 
 def _floats(values: NDArray[Any]) -> FloatArray:

@@ -150,7 +150,9 @@ counts, codes and identifiers; floats within 1e-9 relative. Run twice, a command
 the same run id and identical bytes, in two separate processes and with one worker
 and with four; `arch` fits are byte-identical across processes. A chunked backfill
 equals one run within the reproduction tolerance, and an interrupted one resumes to
-the same result. Seeds used anywhere are recorded.
+the same result. Seeds used anywhere are recorded. Reads by security batch (the
+performance budgets) give the coverage, the realized estimates and the aggregates of one
+read, to the byte, at batches that split the fixture unevenly (A4-17).
 
 ### 9. The golden fixture, end to end
 

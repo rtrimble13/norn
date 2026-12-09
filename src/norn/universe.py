@@ -54,7 +54,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from norn._planned import planned
-from norn.data import Source
+from norn.data import READ_BATCH_SIZE, Source, batches
 from norn.errors import InputError
 from norn.model import UNIVERSE_V1, UniverseConfig
 
@@ -166,14 +166,20 @@ def instrument_type(
 
 
 def coverage(
-    source: Source, start: date, end: date, config: UniverseConfig = UNIVERSE_V1
+    source: Source,
+    start: date,
+    end: date,
+    config: UniverseConfig = UNIVERSE_V1,
+    *,
+    batch_size: int = READ_BATCH_SIZE,
 ) -> Coverage:
     """The coverage universe on every session from ``start`` to ``end``.
 
-    Reads the calendar, the universe, the prices and rates over the history window
-    before ``start``, and the attribute snapshots; their lineage blocks are kept on
-    the result. Read a batch of securities at a time for a full universe (the
-    performance budgets): nothing here depends on another security.
+    Reads the calendar, the universe and the rates, then the prices over the history
+    window before ``start`` and the attribute snapshots ``batch_size`` securities at a
+    time (the performance budgets), and merges: nothing here depends on another
+    security, so the result is the one a single read gives (:func:`merge_coverage`).
+    Every read's lineage block is kept on the result.
     """
     if end < start:
         raise InputError(f"coverage: end date {end} precedes start date {start}")
@@ -190,21 +196,67 @@ def coverage(
     ids = sorted(int(s) for s in universe.table["security_id"].to_pylist())
     if not ids:
         raise InputError(f"coverage: no security has a bar from {start} to {end}")
-    prices = source.prices(lookback, end, ids)
     rates = source.rates(lookback, end)
-    snapshots = source.attribute_snapshots(start, end, ids)
-    result = compute_coverage(
-        sessions=sessions,
-        universe=universe.table,
-        prices=prices.table,
-        rates=rates.table,
-        snapshots=snapshots.table,
-        start=start,
-        end=end,
-        config=config,
-    )
-    result.lineage = [r.lineage for r in (calendar, universe, prices, rates, snapshots)]
+    lineage = [calendar.lineage, universe.lineage, rates.lineage]
+    parts = []
+    for batch in batches(ids, batch_size):
+        prices = source.prices(lookback, end, batch)
+        snapshots = source.attribute_snapshots(start, end, batch)
+        mine = universe.table.filter(
+            pc.is_in(universe.table["security_id"], value_set=pa.array(batch, pa.int64()))
+        )
+        parts.append(
+            compute_coverage(
+                sessions=sessions,
+                universe=mine,
+                prices=prices.table,
+                rates=rates.table,
+                snapshots=snapshots.table,
+                start=start,
+                end=end,
+                config=config,
+            )
+        )
+        lineage += [prices.lineage, snapshots.lineage]
+    result = merge_coverage(parts)
+    result.lineage = lineage
     return result
+
+
+def merge_coverage(parts: Sequence[Coverage]) -> Coverage:
+    """One coverage from computations over disjoint batches of securities on the same
+    origins: ``covered`` re-sorted by origin then ``security_id``, ``counts`` summed per
+    origin and reason, a limitation kept if any batch has it."""
+    if not parts:
+        raise ValueError("nothing to merge")
+    first = parts[0]
+    if any(p.origins != first.origins for p in parts):
+        raise ValueError("only coverages over the same origins merge")
+    if len(parts) == 1:
+        return first
+    covered = (
+        pa.concat_tables([p.covered for p in parts])
+        .sort_by([("origin", "ascending"), ("security_id", "ascending")])
+        .combine_chunks()
+    )
+    keys = list(
+        zip(first.counts["origin"].to_pylist(), first.counts["reason"].to_pylist(), strict=True)
+    )
+    total = np.zeros(len(keys), dtype=np.int64)
+    for p in parts:
+        got = list(zip(p.counts["origin"].to_pylist(), p.counts["reason"].to_pylist(), strict=True))
+        if got != keys:
+            raise ValueError("only coverages counting the same reasons merge")
+        total += np.asarray(p.counts["count"].to_numpy(), dtype=np.int64)
+    counts = first.counts.set_column(
+        first.counts.schema.get_field_index("count"), "count", pa.array(total, pa.int64())
+    )
+    limitations: list[dict[str, str]] = []
+    for p in parts:
+        for item in p.limitations:
+            if item not in limitations:
+                limitations.append(item)
+    return Coverage(first.origins, covered, counts, limitations)
 
 
 def _sessions(calendar: pa.Table) -> list[date]:

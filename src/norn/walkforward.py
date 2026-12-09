@@ -93,7 +93,7 @@ import pyarrow.compute as pc
 from numpy.typing import NDArray
 
 from norn import aggregates as AG
-from norn.data import Source
+from norn.data import READ_BATCH_SIZE, Source, batches
 from norn.errors import (
     FallbackReason,
     HarRefusal,
@@ -1596,7 +1596,7 @@ def long_run_anchors(
     end: date,
     security_ids: Sequence[int],
     config: WalkForwardConfig = WALK_FORWARD_V1,
-    batch_size: int = 500,
+    batch_size: int = READ_BATCH_SIZE,
 ) -> dict[int, dict[date, LR.AnchorResult]]:
     """V̄ (§6.10) at every month-end from ``start`` to ``end``, for ``security_ids``.
 
@@ -1628,6 +1628,7 @@ def long_run_anchors(
         config.realized,
         config.universe,
         final_review=True,
+        batch_size=batch_size,
     )
     reviews: dict[date, dict[int, int]] = {d: {} for d in month_ends}
     for d, sid, bucket in zip(
@@ -1641,10 +1642,8 @@ def long_run_anchors(
     wanted = sorted({int(i) for i in security_ids} | {s for r in reviews.values() for s in r})
     read_start = month_ends[0] - timedelta(days=config.aggregates.halt_carry_max_days)
     owns: dict[date, dict[int, LR.OwnLongRun | LR.LongRunRefusal]] = {d: {} for d in month_ends}
-    for k in range(0, len(wanted), batch_size):
-        inputs = read_inputs(
-            source, read_start, end, wanted[k : k + batch_size], config, windows_only=True
-        )
+    for batch in batches(wanted, batch_size):
+        inputs = read_inputs(source, read_start, end, batch, config, windows_only=True)
         days = inputs.calendar.sessions
         where = {d: i for i, d in enumerate(days)}
         for series in inputs.series:
@@ -1675,12 +1674,10 @@ def run(
     config: WalkForwardConfig = WALK_FORWARD_V1,
     state: WalkForwardState | None = None,
     security_ids: Sequence[int] | None = None,
-    batch_size: int = 500,
+    batch_size: int = READ_BATCH_SIZE,
 ) -> WalkForwardResult:
     """Read and walk the securities trading from ``start`` to ``end`` (or
     ``security_ids``), ``batch_size`` at a time (the performance budgets), and merge."""
-    if batch_size < 1:
-        raise ValueError("batch_size must be at least 1")
     if security_ids is None:
         traded = source.universe(start, end).table["security_id"].to_pylist()
         ids = sorted({int(s) for s in traded})
@@ -1690,8 +1687,7 @@ def run(
         raise InputError(f"no security trades from {start} to {end}")
     anchors = long_run_anchors(source, start, end, ids, config, batch_size)
     results: list[WalkForwardResult] = []
-    for k in range(0, len(ids), batch_size):
-        batch = ids[k : k + batch_size]
+    for batch in batches(ids, batch_size):
         given = None
         if state is not None:
             mine = set(batch)

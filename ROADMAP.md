@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14: over the memory cap, norn#61) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -376,10 +376,14 @@ nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
 - Goal: every run inside `MemoryMax=2G`. A4-14 measured 4.3 GB on either night and 5.5 GB on a backfill chunk.
 - RV-IDs: RV16. ADRs: 0005. Blocked by: A4-14. Found at A4-14.
 - Acceptance:
-  - [ ] coverage and the realized estimators read by security batch, with outputs byte-identical to one read (a test)
-  - [ ] the walk's default batch is set from the measurement (100 measured at 0.29 GB a worker)
-  - [ ] the month-end night reads each window once, or the double read is shown to fit the budget
-  - [ ] `scripts/time_run.py` again: every run under 2 GB, recorded in `docs/performance-budgets.md`
+  - [x] coverage and the realized estimators read by security batch, with outputs byte-identical to one read (a test)
+  - [x] the walk's default batch is set from the measurement (100 measured at 0.29 GB a worker)
+  - [x] the month-end night reads each window once, or the double read is shown to fit the budget
+  - [x] `scripts/time_run.py` again: every run under 2 GB, recorded in `docs/performance-budgets.md`
+  (0.10.0: `norn.data.READ_BATCH_SIZE` 100, `merge_coverage`, `merge_realized`; the
+  aggregates build one security's price objects at a time; the runner hands freed memory
+  back between steps, which A6-3 now requires. 1.47 GB on the chunk, 1.10 GB at most on a
+  night; the double read stays, 6.1 min against 15)
 
 ### VM-A5 — Returns and CMAs
 
@@ -510,6 +514,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] the run id is a uuid5 of the inputs; recomputing gives the same id and bytes
   - [ ] a dirty checkout refused unless `--allow-dirty` (research only)
   - [ ] `--run-type daily` writes `live`; `backfill` and `research` write `backfilled`
+  - [ ] the run takes `scripts/time_run.py`'s shape (A4-17): coverage, the realized estimators and the aggregates read by security batch, the walk in worker processes by batch, and the memory each step freed handed back to the system before the next; a run measured under the 2 GB cap
 
 **A6-4 — `norn backfill` in chunks** ([norn#27](https://github.com/rtrimble13/norn/issues/27))
 - Labels: `op-forecasts`, `milestone:VM-A6`

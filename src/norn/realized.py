@@ -101,7 +101,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import NDArray
 
 from norn._planned import planned
-from norn.data import Source
+from norn.data import READ_BATCH_SIZE, Source, batches
 from norn.errors import InputError, RealizedRefusal
 from norn.model import (
     REALIZED_V1,
@@ -672,14 +672,17 @@ def realized(
     end: date,
     config: RealizedConfig = REALIZED_V1,
     universe: UniverseConfig = UNIVERSE_V1,
+    *,
+    batch_size: int = READ_BATCH_SIZE,
 ) -> RealizedEstimates:
     """The realized estimates on every session from ``start`` to ``end``.
 
     Computes the coverage universe, then reads, for the covered securities, the prices
     and rates from the earliest first bar (not before ``realized_start``: the EWMA
-    recursion starts there) and the bars over the longest window; every lineage block
-    is kept. Read a batch of securities at a time for a full universe (the performance
-    budgets); nothing here depends on another security.
+    recursion starts there) and the bars over the longest window, ``batch_size``
+    securities at a time (the performance budgets), and merges: nothing here depends on
+    another security, so the result is the one a single read gives. Every lineage block
+    is kept.
     """
     _check_configs(config, universe)
     if start < config.realized_start:
@@ -687,7 +690,7 @@ def realized(
             f"realized estimates start on {config.realized_start} (realized_start): "
             f"no origin before it, asked for {start}"
         )
-    cov = coverage(source, start, end, universe)
+    cov = coverage(source, start, end, universe, batch_size=batch_size)
     ids = sorted({int(s) for s in cov.covered["security_id"].to_pylist()})
     if not ids:
         raise InputError(f"realized: no security is covered from {start} to {end}")
@@ -710,20 +713,53 @@ def realized(
         raise InputError(f"realized: no XNYS session from {lo} to {end}")
     first_origin = bisect.bisect_left(sessions, start)
     bars_lo = sessions[max(0, first_origin - (max(config.windows) - 1))]
-    prices = source.prices(sessions[0], end, ids)
     rates = source.rates(sessions[0], end)
-    bars = source.bars(bars_lo, end, ids)
-    result = compute_realized(
-        sessions=sessions,
-        coverage=cov,
-        universe=meta.table,
-        prices=prices.table,
-        bars=bars.table,
-        rates=rates.table,
-        config=config,
-    )
-    result.lineage = [*cov.lineage, *(r.lineage for r in (meta, calendar, prices, rates, bars))]
+    lineage = [*cov.lineage, meta.lineage, calendar.lineage, rates.lineage]
+    parts = []
+    for batch in batches(ids, batch_size):
+        prices = source.prices(sessions[0], end, batch)
+        bars = source.bars(bars_lo, end, batch)
+        wanted = pa.array(batch, pa.int64())
+        mine = replace(
+            cov, covered=cov.covered.filter(pc.is_in(cov.covered["security_id"], value_set=wanted))
+        )
+        parts.append(
+            compute_realized(
+                sessions=sessions,
+                coverage=mine,
+                universe=meta.table.filter(pc.is_in(meta.table["security_id"], value_set=wanted)),
+                prices=prices.table,
+                bars=bars.table,
+                rates=rates.table,
+                config=config,
+            )
+        )
+        lineage += [prices.lineage, bars.lineage]
+    result = merge_realized(parts, cov)
+    result.lineage = lineage
     return result
+
+
+def merge_realized(parts: Sequence[RealizedEstimates], coverage: Coverage) -> RealizedEstimates:
+    """One result from computations over disjoint batches of the covered securities:
+    each table re-sorted as :func:`compute_realized` sorts it, over ``coverage``."""
+    if not parts:
+        raise ValueError("nothing to merge")
+
+    def joined(name: str, keys: Sequence[str]) -> pa.Table:
+        tables = [getattr(p, name) for p in parts]
+        if len(tables) == 1:
+            return tables[0]
+        order = [(k, "ascending") for k in keys]
+        return pa.concat_tables(tables).sort_by(order).combine_chunks()
+
+    return RealizedEstimates(
+        values=joined("values", ("origin", "security_id")),
+        refusals=joined("refusals", ("origin", "security_id", "estimate")),
+        windows=joined("windows", ("origin", "security_id", "window")),
+        coverage=coverage,
+        limitations=list(coverage.limitations),
+    )
 
 
 def per_security(
