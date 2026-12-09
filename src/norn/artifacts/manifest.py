@@ -1,19 +1,21 @@
 """The run manifest, against fafnir's vendored contract (ADR 0006).
 
-Not built yet: milestone VM-A6. Every function here raises
-``NotImplementedError`` naming its milestone and issue.
+``schema/forecast-manifest.schema.json`` is a byte-for-byte copy of fafnir's
+``doc/schemas/forecast-manifest.schema.json`` (contract version 1). Building a run's
+manifest is A6-2 (norn#25).
 """
 
 from __future__ import annotations
 
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from norn._planned import planned
+from norn.artifacts.registry import _refuse_if_invalid, manifest_schema
 
 
-def validate_manifest() -> NoReturn:
-    """Planned: validating a manifest against the contract (VM-A6, norn#24)."""
-    planned("VM-A6", "Validating a manifest against the contract", 24)
+def validate_manifest(manifest: Any) -> None:
+    """Refuse (exit 4) a manifest that fafnir's contract rejects, naming each error."""
+    _refuse_if_invalid(manifest, manifest_schema(), "run manifest")
 
 
 def build_manifest() -> NoReturn:

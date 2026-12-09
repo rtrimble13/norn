@@ -18,6 +18,7 @@ import pytest
 
 from garch_sim import Truth, two_piece_draws
 from norn.model import GARCH_V1
+from norn.volatility import ewma
 from norn.volatility import garch as g
 
 EXAMPLE = Path(__file__).parent / "fixtures" / "forecast-horizons.example.json"
@@ -48,6 +49,7 @@ def test_horizons_var_and_es_equal_the_contract_example(case: dict) -> None:
     p, expected = case["params"], case["expected"]
     phi = p["alpha"] + p["beta"] + p["gamma"] * p["kappa"]
     assert math.isclose(phi, expected["phi"], rel_tol=1e-15)
+    assert math.isclose(p["omega"] / (1 - phi), expected["long_run_variance"], rel_tol=1e-12)
     assert g.persistence_capped(phi, CFG) is expected["persistence_capped"]
     v1, vbar = case["var_h1"], p["long_run_var_shrunk"]
     for h, value in expected["variance"].items():
@@ -66,6 +68,28 @@ def test_horizons_var_and_es_equal_the_contract_example(case: dict) -> None:
         assert math.isclose(row.es, expected["es"][str(row.horizon)][str(row.level)], rel_tol=1e-12)
         assert row.approximation is (row.horizon > 1)
         assert row.limitation == ("var_10d_approximation" if row.horizon > 1 else None)
+
+
+def test_the_ewma_benchmark_equals_the_contract_example() -> None:
+    """The example's EWMA case (A6-1): the square-root-of-time rule at every horizon,
+    never capped or blended (§6.2), and VaR and ES from the Normal constants (§6.11)."""
+    (case,) = [c for c in json.loads(EXAMPLE.read_text())["cases"] if c["method"] == "ewma"]
+    p, expected = case["params"], case["expected"]
+    assert (expected["phi"], expected["long_run_variance"]) == (1.0, None)
+    assert expected["persistence_capped"] is False
+    v1 = case["var_h1"]
+    for h, value in expected["variance"].items():
+        assert math.isclose(ewma.horizon_variance(v1, int(h)), value, rel_tol=1e-12)
+    normal = g.normal_tail_constants(CFG.var_levels)
+    assert normal.contract_columns() == pytest.approx(
+        {k: p[k] for k in ("z_q95", "z_q99", "z_es95", "z_es99")}, rel=1e-15
+    )
+    rf = {int(k): v for k, v in case["rf_log_return"].items()}
+    # A row carrying the EWMA state: φ = 1, ω = 0, flat to blend_start_h
+    for row in g.var_es(normal, v1, 1.0, 0.0, rf, CFG):
+        h, a = str(row.horizon), str(row.level)
+        assert math.isclose(row.var, expected["var"][h][a], rel_tol=1e-12)
+        assert math.isclose(row.es, expected["es"][h][a], rel_tol=1e-12)
 
 
 def test_cap_and_blend_against_hand_computed_values() -> None:

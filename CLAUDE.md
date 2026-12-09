@@ -26,7 +26,7 @@ feature. When in doubt, refuse and explain.
 | Package, CLI shell, CI, version gate, release automation, these documents moved in | VM-A1 | **built** (0.1.0) |
 | Data layer, coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, walk-forward, fallback, the arima-garch cross-check | VM-A4 | in progress: the GARCH engine (fits, filter, κ, term structure, cap and blend, VaR/ES) built (0.2.0); the data layer, golden fixture and coverage universe built (0.3.0), with the bulk DQ-flags read waiting on `duk` (fafnir#395); realized estimators and EWMA built (0.4.0); the arima-garch cross-check built (A4-13); HAR and aggregates built (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback built (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61) |
 | Security-return benchmarks, asset-class proxies, CMAs, asset-class covariance, reverse-optimization cross-check | VM-A5 | not started |
-| Artifact writer, manifest (contract v1), run state, backfill, reproduce, model versions, registry export | VM-A6 | not started |
+| Artifact writer, manifest (contract v1), run state, backfill, reproduce, model versions, registry export | VM-A6 | in progress: the contract vendored and `config_hash` (0.11.0, norn#24) |
 | Targets at maturity, the pending rule, the two evaluation layers, accuracy, diagnostics | VM-A8 (norn's part) | not started |
 | The pilot, the audit, the full backfill | VM-A11 (norn's part) | not started |
 | Skills `add-series`, `retire-series`, `promote-model`; runbooks | VM-A12 (norn's part) | not started |

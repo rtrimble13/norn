@@ -7,6 +7,22 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
+- The contract vendored and the model hash (roadmap milestone VM-A6, issue A6-1,
+  norn#24). fafnir's `forecast-manifest.schema.json` and
+  `forecast-registry.schema.json` are under `src/norn/artifacts/schema/`, byte for
+  byte, with fafnir's three examples in `tests/fixtures/`. All five are copied from
+  fafnir at d825300 (v3.28.0) and their checksums are recorded in
+  `tests/test_registry.py`. `norn.artifacts.registry` gains `canonical_json`,
+  `model_document` and `config_hash` by fafnir's rule. They reproduce the hashes of
+  both models in fafnir's example registry, and no other module defines them (a test
+  checks). The module also gains the schema readers, and `validate_registry` and
+  `norn.artifacts.manifest.validate_manifest` refuse a file the contract rejects, exit
+  4, naming each error. The horizons example's EWMA case is now checked beside its
+  GARCH cases. The manifest builder (A6-2) and the registry export (A6-6) still raise.
+  No computed value changes.
+
 ## [0.10.0] - 2026-12-09
 
 - The timing run (roadmap milestone VM-A4, issue A4-14, norn#18;

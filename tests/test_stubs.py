@@ -29,8 +29,6 @@ STUB_MODULES = [
     "norn.reproduce",
     "norn.library",
     "norn.artifacts.writer",
-    "norn.artifacts.manifest",
-    "norn.artifacts.registry",
     "norn.evaluation.generic",
     "norn.evaluation.model",
 ]
@@ -132,3 +130,14 @@ def test_unbuilt_target_aggregate_still_raises() -> None:
 
     with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
         target_aggregate()
+
+
+def test_unbuilt_artifact_functions_still_raise() -> None:
+    """The contract and the model hash are built (A6-1); the manifest's builder and the
+    registry export wait on A6-2 and A6-6."""
+    from norn.artifacts.manifest import build_manifest
+    from norn.artifacts.registry import export_registry
+
+    for fn, issue in ((build_manifest, 25), (export_registry, 29)):
+        with pytest.raises(NotImplementedError, match=rf"milestone VM-A6 \(norn#{issue}"):
+            fn()
