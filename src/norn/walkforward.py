@@ -5,12 +5,20 @@ fallback rule (ADR 0005 decisions 1-6 and 9; methodology §6.7-§6.9).
 origin, for the volatility state of every model: EWMA, GARCH-t and GJR-skew-t store
 σ²_{t+1|t}, HAR its 1-, 5- and 21-session values. A **month-end** is the month's last
 XNYS session, read from the calendar (the published schedule, known in advance); the
-stored horizons of 63 sessions and more are produced on month-end origins only. HAR
-serves only the horizons whose §6.6 blend weight is zero (:func:`served_har_horizons`:
-1, 5, 21 and 63), whose value is final. Above them the forecast is the regression's
-V_HAR(h) blended toward V̄ (§6.10), which is not built (norn#55): HAR's 126 and 252 are
-still refitted at each month-end and their coefficients kept, but no value is served,
-so no unblended number can be stored as a forecast.
+stored horizons of 63 sessions and more are produced on month-end origins only. Above
+``blend_start_h`` (63) HAR's value is the regression's V_HAR(h) blended toward V̄
+(§6.6), and a row served from the EWMA state is capped and blended as a challenger's
+(φ = 1, so φ_d = ``phi_cap``).
+
+**V̄** (§6.10; A4-15). The long-run anchor is set at each month-end from the fit
+window and shrunk toward the size bucket's median, so it is computed across the cross
+section, before the walk, by :func:`long_run_anchors` over every bucket member (not only
+the securities walked), and handed to each security in :attr:`SeriesInputs.anchors`.
+The walk recomputes the security's own moments from its own window and refuses (exit 4)
+any difference. Every month-end refit in the run records its anchor in ``anchors``,
+accepted or not: it is what the GARCH families' horizons above 63 are derived from on
+read (``long_run_var_shrunk``, fafnir ADR 0038). A month-end with no V̄ (its refusal
+named) has no HAR value above 63, absent and counted.
 
 **Refits** (decision 3; §6.9). GARCH-t, GJR-skew-t and HAR are refitted on each
 month-end t_m, on the most recent ``fit_window_max`` (2,520) sessions ending at t_m
@@ -84,6 +92,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from numpy.typing import NDArray
 
+from norn import aggregates as AG
 from norn.data import Source
 from norn.errors import (
     FallbackReason,
@@ -104,6 +113,7 @@ from norn.realized import (
 from norn.universe import FUND, compute_coverage, types_by_session
 from norn.volatility import garch
 from norn.volatility import har as H
+from norn.volatility import longrun as LR
 from norn.volatility.ewma import INITIAL, EwmaState, ewma_path
 
 FloatArray = NDArray[np.float64]
@@ -270,6 +280,8 @@ class SeriesInputs:
     ``covered`` the sessions on which it is in the coverage universe (it gets rows only
     there); ``ewma_eligible`` Coverage's ``history_min_ewma_har`` on each session.
     ``first_index`` is its first bar's session, or -1 if that precedes the calendar.
+    ``anchors`` is V̄ (or its refusal) at each month-end of the run, from the cross
+    section (:func:`long_run_anchors`); a walk with a month-end refit needs it.
     """
 
     security_id: int
@@ -280,6 +292,7 @@ class SeriesInputs:
     ewma_eligible: BoolArray
     first_index: int
     aggregate: bool = False
+    anchors: Mapping[date, LR.AnchorResult] | None = None
 
     def __post_init__(self) -> None:
         n = self.returns.valid.size
@@ -358,17 +371,6 @@ class WalkForwardState:
     series: Mapping[int, SeriesState]
 
 
-def served_har_horizons(config: WalkForwardConfig) -> tuple[int, ...]:
-    """HAR's horizons that are served: those whose §6.6 blend weight toward V̄ is zero.
-
-    Above ``blend_start_h`` the forecast is V_HAR(h) blended toward V̄ (§6.10), which is
-    not built (norn#55); the regression's unblended value would be a plausible, wrong
-    forecast, so those horizons are fitted and their coefficients kept, and nothing is
-    served at them until V̄ is.
-    """
-    return tuple(h for h in config.har.horizons if H.blend_weight(h, config.garch) == 0.0)
-
-
 _COLD_DETAIL = "no refit with data on or before the origin"
 _COLD_GARCH = GarchState(Regime.EWMA, None, None, FallbackReason.SHORT_HISTORY, _COLD_DETAIL)
 _COLD_HAR = HarState(Regime.ABSENT, None, HarRefusal.SHORT_HISTORY.value, _COLD_DETAIL)
@@ -379,8 +381,7 @@ _COLD_HAR = HarState(Regime.ABSENT, None, HarRefusal.SHORT_HISTORY.value, _COLD_
 # ---------------------------------------------------------------------------------------
 
 #: One served value per row: σ²_{t+1|t} for EWMA and GARCH (horizon 1); for HAR the
-#: cumulative variance V_HAR(h) over h sessions, at the horizons of
-#: :func:`served_har_horizons` only (no blend applies to them, §6.6).
+#: cumulative variance over h sessions, V_HAR(h), blended toward V̄ above 63 (§6.6).
 ROWS_SCHEMA = pa.schema(
     [
         ("origin", pa.date32()),
@@ -464,12 +465,36 @@ HAR_COEFFICIENTS_SCHEMA = pa.schema(
     ]
 )
 
+#: V̄ at each month-end refit of the run (§6.10), or why there is none.
+ANCHORS_SCHEMA = pa.schema(
+    [
+        ("security_id", pa.int64()),
+        ("month_end", pa.date32()),
+        ("long_run_var_shrunk", pa.float64()),
+        ("own_variance", pa.float64()),
+        ("kurtosis", pa.float64()),
+        ("sampling_variance", pa.float64()),
+        ("bucket", pa.int32()),
+        ("n_peers", pa.int32()),
+        ("peer_variance", pa.float64()),
+        ("tau2", pa.float64()),
+        ("intensity", pa.float64()),
+        ("no_peer", pa.bool_()),
+        ("reason", pa.string()),
+        ("detail", pa.string()),
+        ("n_obs", pa.int32()),
+        ("training_start", pa.date32()),
+        ("training_end", pa.date32()),
+    ]
+)
+
 _SORT = {
     "rows": ("origin", "security_id", "model", "horizon"),
     "absent": ("origin", "security_id", "model", "horizon"),
     "refits": ("refit", "security_id", "model", "horizon"),
     "params": ("security_id", "model", "training_end"),
     "har_coefficients": ("security_id", "horizon", "training_end"),
+    "anchors": ("security_id", "month_end"),
 }
 
 
@@ -487,6 +512,7 @@ class WalkForwardResult:
     refits: pa.Table
     params: pa.Table
     har_coefficients: pa.Table
+    anchors: pa.Table
     state: WalkForwardState
     #: securities in the starting state that the run was not given: their state ends here
     dropped: tuple[int, ...] = ()
@@ -518,6 +544,27 @@ class _Buffers:
         self.refits: dict[str, list[Any]] = {f.name: [] for f in REFITS_SCHEMA}
         self.params: dict[tuple[str, date], garch.AcceptedFit] = {}
         self.coefficients: dict[tuple[int, date], H.HarFit] = {}
+        self.anchors: dict[str, list[Any]] = {f.name: [] for f in ANCHORS_SCHEMA}
+
+    def anchor(self, got: LR.AnchorResult) -> None:
+        a = self.anchors
+        a["security_id"].append(got.security_id)
+        a["month_end"].append(got.month_end)
+        values: tuple[Any, ...]
+        if isinstance(got, LR.Anchor):
+            o = got.own
+            values = (
+                got.variance, o.variance, o.kurtosis, o.sampling_variance, got.bucket,
+                got.n_peers, got.peer_variance, got.tau2, got.intensity, got.no_peer, None,
+                None, o.n_obs, o.training_start, o.training_end,
+            )  # fmt: skip
+        else:
+            values = (
+                None, None, None, None, None, None, None, None, None, None, got.reason.value,
+                got.detail, got.n_obs, got.training_start, got.training_end,
+            )  # fmt: skip
+        for name, v in zip(ANCHORS_SCHEMA.names[2:], values, strict=True):
+            a[name].append(v)
 
     def row(
         self,
@@ -619,6 +666,7 @@ class _Buffers:
             "refits": pa.table(self.refits, schema=REFITS_SCHEMA),
             "params": pa.table(params, schema=PARAMS_SCHEMA),
             "har_coefficients": pa.table(coef, schema=HAR_COEFFICIENTS_SCHEMA),
+            "anchors": pa.table(self.anchors, schema=ANCHORS_SCHEMA),
         }
 
 
@@ -714,6 +762,57 @@ def _need(series: SeriesInputs, first_needed: int, day: date, what: str) -> None
             "first one read, and the security traded before it: read a longer lookback",
             security_id=series.security_id,
         )
+
+
+def _stale_detail(
+    ret: Returns, days: Sequence[date], lo: int, i: int, config: WalkForwardConfig
+) -> str | None:
+    """Why sessions ``lo`` … ``i`` hold a stale price (§3.4: more than ``stale_run_max``
+    consecutive valid returns exactly zero), or ``None``: the fits' check and V̄'s."""
+    run = longest_zero_run(ret, lo, i)
+    limit = config.realized.stale_run_max
+    if run <= limit:
+        return None
+    return (
+        f"{run} consecutive zero returns in the window ending {days[i]}, over "
+        f"stale_run_max = {limit}: a stale price (§3.4)"
+    )
+
+
+def long_run_own(
+    sid: int,
+    x: FloatArray,
+    ret: Returns,
+    days: Sequence[date],
+    i: int,
+    series: SeriesInputs,
+    config: WalkForwardConfig,
+) -> LR.OwnLongRun | LR.LongRunRefusal:
+    """A series' own long-run moments at month-end ``i`` (§6.10): over the refits' fit
+    window, or for an aggregate the window from its first return (``lr_window_aggregate``).
+    ``x`` is ``ret.valid_x``. The same function serves the walk and the cross section."""
+    if series.aggregate:
+        if series.first_index < 0:
+            raise InputError(
+                f"aggregate {sid}: V̄'s window starts at its first return, before the inputs",
+                security_id=sid,
+            )
+        lo = 0
+    else:
+        lo = i - config.garch.fit_window_max + 1
+        _need(series, lo - 1, days[i], "V̄'s window")
+        lo = max(0, lo)
+    stale = _stale_detail(ret, days, lo, i, config)
+    return LR.own_or_refusal(sid, x[lo : i + 1], days[lo : i + 1], config.long_run, stale)
+
+
+def _same_own(own: LR.OwnLongRun | LR.LongRunRefusal, got: LR.AnchorResult) -> bool:
+    if isinstance(got, LR.Anchor):
+        return own == got.own
+    return isinstance(own, LR.LongRunRefusal) and (own.reason, own.n_obs) == (
+        got.reason,
+        got.n_obs,
+    )
 
 
 class _Walk:
@@ -838,15 +937,50 @@ class _Walk:
     def _stale(self, i: int, window: int) -> str | None:
         """Why the fit window of ``window`` sessions ending at ``i`` is stale (§3.4: more
         than ``stale_run_max`` consecutive valid returns exactly zero), or ``None``."""
-        lo = max(0, i - window + 1)
-        run = longest_zero_run(self.returns, lo, i)
-        limit = self.config.realized.stale_run_max
-        if run <= limit:
+        return _stale_detail(self.returns, self.days, max(0, i - window + 1), i, self.config)
+
+    # -- V̄ ----------------------------------------------------------------------------
+
+    def walk_anchors(self) -> None:
+        """V̄ at each of the run's month-end refits (§6.10): the cross section's, checked
+        against this walk's own window; recorded, accepted or refused."""
+        self.vbar: dict[int, LR.AnchorResult] = {}
+        for r in self.refits:
+            if r < self.a:
+                continue
+            day = self.days[r]
+            got = None if self.s.anchors is None else self.s.anchors.get(day)
+            if got is None:
+                raise InputError(
+                    f"security {self.sid}: no V̄ (§6.10) for the refit on {day}; it is "
+                    "computed across the size bucket (long_run_anchors) before the walk",
+                    security_id=self.sid,
+                )
+            own = long_run_own(self.sid, self.x, self.returns, self.days, r, self.s, self.config)
+            if got.security_id != self.sid or got.month_end != day or not _same_own(own, got):
+                raise OutputInvariantError(
+                    f"security {self.sid}: V̄'s own moments on {day} differ between the "
+                    f"cross section ({got!r}) and the walk ({own!r})",
+                    security_id=self.sid,
+                )
+            self.vbar[r] = got
+            self.out.anchor(got)
+
+    def _anchor_at(self, i: int, h: int) -> LR.Anchor | None:
+        """V̄ for a HAR value above 63 at month-end origin ``i``; when it is refused, the
+        row is absent and counted under the refusal's code."""
+        day = self.days[i]
+        got = self.vbar.get(i)
+        if got is None:
+            raise OutputInvariantError(
+                f"security {self.sid}: HAR at h = {h} on {day} has no month-end refit's V̄",
+                security_id=self.sid,
+            )
+        if isinstance(got, LR.LongRunRefusal):
+            detail = f"no V̄ on {day} (§6.10): {got.detail}"
+            self.out.absent_row(day, self.sid, Model.HAR, h, got.reason.value, detail, None)
             return None
-        return (
-            f"{run} consecutive zero returns in the window ending {self.days[i]}, over "
-            f"stale_run_max = {limit}: a stale price (§3.4)"
-        )
+        return got
 
     def _stale_garch(self, family: garch.Family, i: int) -> garch.RejectedFit | None:
         """§6.7's second check, after history: a window with a stale run is refused
@@ -1068,7 +1202,7 @@ class _Walk:
         at_me = at[self.month_end[at]]
         hcfg = self.config.har
         groups: dict[int, tuple[H.HarFit, list[int]]] = {}
-        for h in served_har_horizons(self.config):
+        for h in hcfg.horizons:
             idx = at if h in hcfg.har_horizons_daily else at_me
             if idx.size == 0:
                 continue
@@ -1106,6 +1240,11 @@ class _Walk:
             v = float(values.values[h][k])
             why = values.reasons[h][k]
             if why is None:
+                if h > self.config.garch.blend_start_h:
+                    anchor = self._anchor_at(i, h)
+                    if anchor is None:
+                        continue
+                    v = H.blended_horizon_variance(v, h, anchor.variance, self.config.garch)
                 self.out.row(day, self.sid, Model.HAR, h, v, step, st.reason, st.detail, training)
                 used = True
             elif why == HarRefusal.NONPOSITIVE_FORECAST.value:
@@ -1133,14 +1272,22 @@ class _Walk:
             self.out.coefficients[(h, fit.training_end)] = fit
 
     def _har_ewma(self, i: int, h: int, reason: str, detail: str) -> None:
-        """Fallback step 2 for HAR at origin ``i`` and horizon ``h``: h·σ² (§6.2), or
-        step 3 when there is no EWMA state."""
+        """Fallback step 2 for HAR at origin ``i`` and horizon ``h``: h·σ² (§6.2), capped
+        and blended toward V̄ above 63 (§6.6: φ = 1, so φ_d = ``phi_cap``); step 3 when
+        there is no EWMA state."""
         day = self.days[i]
         value, _, more = self.ewma_at(i)
         if value is None:
             self.out.absent_row(day, self.sid, Model.HAR, h, reason, f"{detail}; {more}", 3)
-        else:
-            self.out.row(day, self.sid, Model.HAR, h, h * value, 2, reason, detail, (None, None))
+            return
+        gcfg = self.config.garch
+        served = h * value
+        if h > gcfg.blend_start_h:
+            anchor = self._anchor_at(i, h)
+            if anchor is None:
+                return
+            served = garch.horizon_variance(value, 1.0, 0.0, h, anchor.variance, gcfg)
+        self.out.row(day, self.sid, Model.HAR, h, served, 2, reason, detail, (None, None))
 
 
 # ---------------------------------------------------------------------------------------
@@ -1222,6 +1369,7 @@ def walk_forward(
         out = _Buffers()
         walk = _Walk(calendar, s, a, b, p0, prior, config, out)
         ewma_state = walk.walk_ewma()
+        walk.walk_anchors()
         garch_states = {f: walk.walk_garch(f) for f in garch.Family}
         har_states = walk.walk_har()
         new_states[s.security_id] = SeriesState(ewma_state, garch_states, har_states)
@@ -1239,6 +1387,7 @@ def walk_forward(
         refits=tables["refits"],
         params=tables["params"],
         har_coefficients=tables["har_coefficients"],
+        anchors=tables["anchors"],
         state=WalkForwardState(calendar.sessions[b], dict(sorted(new_states.items()))),
         dropped=dropped,
     )
@@ -1251,6 +1400,7 @@ def _empty(name: str) -> pa.Table:
         "refits": REFITS_SCHEMA,
         "params": PARAMS_SCHEMA,
         "har_coefficients": HAR_COEFFICIENTS_SCHEMA,
+        "anchors": ANCHORS_SCHEMA,
     }[name]
     return schema.empty_table()
 
@@ -1277,6 +1427,7 @@ def merge(results: Sequence[WalkForwardResult]) -> WalkForwardResult:
         refits=tables["refits"],
         params=tables["params"],
         har_coefficients=tables["har_coefficients"],
+        anchors=tables["anchors"],
         state=WalkForwardState(first.state.as_of, dict(sorted(series.items()))),
         dropped=tuple(sorted({d for r in results for d in r.dropped} - set(series))),
         lineage=tuple(block for r in results for block in r.lineage),
@@ -1305,6 +1456,7 @@ def read_inputs(
     security_ids: Sequence[int],
     config: WalkForwardConfig = WALK_FORWARD_V1,
     state: WalkForwardState | None = None,
+    windows_only: bool = False,
 ) -> WalkForwardInputs:
     """Read the securities ``security_ids`` for a run over ``start`` … ``end``.
 
@@ -1312,7 +1464,9 @@ def read_inputs(
     (the published schedule, which says whether ``end`` is a month-end). The lookback
     reaches back over the first refit's window, Coverage's history window, and for a
     security without a state, its cold start (the refits before the first origin, and
-    the EWMA recursion from its first bar or ``realized_start``).
+    the EWMA recursion from its first bar or ``realized_start``). ``windows_only``
+    reads no cold start, only the windows of the month-ends from ``start`` (V̄'s cross
+    section, :func:`long_run_anchors`).
     """
     ids = sorted({int(i) for i in security_ids})
     if not ids:
@@ -1331,7 +1485,9 @@ def read_inputs(
     window = config.garch.fit_window_max
     months = config.fallback_max_age_months + 2
     back = start - timedelta(days=int((window + 23 * months) * 7 / 5 * 1.1) + 31)
-    cold = [sid for sid in firsts if state is None or sid not in state.series]
+    cold = [
+        sid for sid in firsts if not windows_only and (state is None or sid not in state.series)
+    ]
     cold_firsts = [d for sid, d in firsts.items() if sid in cold and d is not None]
     ewma_from = max(config.realized.realized_start, min(cold_firsts)) if cold_firsts else back
     known = [d for d in firsts.values() if d is not None]
@@ -1434,6 +1590,84 @@ def read_inputs(
     return WalkForwardInputs(cal, series, tuple(lineage))
 
 
+def long_run_anchors(
+    source: Source,
+    start: date,
+    end: date,
+    security_ids: Sequence[int],
+    config: WalkForwardConfig = WALK_FORWARD_V1,
+    batch_size: int = 500,
+) -> dict[int, dict[date, LR.AnchorResult]]:
+    """V̄ (§6.10) at every month-end from ``start`` to ``end``, for ``security_ids``.
+
+    The peers are each month-end review's size-bucket members (§4.3, the review at t_m as
+    known at its close), so every member's own moments are read, whether it is walked or
+    not, from far enough back that a halted member still has its bars
+    (``halt_carry_max_days``). A member whose moments cannot be read is refused (exit 3):
+    a median over the members that happened to be read is not the bucket's.
+    """
+    calendar_read = source.calendar(start, _last_day(end))
+    open_days = sorted(
+        d
+        for d, is_open in zip(
+            calendar_read.table["date"].to_pylist(),
+            calendar_read.table["is_open"].to_pylist(),
+            strict=True,
+        )
+        if is_open
+    )
+    cal = Calendar(tuple(open_days), _last_day(end))
+    month_ends = [d for d, m in zip(cal.sessions, cal.month_end, strict=True) if m and d <= end]
+    if not month_ends:
+        return {}
+    agg = AG.aggregates(
+        source,
+        month_ends[0],
+        end,
+        config.aggregates,
+        config.realized,
+        config.universe,
+        final_review=True,
+    )
+    reviews: dict[date, dict[int, int]] = {d: {} for d in month_ends}
+    for d, sid, bucket in zip(
+        agg.buckets["review_date"].to_pylist(),
+        agg.buckets["security_id"].to_pylist(),
+        agg.buckets["bucket"].to_pylist(),
+        strict=True,
+    ):
+        if d in reviews:
+            reviews[d][int(sid)] = int(bucket)
+    wanted = sorted({int(i) for i in security_ids} | {s for r in reviews.values() for s in r})
+    read_start = month_ends[0] - timedelta(days=config.aggregates.halt_carry_max_days)
+    owns: dict[date, dict[int, LR.OwnLongRun | LR.LongRunRefusal]] = {d: {} for d in month_ends}
+    for k in range(0, len(wanted), batch_size):
+        inputs = read_inputs(
+            source, read_start, end, wanted[k : k + batch_size], config, windows_only=True
+        )
+        days = inputs.calendar.sessions
+        where = {d: i for i, d in enumerate(days)}
+        for series in inputs.series:
+            x = series.returns.valid_x
+            for d in month_ends:
+                owns[d][series.security_id] = long_run_own(
+                    series.security_id, x, series.returns, days, where[d], series, config
+                )
+    out: dict[int, dict[date, LR.AnchorResult]] = {}
+    for d in month_ends:
+        missing = sorted(set(reviews[d]) - set(owns[d]))
+        if missing:
+            raise InputError(
+                f"V̄ on {d}: size-bucket members {missing[:5]} have no returns read; the "
+                "peer median would be over the members that happened to be read",
+                month_end=d.isoformat(),
+            )
+        walked = [i for i in security_ids if i in owns[d]]
+        for sid, got in LR.anchors(d, owns[d], reviews[d], config.long_run, walked).items():
+            out.setdefault(sid, {})[d] = got
+    return out
+
+
 def run(
     source: Source,
     start: date,
@@ -1454,6 +1688,7 @@ def run(
         ids = sorted({int(s) for s in security_ids})
     if not ids:
         raise InputError(f"no security trades from {start} to {end}")
+    anchors = long_run_anchors(source, start, end, ids, config, batch_size)
     results: list[WalkForwardResult] = []
     for k in range(0, len(ids), batch_size):
         batch = ids[k : k + batch_size]
@@ -1464,7 +1699,8 @@ def run(
                 state.as_of, {s: v for s, v in state.series.items() if s in mine}
             )
         inputs = read_inputs(source, start, end, batch, config, given)
-        result = walk_forward(inputs.calendar, inputs.series, start, end, config, given)
+        series = [replace(s, anchors=anchors.get(s.security_id, {})) for s in inputs.series]
+        result = walk_forward(inputs.calendar, series, start, end, config, given)
         results.append(replace(result, lineage=inputs.lineage))
     merged = merge(results)
     if state is not None:

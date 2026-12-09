@@ -35,6 +35,7 @@ from norn.model import GARCH_V1, WALK_FORWARD_V1
 from norn.realized import SessionInputs, classify, longest_zero_run
 from norn.volatility import garch
 from norn.volatility import har as H
+from norn.volatility import longrun as LR
 from norn.volatility.ewma import advance as ewma_advance
 
 REPO = Path(__file__).resolve().parents[1]
@@ -141,10 +142,11 @@ def _series(
     first_index: int = 0,
     rho_missing: tuple[date, ...] = (),
     ewma_eligible: np.ndarray | None = None,
+    cal: W.Calendar = CAL,
 ) -> W.SeriesInputs:
-    """A security on CAL whose excess log returns are ``x`` (risk-free zero), with bars
-    that have a range, covered on every session it trades."""
-    n = len(CAL.sessions)
+    """A security on ``cal`` whose excess log returns are ``x`` (risk-free zero), with bars
+    that have a range, covered on every session it trades; on CAL, with its V̄."""
+    n = len(cal.sessions)
     has_bar = np.arange(n) >= first_index
     close = 100.0 * np.exp(np.cumsum(np.where(has_bar, x, 0.0)))
     prev = np.concatenate([[close[0]], close[:-1]])
@@ -165,9 +167,9 @@ def _series(
     )
     rho = np.zeros(n)
     for d in rho_missing:
-        rho[CAL.index(d)] = np.nan
+        rho[cal.index(d)] = np.nan
     returns = classify(inputs, rho)
-    return W.SeriesInputs(
+    series = W.SeriesInputs(
         security_id=SID,
         returns=returns,
         bars=inputs,
@@ -176,6 +178,21 @@ def _series(
         ewma_eligible=np.ones(n, dtype=bool) if ewma_eligible is None else ewma_eligible,
         first_index=first_index,
     )
+    return dataclasses.replace(series, anchors=_solo_anchors(series)) if cal is CAL else series
+
+
+def _solo_anchors(series: W.SeriesInputs) -> dict[date, LR.AnchorResult]:
+    """V̄ at every month-end of CAL from 2024 with no peers (``no_peer``: V̄ = V^LR),
+    through the functions the cross section uses."""
+    x = series.returns.valid_x
+    out: dict[date, LR.AnchorResult] = {}
+    for i in np.flatnonzero(CAL.month_end == 1).tolist():
+        day = CAL.sessions[i]
+        if day.year < 2024:
+            continue
+        own = W.long_run_own(SID, x, series.returns, CAL.sessions, i, series, WALK_FORWARD_V1)
+        out[day] = LR.anchors(day, {SID: own}, {}, WALK_FORWARD_V1.long_run)[SID]
+    return out
 
 
 def _returns(seed: int = 7) -> np.ndarray:
@@ -514,13 +531,18 @@ def test_har_singular_design_carries_then_falls_back(monkeypatch: pytest.MonkeyP
         assert (r["fallback_step"], r["fallback_reason"]) == (2, "singular_design")
         assert r["value"] == h * ewma[date(2024, 5, 31)]["value"] and r["training_end"] is None
         assert not rows[date(2024, 6, 28)]["fallback"]
-    for h in (126, 252):  # above the blend start: fitted, never served (norn#55)
-        assert not _rows(result, "har", h)
-    for h in (63,):
+    vbar = {r["month_end"]: r["long_run_var_shrunk"] for r in result.anchors.to_pylist()}
+    for h in (63, 126, 252):
         rows = _rows(result, "har", h)
         assert set(rows) == set(W.month_ends(CAL, START, END))
         assert rows[date(2024, 4, 30)]["fallback_step"] == 1
-        assert rows[date(2024, 5, 31)]["value"] == h * ewma[date(2024, 5, 31)]["value"]
+        day = date(2024, 5, 31)
+        sigma2 = ewma[day]["value"]
+        # step 2 above 63: the EWMA state capped and blended toward V̄ (φ = 1, §6.6)
+        expected = garch.horizon_variance(sigma2, 1.0, 0.0, h, vbar[day], GARCH_V1)
+        assert rows[day]["value"] == expected
+        if h == 63:
+            assert expected == h * sigma2
 
 
 def test_har_nonpositive_forecast_takes_the_ewma_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -564,6 +586,109 @@ def test_har_lags_missing_is_absent_with_no_fallback(monkeypatch: pytest.MonkeyP
     assert day in _rows(result, "ewma") and day in _rows(result, "garch_t")
     assert result.absent_counts()[("har", "lags_missing")] == 3
     assert "lags_missing" not in {r.value for r in FallbackReason}
+
+
+# ---------------------------------------------------------------------------------------
+# V̄ (§6.10) in the walk: the blend above 63, and what a walk refuses
+# ---------------------------------------------------------------------------------------
+
+
+def _scaled_anchors(series: W.SeriesInputs, factor: float) -> dict[date, LR.AnchorResult]:
+    assert series.anchors is not None
+    out: dict[date, LR.AnchorResult] = {}
+    for day, got in series.anchors.items():
+        assert isinstance(got, LR.Anchor)
+        out[day] = dataclasses.replace(got, variance=factor * got.variance)
+    return out
+
+
+def test_v_bar_moves_har_only_above_63_by_w_h_times_h(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Doubling V̄ leaves every HAR value at h ≤ 63 alone and moves the value at h > 63
+    by exactly w̄_h · h · ΔV̄ (V = (1 − w̄_h) V_HAR + w̄_h h V̄, §6.6)."""
+    monkeypatch.setattr(garch, "fit", _scripted_fit({}))
+    series = _series(_returns())
+    end = date(2024, 5, 31)
+    base = W.walk_forward(CAL, [series], START, end)
+    moved = W.walk_forward(
+        CAL, [dataclasses.replace(series, anchors=_scaled_anchors(series, 2.0))], START, end
+    )
+    assert series.anchors is not None
+    for h in (1, 5, 21, 63):
+        assert _rows(moved, "har", h) == _rows(base, "har", h), h
+    for h in (126, 252):
+        w = H.blend_weight(h, GARCH_V1)
+        assert 0.0 < w < 1.0
+        one, two = _rows(base, "har", h), _rows(moved, "har", h)
+        assert set(one) == set(two) == set(W.month_ends(CAL, START, end))
+        for day in one:
+            anchor = series.anchors[day]
+            assert isinstance(anchor, LR.Anchor)
+            delta = two[day]["value"] - one[day]["value"]
+            assert delta == pytest.approx(w * h * anchor.variance, rel=1e-9), (h, day)
+    assert _rows(moved, "garch_t") == _rows(base, "garch_t")
+    assert _rows(moved, "ewma") == _rows(base, "ewma")
+
+
+def test_a_refit_without_its_v_bar_is_refused_exit_3(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(garch, "fit", _scripted_fit({}))
+    series = _series(_returns())
+    assert series.anchors is not None
+    gone = {d: a for d, a in series.anchors.items() if d != date(2024, 3, 28)}
+    with pytest.raises(InputError, match="no V̄ .* on 2024-03-28") as caught:
+        W.walk_forward(CAL, [dataclasses.replace(series, anchors=gone)], START, END)
+    assert caught.value.exit_code == ExitCode.INPUT == 3
+
+
+def test_v_bar_from_other_moments_than_the_walks_is_an_invariant_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cross section and the walk read the same window: own moments that differ mean
+    one of them read the wrong one (exit 4)."""
+    monkeypatch.setattr(garch, "fit", _scripted_fit({}))
+    series = _series(_returns())
+    assert series.anchors is not None
+    day = date(2024, 4, 30)
+    anchor = series.anchors[day]
+    assert isinstance(anchor, LR.Anchor)
+    other = dataclasses.replace(anchor.own, n_obs=anchor.own.n_obs - 1)
+    planted = {**series.anchors, day: dataclasses.replace(anchor, own=other)}
+    with pytest.raises(OutputInvariantError, match="own moments on 2024-04-30 differ") as caught:
+        W.walk_forward(CAL, [dataclasses.replace(series, anchors=planted)], START, END)
+    assert caught.value.exit_code == ExitCode.OUTPUT_INVALID == 4
+
+
+def test_a_refused_v_bar_leaves_har_above_63_absent_under_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A window refused for V̄ (here planted ``stale_input``, its own moments matching the
+    walk's count) leaves HAR at 126 and 252 absent on that month-end, counted under the
+    refusal's code; 63 and below are served, and the anchors table keeps the refusal.
+    (The check that the walk refuses the same window is set aside: a window the walk
+    would refuse for V̄ alone, with HAR fitted, cannot be built from one series.)"""
+    monkeypatch.setattr(garch, "fit", _scripted_fit({}))
+    series = _series(_returns())
+    assert series.anchors is not None
+    day = date(2024, 4, 30)
+    anchor = series.anchors[day]
+    assert isinstance(anchor, LR.Anchor)
+    refused = LR.LongRunRefusal(
+        SID, day, FallbackReason.STALE_INPUT, "planted", anchor.own.n_obs, None, day
+    )
+    planted = {**series.anchors, day: refused}
+    walked = dataclasses.replace(series, anchors=planted)
+    monkeypatch.setattr(W, "_same_own", lambda own, got: True)
+    result = W.walk_forward(CAL, [walked], START, date(2024, 5, 31))
+    for h in (126, 252):
+        assert day not in _rows(result, "har", h)
+        a = _absent(result, "har", h)[day]
+        assert (a["reason"], a["fallback_step"]) == ("stale_input", None)
+        assert "no V̄ on 2024-04-30 (§6.10): planted" in a["detail"]
+        assert date(2024, 5, 31) in _rows(result, "har", h)
+    for h in (1, 5, 21, 63):
+        assert day in _rows(result, "har", h)
+    rows = {r["month_end"]: r for r in result.anchors.to_pylist()}
+    assert rows[day]["long_run_var_shrunk"] is None and rows[day]["reason"] == "stale_input"
+    assert rows[date(2024, 5, 31)]["reason"] is None
 
 
 # ---------------------------------------------------------------------------------------
@@ -634,6 +759,7 @@ def test_a_refit_window_reaching_before_the_inputs_is_refused(
         full.covered[cut:],
         full.ewma_eligible[cut:],
         -1,
+        anchors=full.anchors,
     )
     with pytest.raises(InputError, match="lookback") as err:
         W.walk_forward(short, [trimmed], date(2024, 2, 1), date(2024, 2, 29), state=state)
@@ -762,3 +888,26 @@ def test_the_ewma_rows_are_the_recursion() -> None:
         if START <= d <= date(2024, 1, 10):
             expected[d] = state.variance
     assert {d: r["value"] for d, r in _rows(result, "ewma").items()} == expected
+
+
+def test_an_aggregates_v_bar_window_expands_from_its_first_return() -> None:
+    """``lr_window_aggregate`` (§6.10): a security's V̄ reads the fit window (2,520
+    sessions), an aggregate's everything from its first return."""
+    cal = _calendar(date(2010, 1, 4), date(2024, 12, 31))
+    rng = np.random.default_rng(11)
+    series = _series(0.012 * rng.standard_normal(len(cal.sessions)), first_index=5, cal=cal)
+    pooled = dataclasses.replace(series, aggregate=True, bars=None)
+    i = cal.index(date(2024, 6, 28))
+    window = WALK_FORWARD_V1.garch.fit_window_max
+    assert i > window
+    x = series.returns.valid_x
+    own = W.long_run_own(SID, x, series.returns, cal.sessions, i, series, WALK_FORWARD_V1)
+    agg = W.long_run_own(SID, x, pooled.returns, cal.sessions, i, pooled, WALK_FORWARD_V1)
+    assert isinstance(own, LR.OwnLongRun) and isinstance(agg, LR.OwnLongRun)
+    assert (own.n_obs, own.training_start) == (window, cal.sessions[i - window + 1])
+    assert own.variance == pytest.approx(
+        float(np.mean(np.square(x[i - window + 1 : i + 1]))), rel=1e-12
+    )
+    assert agg.n_obs == i - 5  # every session after the first bar, which has no return
+    assert agg.training_start == cal.sessions[6]
+    assert agg.variance == pytest.approx(float(np.nanmean(np.square(x[: i + 1]))), rel=1e-12)

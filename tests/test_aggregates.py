@@ -523,6 +523,50 @@ def test_chunks_give_the_same_aggregates(golden: Aggregates) -> None:
         assert joined.sort_by(sort).equals(whole.sort_by(sort)), name
 
 
+def _review(agg: Aggregates, day: date) -> pa.Table:
+    return agg.buckets.filter(pc.equal(agg.buckets["review_date"], pa.scalar(day, pa.date32())))
+
+
+def test_a_run_ending_on_a_month_end_keeps_that_review_on_request(golden: Aggregates) -> None:
+    """V̄ at a run's last month-end needs that month-end's buckets (§6.10): with
+    ``final_review`` they are the whole history's, and nothing else moves."""
+    source = FixtureSource(READS_DIR)
+    t = D(2024, 6, 28)
+    plain = aggregates(source, START, t)
+    kept = aggregates(source, START, t, final_review=True)
+    assert _review(plain, t).num_rows == 0
+    assert _review(kept, t).num_rows > 0
+    assert _review(kept, t).equals(_review(golden, t))
+    for name in ("returns", "weights", "counts", "delistings"):
+        assert getattr(kept, name).equals(getattr(plain, name)), name
+    assert _review(kept, D(2024, 5, 31)).equals(_review(plain, D(2024, 5, 31)))
+
+
+def test_final_review_adds_nothing_inside_a_month() -> None:
+    source = FixtureSource(READS_DIR)
+    t = D(2024, 6, 14)
+    assert aggregates(source, START, t, final_review=True).buckets.equals(
+        aggregates(source, START, t).buckets
+    )
+
+
+def test_the_final_review_does_not_look_ahead() -> None:
+    t = D(2024, 6, 28)
+    clean = aggregates(FixtureSource(READS_DIR), START, t, final_review=True)
+    moved = aggregates(_perturbed_after(t), START, t, final_review=True)
+    assert moved.buckets.equals(clean.buckets)
+
+
+def test_final_review_needs_the_next_session_in_the_calendar() -> None:
+    source = FixtureSource(READS_DIR)
+    cal = source.table("calendar")
+    t = D(2024, 6, 28)
+    source.replace("calendar", cal.filter(pc.less_equal(cal["date"], pa.scalar(t, pa.date32()))))
+    with pytest.raises(InputError, match="no session in the 14 days after") as caught:
+        aggregates(source, START, t, final_review=True)
+    assert caught.value.exit_code == ExitCode.INPUT == 3
+
+
 def test_names_and_reasons_are_fixed() -> None:
     assert names(AGGREGATES_V1) == ("market", "size_1", "size_2", "size_3", "size_4", "size_5")
     assert len(EXCLUSION_REASONS) == len(set(EXCLUSION_REASONS)) == 6

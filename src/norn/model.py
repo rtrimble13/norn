@@ -459,6 +459,51 @@ HAR_V1 = HarConfig(
 
 
 @dataclass(frozen=True)
+class LongRunConfig:
+    """The long-run anchor V̄ and its peer shrinkage (methodology §6.10; A4-15, norn#55).
+
+    Every field is required. ``history_min_lr`` is one number with the coverage
+    universe's ``history_min_ewma_har`` (checked by :class:`WalkForwardConfig`).
+    """
+
+    #: `shrink_lr_min`: the floor of the shrinkage intensity s_i (§6.10).
+    shrink_lr_min: float
+    #: `kurtosis_clamp`: k̂_i is clamped to [kurtosis_min, kurtosis_max] (§6.10).
+    kurtosis_min: float
+    kurtosis_max: float
+    #: `history_min_lr`: valid one-session returns a V^LR needs, for a security's own
+    #: anchor and to count as a peer (set at A4-15; confirmed by the owner, 2026-12-09).
+    history_min_lr: int
+    #: `peer_min`: peers with a V^LR at the month-end, the security included, a size
+    #: bucket needs; below it every member is `no_peer` (set at A4-15; confirmed by the
+    #: owner, 2026-12-09).
+    peer_min: int
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if not 0.0 <= self.shrink_lr_min <= 1.0:
+            problems.append("shrink_lr_min must be in [0, 1]")
+        if not 1.0 < self.kurtosis_min <= self.kurtosis_max:
+            problems.append("need 1 < kurtosis_min <= kurtosis_max")
+        if self.history_min_lr < 2:
+            problems.append("history_min_lr must be at least 2")
+        if self.peer_min < 2:
+            problems.append("peer_min must be at least 2: τ² needs a variance")
+        if problems:
+            raise ValueError("LongRunConfig: " + "; ".join(problems))
+
+
+#: Version 1 (methodology Appendix A).
+LONG_RUN_V1 = LongRunConfig(
+    shrink_lr_min=0.20,
+    kurtosis_min=3.0,
+    kurtosis_max=30.0,
+    history_min_lr=HISTORY_MIN_EWMA_HAR,
+    peer_min=5,
+)
+
+
+@dataclass(frozen=True)
 class WalkForwardConfig:
     """The walk-forward schedule and the fallback rule, with the sections they drive.
 
@@ -479,6 +524,8 @@ class WalkForwardConfig:
     har: HarConfig
     realized: RealizedConfig  # the return classification and the EWMA state (§3.2, §5.3)
     universe: UniverseConfig  # who is covered on an origin (§4.1)
+    long_run: LongRunConfig  # V̄ and its shrinkage (§6.10)
+    aggregates: AggregatesConfig  # the size buckets V̄'s peers come from (§4.3, §6.10)
 
     def __post_init__(self) -> None:
         problems: list[str] = []
@@ -494,6 +541,8 @@ class WalkForwardConfig:
             problems.append("return_screen_upper must be one number in realized and universe")
         if self.forecast_origin_start < self.realized.realized_start:
             problems.append("forecast_origin_start must not precede realized_start")
+        if self.long_run.history_min_lr != self.universe.history_min_ewma_har:
+            problems.append("history_min_lr must be one number with history_min_ewma_har")
         if problems:
             raise ValueError("WalkForwardConfig: " + "; ".join(problems))
 
@@ -511,4 +560,6 @@ WALK_FORWARD_V1 = WalkForwardConfig(
     har=HAR_V1,
     realized=REALIZED_V1,
     universe=UNIVERSE_V1,
+    long_run=LONG_RUN_V1,
+    aggregates=AGGREGATES_V1,
 )

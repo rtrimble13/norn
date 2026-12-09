@@ -252,6 +252,7 @@ def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
         "walkforward.refits": (walk.refits, "refit"),
         "walkforward.params": (walk.params, "training_end"),
         "walkforward.har_coefficients": (walk.har_coefficients, "training_end"),
+        "walkforward.anchors": (walk.anchors, "month_end"),
     }
 
 
@@ -303,6 +304,7 @@ def test_the_perturbation_reaches_the_outputs_after_t(
         "aggregates.delistings",
         "walkforward.rows",
         "walkforward.params",
+        "walkforward.anchors",
     ):
         table, column = baseline[name]
         other, _ = perturbed[name]

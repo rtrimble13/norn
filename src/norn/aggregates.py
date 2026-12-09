@@ -191,6 +191,8 @@ def aggregates(
     config: AggregatesConfig = AGGREGATES_V1,
     realized: RealizedConfig = REALIZED_V1,
     universe: UniverseConfig = UNIVERSE_V1,
+    *,
+    final_review: bool = False,
 ) -> Aggregates:
     """The market and the size buckets on every session from ``start`` to ``end``.
 
@@ -198,13 +200,19 @@ def aggregates(
     month-end review before ``start`` and every halted member's last bar
     (``halt_carry_max_days`` before it), so that a run in chunks gives the same
     aggregates as one run. Every read's lineage block is kept.
+
+    With ``final_review``, the review at the last session read is kept too when that
+    session is a month-end, so that its buckets (those holding on the session after
+    it, as known at its close) are in ``buckets``: V̄ at that month-end needs them
+    (§6.10). The calendar is read ahead to the next session, which the published
+    XNYS schedule knows; nothing else is read past ``end``.
     """
     refuse_sectors(config)
     if end < start:
         raise InputError(f"aggregates: end date {end} precedes start date {start}")
     back = start - timedelta(days=config.halt_carry_max_days + 62)
-    calendar = source.calendar(back, end)
-    days = sorted(
+    calendar = source.calendar(back, end + timedelta(days=_AHEAD_DAYS) if final_review else end)
+    every = sorted(
         {
             d
             for d, is_open in zip(
@@ -215,6 +223,16 @@ def aggregates(
             if is_open
         }
     )
+    days = [d for d in every if d <= end]
+    following: date | None = None
+    if final_review:
+        after = [d for d in every if d > end]
+        if not after:
+            raise InputError(
+                f"aggregates: the calendar read has no session in the {_AHEAD_DAYS} days "
+                f"after {end}, so whether {end} closes a month is not known"
+            )
+        following = after[0]
     cal = np.array(days, dtype="datetime64[D]")
     first = int(np.searchsorted(cal, np.datetime64(start)))
     if first >= len(days) or days[first] > end:
@@ -254,9 +272,15 @@ def aggregates(
         end=end,
         config=config,
         realized=realized,
+        following=following,
     )
     result.lineage = [*cov.lineage, calendar.lineage, meta.lineage, prices.lineage, rates.lineage]
     return result
+
+
+_AHEAD_DAYS = 14
+"""How far past ``end`` the calendar is read for the session after it (an XNYS closure
+never runs to a week)."""
 
 
 def _reviews(sessions: Sequence[date]) -> list[int]:
@@ -296,12 +320,15 @@ def compute_aggregates(
     end: date,
     config: AggregatesConfig = AGGREGATES_V1,
     realized: RealizedConfig = REALIZED_V1,
+    following: date | None = None,
 ) -> Aggregates:
     """:func:`aggregates` on reads already made.
 
     ``sessions`` are the open XNYS sessions from the first read to ``end``, reaching
     back past the month-end before ``start`` and ``halt_carry_max_days`` before that;
-    ``coverage``, ``prices`` and ``rates`` cover them.
+    ``coverage``, ``prices`` and ``rates`` cover them. ``following``, the session after
+    the last one, if given, makes that last session a review when it closes its month
+    (``aggregates(final_review=True)``).
     """
     refuse_sectors(config)
     cal = np.array(sessions, dtype="datetime64[D]")
@@ -311,6 +338,15 @@ def compute_aggregates(
     if out.size == 0:
         raise InputError(f"aggregates: no session from {start} to {end}")
     reviews = [r for r in _reviews(sessions) if r + 1 <= int(out[-1])]
+    if following is not None:
+        if following <= sessions[-1]:
+            raise InputError(f"aggregates: the session after {sessions[-1]} is {following}")
+        last = len(sessions) - 1
+        if last == int(out[-1]) and (following.year, following.month) != (
+            sessions[-1].year,
+            sessions[-1].month,
+        ):
+            reviews.append(last)
     if not reviews or reviews[0] >= int(out[0]):
         raise InputError(f"aggregates: the sessions read hold no month-end review before {start}")
 
@@ -346,7 +382,8 @@ def compute_aggregates(
             )
         )
 
-    return _assemble(states, cal, rho, out, reviews, coverage, config)
+    after = None if following is None else np.datetime64(following, "D")
+    return _assemble(states, cal, rho, out, reviews, coverage, config, after)
 
 
 def _prices_by_security(
@@ -494,17 +531,25 @@ def _membership(
 
 
 def _review_members(
-    st: _Security, cal: NDArray[np.datetime64], reviews: Sequence[int], config: AggregatesConfig
+    st: _Security,
+    cal: NDArray[np.datetime64],
+    reviews: Sequence[int],
+    config: AggregatesConfig,
+    following: np.datetime64 | None = None,
 ) -> tuple[BoolArray, FloatArray]:
     """At each review t_m: whether the security is a member for t_m + 1 as known at the
-    close of t_m, and its cap then."""
+    close of t_m, and its cap then. Only the date of t_m + 1 is read past t_m (the
+    published calendar); ``following`` is it when t_m is the last session read."""
     ok = np.zeros(len(reviews), dtype=bool)
     caps = np.full(len(reviews), np.nan)
     for k, r in enumerate(reviews):
         last = int(st.last_bar[r])
         if last < 0 or not st.eligible[last]:
             continue
-        if int((cal[r + 1] - cal[last]).astype(np.int64)) > config.halt_carry_max_days:
+        nxt = cal[r + 1] if r + 1 < cal.size else following
+        if nxt is None:
+            raise InputError(f"aggregates: the session after the review at {cal[r]} is unknown")
+        if int((nxt - cal[last]).astype(np.int64)) > config.halt_carry_max_days:
             continue
         if last < r and st.known is not None and cal[r] >= st.known:
             continue
@@ -532,6 +577,7 @@ def _assemble(
     reviews: list[int],
     coverage: Coverage,
     config: AggregatesConfig,
+    following: np.datetime64 | None = None,
 ) -> Aggregates:
     size = cal.size
     lo, hi = int(out[0]), int(out[-1])
@@ -543,7 +589,7 @@ def _assemble(
     review_ids: list[list[int]] = [[] for _ in reviews]
     review_caps: list[list[float]] = [[] for _ in reviews]
     for st in states:
-        ok, caps = _review_members(st, cal, reviews, config)
+        ok, caps = _review_members(st, cal, reviews, config, following)
         for k in np.flatnonzero(ok).tolist():
             review_ids[k].append(st.sid)
             review_caps[k].append(float(caps[k]))
@@ -557,8 +603,8 @@ def _assemble(
     for k, r in enumerate(reviews):
         assigned = assign_buckets(review_ids[k], review_caps[k], config.size_buckets)
         bucket_of.append(dict(zip(review_ids[k], assigned, strict=True)))
-        if r + 1 > hi or (k + 1 < len(reviews) and reviews[k + 1] < lo):
-            continue  # buckets that hold on no output session
+        if r > hi or (k + 1 < len(reviews) and reviews[k + 1] < lo):
+            continue  # buckets that hold on no output session (or, at hi, the next one)
         for who, b, c in sorted(zip(review_ids[k], assigned, review_caps[k], strict=True)):
             bucket_rows["review_date"].append(cal[r])
             bucket_rows["security_id"].append(who)
