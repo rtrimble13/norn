@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -308,9 +308,13 @@ from a released fafnir.
 - Goal: outputs at t do not move when anything after t does.
 - RV-IDs: RV2. ADRs: 0005, 0006. Blocked by: A4-10.
 - Acceptance:
-  - [ ] alter every input dated after t (prices, bars, rates, statements known later, universe events, fu's imputed delisting rows); outputs at t and before are identical
-  - [ ] a statement perturbed after its period end but before its knowledge date is caught
-  - [ ] every reader in `norn.data` is in the test; adding a read without extending it fails a check
+  - [x] alter every input dated after t (prices, bars, rates, statements known later, universe events, fu's imputed delisting rows); outputs at t and before are identical
+  - [x] a statement perturbed after its period end but before its knowledge date is caught
+  - [x] every reader in `norn.data` is in the test; adding a read without extending it fails a check
+  (`tests/test_leakage.py`: coverage, realized estimates, aggregates and the walk-forward
+  at t* = 2024-06-28 on the golden fixture; an injected fit window ending at t* + 1 is
+  caught; the reads no path makes yet are held to their as-of semantics at the reader,
+  and a path that starts making one fails until its outputs join the comparison)
 
 **A4-13 — The two-layer cross-check against arima-garch** ([norn#17](https://github.com/rtrimble13/norn/issues/17))
 - Labels: `op-forecasts`, `milestone:VM-A4`

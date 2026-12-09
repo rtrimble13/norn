@@ -7,6 +7,14 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+- The leakage test (roadmap milestone VM-A4, issue A4-12, norn#16;
+  `tests/test_leakage.py`). Every input dated after t* is rewritten, and coverage, the
+  realized estimates, the aggregates and the walk-forward are unchanged on and before
+  t*, bit for bit. An injected fit window ending at t* + 1 is caught. A statement known
+  after its period end is not read early. Every read in `norn.data`, and every column
+  of each read, is perturbed or held with a stated reason. Tests and documents only:
+  nothing that ships changes.
+
 ## [0.8.0] - 2026-12-08
 
 The stale-price refusal in the fits (roadmap milestone VM-A4, issue A4-16, norn#56). No
