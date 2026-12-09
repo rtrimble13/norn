@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14: over the memory cap, norn#61) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -341,9 +341,12 @@ nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
 - Goal: evidence that the estimation core fits the budgets before artifacts are written.
 - RV-IDs: RV16. ADRs: 0005. Blocked by: A4-10.
 - Acceptance:
-  - [ ] `scripts/time_run.py`: one synthetic year, 5,300 securities, every Phase A volatility model, 4 cores
-  - [ ] wall time and peak memory recorded in `docs/performance-budgets.md` against the budget
-  - [ ] the month-end refit night and an ordinary night measured separately
+  - [x] `scripts/time_run.py`: one synthetic year, 5,300 securities, every Phase A volatility model, 4 cores
+  - [x] wall time and peak memory recorded in `docs/performance-budgets.md` against the budget
+  - [x] the month-end refit night and an ordinary night measured separately
+  (2026-12-09: a cold chunk in 51 min, an ordinary night in 3.0, a month-end night in 8.3;
+  about 1.4 s per security-year; **memory 4.3 to 5.5 GB against the 2 GB cap**, fixed by
+  A4-17)
 
 **A4-15 — V̄, the long-run anchor, and the blend above 63 sessions** ([norn#55](https://github.com/rtrimble13/norn/issues/55))
 - Labels: `op-forecasts`, `milestone:VM-A4`
@@ -367,6 +370,16 @@ nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
   - [x] GARCH-t, GJR-skew-t and HAR refuse such a refit, and the fallback rule applies; a run of 10 is fitted, a run of 11 refused
   - [x] before any model version is published (it changes computed values)
   (0.8.0: `norn.realized.longest_zero_run`, checked after history and before the fit)
+
+**A4-17 — Memory within the 2 GB cap** ([norn#61](https://github.com/rtrimble13/norn/issues/61))
+- Labels: `op-forecasts`, `milestone:VM-A4`
+- Goal: every run inside `MemoryMax=2G`. A4-14 measured 4.3 GB on either night and 5.5 GB on a backfill chunk.
+- RV-IDs: RV16. ADRs: 0005. Blocked by: A4-14. Found at A4-14.
+- Acceptance:
+  - [ ] coverage and the realized estimators read by security batch, with outputs byte-identical to one read (a test)
+  - [ ] the walk's default batch is set from the measurement (100 measured at 0.29 GB a worker)
+  - [ ] the month-end night reads each window once, or the double read is shown to fit the budget
+  - [ ] `scripts/time_run.py` again: every run under 2 GB, recorded in `docs/performance-budgets.md`
 
 ### VM-A5 — Returns and CMAs
 

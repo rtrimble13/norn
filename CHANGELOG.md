@@ -7,6 +7,17 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+- The timing run (roadmap milestone VM-A4, issue A4-14, norn#18;
+  `scripts/time_run.py`). It runs 5,300 synthetic securities at production windows on
+  4 workers, with every Phase A volatility model and V̄'s cross section: a backfill
+  chunk, an ordinary night and a month-end refit night, each in a fresh process. The
+  results are in `docs/performance-budgets.md`. A cold chunk took 51 min, an ordinary
+  night 3.0 min and a month-end night 8.3 min, all within their time budgets; that is
+  about 1.4 s per security-year, against 0.80 to 1.05 s estimated. **Memory was 4.3 to
+  5.5 GB against the 2 GB cap**: coverage and the realized estimators read every
+  security at once, and the walk's batches of 500 cost 0.8 GB a worker. A4-17 (norn#61)
+  fixes it. A script and documents only: nothing that ships changes.
+
 ## [0.9.0] - 2026-12-09
 
 V̄, the long-run anchor, and the blend above 63 sessions (roadmap milestone VM-A4, issue
