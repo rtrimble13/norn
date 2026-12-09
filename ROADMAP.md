@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | not started |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -350,9 +350,13 @@ nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
 - Goal: §6.10's V̄ per security and month-end, so §6.6's blend can serve HAR's 126 and 252 and GARCH's stored horizons above 63.
 - RV-IDs: RV1. ADRs: 0005. Blocked by: A4-9 (the size buckets), A4-10. Found at A4-10.
 - Acceptance:
-  - [ ] V̄ from §6.10 in one function, its refusals counted; a hand-built peer median, kurtosis clamp, τ² and intensity
-  - [ ] HAR's 126 and 252 and GARCH's stored horizons above 63 served through the blend; until then none is served (0.7.0)
-  - [ ] in the leakage test (A4-12)
+  - [x] V̄ from §6.10 in one function, its refusals counted; a hand-built peer median, kurtosis clamp, τ² and intensity
+  - [x] HAR's 126 and 252 and GARCH's stored horizons above 63 served through the blend; until then none is served (0.7.0)
+  - [x] in the leakage test (A4-12)
+  (0.9.0: `norn.volatility.longrun`; the walk-forward's `anchors` table holds V̄ at every
+  month-end refit, accepted or not, for `security_param.long_run_var_shrunk`, from which
+  GARCH's horizons above 63 are derived on read; `history_min_lr` 63 and `peer_min` 5,
+  the owner's, 2026-12-09)
 
 **A4-16 — The stale-price refusal in the fits** ([norn#56](https://github.com/rtrimble13/norn/issues/56))
 - Labels: `op-forecasts`, `milestone:VM-A4`

@@ -602,30 +602,52 @@ refit's window, are refused (exit 3), never computed short. A run over [a, m], m
 month-end, hands its final state (EWMA, the GARCH filter state, the last accepted
 parameters and HAR's coefficients) to a run over (m, b], and the two equal one run over
 [a, b] exactly. HAR's stored month-end value at 63 sessions is V_HAR(63) as §6.8 defines
-it, final since its §6.6 blend weight is zero. At 126 and 252 §6.6 blends V_HAR(h) toward
-V̄ (§6.10), which is not built (norn#55): the regressions are fitted and their coefficients
-kept, but **no value is served** at those horizons, since the unblended one would be a
-plausible wrong forecast (`norn.walkforward.served_har_horizons`) *(made exact at A4-10)*.
+it, final since its §6.6 blend weight is zero. At 126 and 252 it is V_HAR(h) blended
+toward the month-end's V̄ (§6.10); where V̄ is refused the value is absent, counted under
+the refusal's code, never served unblended. The EWMA fallback (step 2) above 63 is capped
+and blended toward the same V̄ *(made exact at A4-10; V̄ built at A4-15, norn#55)*.
 
 ### 6.10 The long-run anchor V̄ and its peer shrinkage
 
-At each month-end, per security, from the fit window's valid one-session returns:
+At each month-end t_m, per security, from the valid one-session excess log returns x of
+its fit window (the refits', §6.9: the `fit_window_max` sessions ending at t_m):
 
-- V^LR_i = (1/N_i) ∑ x_s², the own long-run variance (zero mean, as §5.2);
-- V^peer, the median of V^LR_j over the security's size bucket (sector once §4.4 allows);
+- V^LR_i = (1/N_i) ∑ x_s², the own long-run variance (zero mean, as §5.2), from at least
+  `history_min_lr` = 63 valid returns (the EWMA and HAR minimum; else `short_history`);
+- k̂_i = ((1/N_i) ∑ x_s⁴)/(V^LR_i)², the sample kurtosis about the same zero mean, clamped
+  to [3, 30], and v_i = (k̂_i − 1)/N_i, the delta-method sampling variance of ln V^LR_i;
+- the peers are the members of the security's size bucket at the review of t_m (§4.3: the
+  buckets that hold from t_m + 1, as known at the close of t_m) that have a V^LR, itself
+  included. With at least `peer_min` = 5 of them, V^peer is the median of their V^LR **in
+  levels** (the mean of the middle two for an even count) and τ² = max(0, Var(ln V^LR) −
+  mean(v)) over them, Var the sample variance (divisor n − 1): the dispersion of true
+  levels;
 - ln V̄_i = (1 − s_i) ln V^LR_i + s_i ln V^peer, with the empirical-Bayes intensity s_i =
-  v_i/(v_i + τ²) clamped to [`shrink_lr_min`, 1] = [0.20, 1], where v_i = (k̂_i − 1)/N_i
-  is the delta-method sampling variance of ln V^LR_i (k̂_i the sample kurtosis, clamped to
-  [3, 30]) and τ² = max(0, Var_peer(ln V^LR) − mean_peer(v)) the dispersion of true levels
-  (τ² = 0 gives s_i = 1).
+  v_i/(v_i + τ²) clamped to [`shrink_lr_min`, 1] = [0.20, 1] (τ² = 0 gives s_i = 1).
 
 Shrinking in logs keeps V̄ positive and matches the median as centre. The floor 0.20 says
 sampling error understates the error of a ten-year level used for ten years: regimes
-change; the pilot validates it. ETFs, funds and stock without a bucket take s_i = 0,
-flagged `no_peer`. Aggregates and asset-class proxies have no peer and use an expanding
-window from their first return (`lr_window_aggregate`), since their long horizons want all
-the history there is. V̄ and s_i are set at each month-end refit and stored with its parameters in
-`security_param` (norn ADR 0006).
+change; the pilot validates it. A security outside every bucket (an ETF, a fund, a
+secondary class, a stock that is not a member at the review) or in a bucket of fewer than
+`peer_min` peers takes s_i = 0, V̄ = V^LR, flagged `no_peer`. Aggregates and asset-class
+proxies have no peer and use an expanding window from their first return
+(`lr_window_aggregate`), since their long horizons want all the history there is.
+
+V̄ is **refused** — no value, counted under the code — when the window is short
+(`short_history`), holds a stale price (`stale_input`, the refits' check of §6.7: its
+V^LR is not the security's), or gives V^LR or k̂ that is not positive and finite
+(`non_finite`). A refused security is nobody's peer. The peers are every bucket member,
+walked or not: the run reads every member's window, and a member it cannot read stops the
+run (exit 3), since a median over the members that happened to be read is not the
+bucket's. A run that ends on t_m reads the review at t_m from the published calendar's
+next session; nothing else is read past t_m. Sums are exact (`math.fsum`).
+
+V̄, s_i and their inputs are set at each month-end refit, accepted or not, and stored
+with its parameters in `security_param` (`long_run_var_shrunk`, norn ADR 0006): GARCH's
+horizons above 63 are derived from it on read. The walk-forward result keeps them as
+the `anchors` table, one row per security and month-end, refusals included
+(`norn.volatility.longrun`) *(made exact at A4-15; `history_min_lr` and `peer_min`
+confirmed by the owner, 2026-12-09)*.
 
 ### 6.11 VaR and ES
 
@@ -1008,7 +1030,9 @@ the test. A new input path joins the test in the same commit.
 *(Built at A4-12, `tests/test_leakage.py`.)* t* is 2024-06-28 on the golden fixture, a
 month-end refit with the attribute snapshots beginning on t* + 1 and two delistings after
 it. Coverage, the realized estimates, the aggregates and the walk-forward are compared
-table by table, each cut at the column that dates its rows. A later row has its values
+table by table, each cut at the column that dates its rows; V̄ (§6.10) joins as the
+walk-forward's `anchors`, and the aggregates' own test holds the review at a run's last
+month-end, read from t_m alone. A later row has its values
 scaled, its flags flipped and its labels changed, and later lifecycle events move later
 still. Three things are held, each with its reason in the test: identifiers and the
 columns that tie a row to the calendar; the published XNYS schedule, from which a
@@ -1179,6 +1203,8 @@ recommendation and is never published as one.
 | `blend_delta` | 0.998 | vol, cma | §6.6 | blend half-life 346 sessions: w = 0.32 at 1 y, 0.75 at 3 y, 0.99 at 10 y |
 | `shrink_lr_min` | 0.20 | vol, cma | §6.10 | sampling error understates the error of a long-run level |
 | `kurtosis_clamp` | [3, 30] | vol | §6.10 | keeps the sampling-variance estimate finite and not below Normal |
+| `history_min_lr` | 63 valid returns | vol | §6.10 | the EWMA and HAR minimum; one number with `history_min_ewma_har`; confirmed by the owner, 2026-12-09 |
+| `peer_min` | 5 peers | vol | §6.10 | a median and a variance of logs from fewer are noise; confirmed by the owner, 2026-12-09 |
 | `lr_window_security` | the fit window (≤ 2,520) | vol | §6.10 | the same history the fit uses |
 | `lr_window_aggregate` | expanding from first return | vol, cma | §6.10, §8.5 | long horizons want all history |
 | `peer_group` | size bucket (sector after ADR 0028) | vol, ret | §6.10, §7.2 | Q6 |

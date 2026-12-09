@@ -7,6 +7,49 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
+V̄, the long-run anchor, and the blend above 63 sessions (roadmap milestone VM-A4, issue
+A4-15, norn#55). No model version is published yet, so none changes.
+
+**Numbers move.** HAR's month-end values at 126 and 252 sessions are now served,
+blended toward V̄ (methodology §6.6); 0.7.0 to 0.8.0 served none. The EWMA fallback
+(step 2) for HAR above 63 is capped and blended toward V̄ instead of h·σ². Nothing at 63
+sessions or below changes.
+
+- `norn.volatility.longrun` computes §6.10 at each month-end: the own long-run variance
+  V^LR and the sample kurtosis about a zero mean (clamped to [3, 30]) over the refits'
+  fit window, or an aggregate's expanding window; the size bucket's peer median in
+  levels; τ² from the variance of log V^LR (divisor n − 1) less the mean sampling
+  variance; the intensity s clamped to [0.20, 1]; ln V̄ between them. Sums are exact
+  (`math.fsum`). A window that is short (`history_min_lr` = 63), stale, or gives a
+  value that is not positive and finite is refused under ADR 0005's codes and is
+  nobody's peer; a bucket of fewer than `peer_min` = 5 peers, and a security in no
+  bucket, take V̄ = V^LR, flagged `no_peer`. The owner confirmed 63 and 5 on
+  2026-12-09. `LongRunConfig` (`LONG_RUN_V1`) holds the numbers, and `WalkForwardConfig`
+  holds it and the aggregates' configuration.
+- `norn.walkforward.long_run_anchors` reads every bucket member's window, walked or
+  not, before the walk, so a run over a subset sees the whole bucket. A member it cannot
+  read stops the run (exit 3). The walk checks the cross section's own moments against
+  its own window (exit 4 if they differ) and refuses a month-end refit without its V̄
+  (exit 3). Its result gains an `anchors` table: V̄, s, the peer median, τ², the
+  bucket, the peer count and the own moments at every month-end refit, accepted or
+  refused, for `security_param.long_run_var_shrunk`. GARCH's horizons above 63 are
+  derived from that value on read. A refused V̄ leaves HAR at 126 and 252 absent on that
+  month-end, counted under the refusal's code.
+- `norn.aggregates.aggregates(final_review=True)` keeps the size-bucket review at the
+  run's last session when that session closes its month. It reads the calendar ahead to
+  the next session, from the published XNYS schedule, and nothing else past `end`. A
+  run ending on a month-end therefore has that month-end's buckets. The default output
+  is unchanged.
+- `norn.walkforward.served_har_horizons` is removed: every horizon of HAR's
+  configuration is served.
+- Tests: `tests/test_longrun.py` works §6.10 by hand (a bucket clamped at s = 0.20, a
+  noisy member shrunk to s ≈ 0.824, τ² = 0, the clamps and every refusal). The walk
+  tests check that V̄ moves HAR above 63 by exactly w̄_h · h · ΔV̄, plus the exit codes.
+  The golden run recomputes every bucket's median, τ², s and V̄, and a subset run sees
+  the whole bucket. The anchors join the leakage test.
+
 - The leakage test (roadmap milestone VM-A4, issue A4-12, norn#16;
   `tests/test_leakage.py`). Every input dated after t* is rewritten, and coverage, the
   realized estimates, the aggregates and the walk-forward are unchanged on and before

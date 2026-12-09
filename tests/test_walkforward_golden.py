@@ -12,9 +12,11 @@ two runs split at a month-end, the first's state handed to the second, equal the
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import date
 from typing import Any
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
@@ -22,7 +24,7 @@ import pytest
 from golden import READS_DIR
 from norn import walkforward as W
 from norn.data import FixtureSource
-from norn.errors import FallbackReason
+from norn.errors import ExitCode, FallbackReason, InputError
 
 START, END = date(2024, 1, 2), date(2025, 1, 31)
 SPLIT = date(2024, 6, 28)  # a month-end
@@ -67,21 +69,90 @@ def test_the_run_covers_every_origin_and_model(full: W.WalkForwardResult) -> Non
     har = rows.filter(pc.equal(rows["model"], "har"))
     month_end = har.filter(pc.greater_equal(har["horizon"], 63))
     assert set(month_end["origin"].to_pylist()) <= set(full.origins.month_end)
-    assert set(month_end["horizon"].to_pylist()) == {63}
+    assert set(month_end["horizon"].to_pylist()) == {63, 126, 252}
 
 
-def test_no_har_value_is_served_where_the_blend_toward_v_bar_applies(
-    full: W.WalkForwardResult,
+def test_every_month_end_refit_has_its_v_bar(full: W.WalkForwardResult) -> None:
+    """§6.10: V̄ is set at each month-end refit, accepted or not, and recorded."""
+    refits = full.refits.filter(pc.equal(full.refits["model"], "garch_t"))
+    pairs = set(zip(refits["security_id"].to_pylist(), refits["refit"].to_pylist(), strict=True))
+    a = full.anchors
+    assert set(zip(a["security_id"].to_pylist(), a["month_end"].to_pylist(), strict=True)) == pairs
+    assert a.num_rows == len(pairs)
+    for r in a.to_pylist():
+        if r["reason"] is None:
+            assert r["training_end"] == r["month_end"] and r["long_run_var_shrunk"] > 0.0
+
+
+def test_v_bar_is_the_bucket_median_shrunk_by_the_rule(full: W.WalkForwardResult) -> None:
+    """§6.10, recomputed here from the anchors' own moments: the run walks every
+    security, so each bucket's members are all in the table. The funds, the ETF and the
+    secondary class have no bucket: ``no_peer``, V̄ = V^LR."""
+    cfg = W.WALK_FORWARD_V1.long_run
+    rows = [r for r in full.anchors.to_pylist() if r["reason"] is None]
+    groups: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+    for r in rows:
+        if r["bucket"] is not None:
+            groups.setdefault((r["month_end"], r["bucket"]), []).append(r)
+    assert groups
+    shrunk = 0
+    for members in groups.values():
+        n = len(members)
+        own = np.array([m["own_variance"] for m in members])
+        logs = np.log(own)
+        noise = np.array([m["sampling_variance"] for m in members])
+        tau2 = max(0.0, float(np.var(logs, ddof=1) - noise.mean()))
+        for m in members:
+            assert m["n_peers"] == n
+            if n < cfg.peer_min:
+                assert m["no_peer"] and m["long_run_var_shrunk"] == m["own_variance"]
+                continue
+            shrunk += 1
+            assert not m["no_peer"]
+            assert m["peer_variance"] == float(np.median(own))
+            assert m["tau2"] == pytest.approx(tau2, rel=1e-12, abs=1e-15)
+            v = m["sampling_variance"]
+            s = 1.0 if tau2 == 0.0 else min(1.0, max(cfg.shrink_lr_min, v / (v + tau2)))
+            assert m["intensity"] == pytest.approx(s, rel=1e-12)
+            expected = np.exp((1 - s) * np.log(m["own_variance"]) + s * np.log(np.median(own)))
+            assert m["long_run_var_shrunk"] == pytest.approx(expected, rel=1e-12)
+    assert shrunk > 0
+    for sid in (1015, 1044, 1045):  # a secondary class and two funds
+        for r in (r for r in rows if r["security_id"] == sid):
+            assert r["no_peer"] and r["bucket"] is None and r["intensity"] == 0.0
+            assert r["long_run_var_shrunk"] == r["own_variance"]
+
+
+def test_a_subset_run_sees_the_whole_bucket(full: W.WalkForwardResult) -> None:
+    """The peers are every bucket member, walked or not: one security's anchors equal
+    its anchors in the full run."""
+    alone = W.run(FixtureSource(READS_DIR), START, date(2024, 3, 28), security_ids=[1001])
+    mine = full.anchors.filter(
+        pc.and_(
+            pc.equal(full.anchors["security_id"], 1001),
+            pc.less_equal(full.anchors["month_end"], pa.scalar(date(2024, 3, 28), pa.date32())),
+        )
+    )
+    assert alone.anchors.num_rows == 3
+    assert alone.anchors.equals(mine)
+
+
+def test_a_member_whose_returns_are_not_read_is_refused_exit_3(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """§6.6: above ``blend_start_h`` a HAR forecast is blended toward V̄ (§6.10), which is
-    not built (norn#55). The regression's unblended value would be a plausible wrong
-    number, so 126 and 252 are fitted, their coefficients kept, and nothing served."""
-    assert W.served_har_horizons(W.WALK_FORWARD_V1) == (1, 5, 21, 63)
-    for table in (full.rows, full.absent):
-        har = table.filter(pc.equal(table["model"], "har"))
-        assert set(har["horizon"].to_pylist()) <= {1, 5, 21, 63}
-    fitted = set(full.har_coefficients["horizon"].to_pylist())
-    assert {126, 252} <= fitted
+    """A median over the members that happened to be read is not the bucket's: a member
+    the pre-pass cannot read stops the run (exit 3), naming it."""
+    real = W.read_inputs
+
+    def dropping(*args: Any, **kwargs: Any) -> W.WalkForwardInputs:
+        got = real(*args, **kwargs)
+        kept = [s for s in got.series if s.security_id != 1006]
+        return dataclasses.replace(got, series=kept)
+
+    monkeypatch.setattr(W, "read_inputs", dropping)
+    with pytest.raises(InputError, match=r"size-bucket members \[1006\] have no returns") as caught:
+        W.run(FixtureSource(READS_DIR), START, date(2024, 3, 28), security_ids=[1001])
+    assert caught.value.exit_code == ExitCode.INPUT == 3
 
 
 def test_training_end_is_on_or_before_the_origin_on_every_row(full: W.WalkForwardResult) -> None:
