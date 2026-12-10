@@ -34,7 +34,7 @@ same pull request that settles it.
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
-| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0) |
+| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
 | VM-A12 | Skills and runbooks (norn's part) | VM-A11's pilot | RV9, RV12 | not started |
@@ -550,10 +550,15 @@ tolerance and resumes after interruption; a published version cannot be edited.
 - RV-IDs: RV7. ADRs: 0008. Blocked by: A6-1.
 - Acceptance:
   - [ ] the three configurations in `norn.model`, every output-changing number in them
-  - [ ] each series a registry row (target, model, method, horizons, level, role)
-  - [ ] realized estimators registered as model-independent definitions with `definition_version`
-  - [ ] `norn registry export` validates against the vendored schema
-  - [ ] a published version whose configuration no longer hashes to its value is refused (exit 3)
+    (0.13.0: `us_vol_v1@1`, a draft, its configuration the engine's own; `us_ret_v1` and
+    `us_cma_v1` follow VM-A5, A5-1 and A5-3, as the owner decided on 2026-12-10)
+  - [x] each series a registry row (target, model, method, horizons, level, role)
+  - [x] realized estimators registered as model-independent definitions with `definition_version`
+  - [x] `norn registry export` validates against the vendored schema
+  - [x] a published version whose configuration no longer hashes to its value is refused (exit 3)
+  (0.13.0: `norn.model` (model versions, `config_to_dict`, `config_from_dict`,
+  `resolve_model`), `norn.library` (the series library, model files, the registry
+  file) and `norn registry export`, as ADR 0008's amendment of 2026-12-10 records)
 
 **A6-7 — The lifecycle commands** ([norn#30](https://github.com/rtrimble13/norn/issues/30))
 - Labels: `op-forecasts`, `milestone:VM-A6`

@@ -14,7 +14,7 @@ from importlib import metadata
 import pytest
 
 import norn
-from norn.cli import PLANNED_COMMANDS, main
+from norn.cli import PLANNED_COMMANDS, build_parser, main
 from norn.errors import ExitCode
 
 #: ADR 0009, decision 1: every command norn has.
@@ -52,8 +52,26 @@ def test_source_metadata_and_installed_command_agree_on_the_version() -> None:
     assert out.stdout.strip() == norn.__version__
 
 
+#: The commands built so far; the rest of ADR 0009's are planned.
+BUILT_COMMANDS = {"registry export"}
+
+
+def _commands(parser: object) -> set[str]:
+    import argparse
+
+    found: set[str] = set()
+    for action in getattr(parser, "_actions", []):
+        if isinstance(action, argparse._SubParsersAction):
+            for name, sub in action.choices.items():
+                inner = _commands(sub)
+                found |= {f"{name} {c}" for c in inner} if inner else {name}
+    return found
+
+
 def test_every_command_of_adr_0009_exists() -> None:
-    assert {" ".join(path) for path, *_ in PLANNED_COMMANDS} == ADR_0009_COMMANDS
+    assert _commands(build_parser()) == ADR_0009_COMMANDS
+    planned = {" ".join(path) for path, *_ in PLANNED_COMMANDS}
+    assert planned == ADR_0009_COMMANDS - BUILT_COMMANDS
 
 
 @pytest.mark.parametrize(

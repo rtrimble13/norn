@@ -130,3 +130,56 @@ never by registration.
 - **Series per instrument.** Millions of registry rows that the coverage rule already
   decides.
 - **Hard deletion on retirement.** Destroys lineage that reports cite.
+
+## Amendment (VM-A6, A6-6, 2026-12-10): `us_vol_v1@1`, the series library and model files as built
+
+The owner decided on 2026-12-10 that A6-6 is built for `us_vol_v1` before A6-3, so that a
+run can name its model; `us_ret_v1` and `us_cma_v1` follow VM-A5, and resolving them
+raises `NotImplementedError` naming A5-1 (norn#19) and A5-3 (norn#21).
+
+1. **The configuration in the model document is the engine's own.** `norn.model`'s
+   `config_to_dict` writes `WALK_FORWARD_V1`, the object the walk-forward runs from,
+   field by field and section by section (dates `YYYY-MM-DD`, tuples as lists), and
+   `config_from_dict` reads it back strictly: every key present, no other, each value
+   of its field's type, and each section's own checks applied (exit 3 otherwise). A
+   number cannot change an output without being in the document and its hash, and a
+   test moves one number in each section and sees the hash move. Numbers that sections
+   share (the fit window, the history minimums, the return screen) appear in each, as
+   the sections hold them, and the sections' checks keep them equal.
+2. **`start_date` is `forecast_origin_start`**, one date stated once; a model file whose
+   two disagree is refused.
+3. **`us_vol_v1@1` is a draft**: EWMA (`sec_vol_ewma`, the benchmark), GARCH-t
+   (`sec_vol_garch_t`), GJR-skew-t (`sec_vol_gjr_skewt`) and HAR (`sec_vol_har_rv`) at
+   the security level, on `WALK_FORWARD_V1`. A draft may still change; a test pins its
+   hash so that any change is seen and made deliberately. The aggregate-level series
+   (decision 1: `us_vol_v1` holds volatility at every level ADR 0003 names) join the
+   draft when a run walks the aggregates, before the owner publishes it. A
+   **published** version carries the hash it was published with, and `resolve_model`
+   refuses (exit 3) one whose document no longer hashes to it (decision 5).
+4. **The series library** is `norn.library.SERIES`: the four volatility series, with
+   the horizons `duk forecast` serves (fafnir ADR 0044) and 10 for VaR and ES, HAR's
+   63, 126 and 252 stored at month-ends; and every realized estimate as a definition
+   of its own (`definition_version` 1), coded `sec_ret_total_{m}m`,
+   `sec_ret_excess_{m}m`, `sec_rv_cc_{n}`, `sec_rv_ewma`, `sec_rv_pk_{n}`,
+   `sec_rv_yz_{n}` and `sec_rv_semidev_{n}` (`norn.library.realized_code`; `sec_rv_yz_21`
+   is fafnir's example's). These codes name the realized estimates in
+   `security_realized`'s columns from A6-3.
+5. **Statuses in a registry export** (decisions 6-7). A draft's series are
+   `candidate`; a published version's benchmark is `active` and its challengers
+   `candidate`, until a later version published on the evidence of an evaluation makes
+   one active. The realized definitions are `research` beside a draft and `active`
+   beside a published version: they go live with the first published model, and a
+   status only moves forward.
+6. **A model file** is the registry's model row under `model_file_version` 1. Reading
+   one refuses (exit 3) a file that names a series the library does not define, a
+   definition version other than the library's, or a configuration that no longer
+   hashes to the `config_hash` it records: it was edited and is not the version it
+   names.
+7. **`norn registry export --model NAME@VERSION | --model-file F --out F`** writes the
+   model's series, every realized definition and the model row. It refuses (exit 4)
+   to write a file that fafnir's schema rejects or that breaks a rule the schema's
+   description states and the sync enforces (codes unique, horizons ascending with
+   stored horizons among them, positions 0 to n-1, every named series and benchmark
+   present, `config_hash` the hash of the model's document). `generated_by` names
+   norn's version and commit: the commit is `NORN_GIT_SHA` where norn is installed
+   without a checkout, else the checkout's `HEAD`.

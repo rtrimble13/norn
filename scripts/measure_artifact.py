@@ -10,10 +10,10 @@ encoding of fafnir ADR 0038 §4. Bytes per security-date is a dataset's file byt
 the security-dates of the run (the rows of ``security_state``; for the realized set,
 its own rows): a property of a row, so a sample measures it.
 
-The series codes are the example registry's where it names one (``sec_vol_ewma``,
-``sec_vol_gjr_skewt``, ``sec_vol_har_rv``) and placeholders otherwise
-(``sec_vol_garch_t``, ``sec_rv_<estimate>``): the series library is A6-6's, and a
-code changes a file's bytes only by its length in the footer.
+The series codes are the library's (``norn.library``, A6-6): ``us_vol_v1@1``'s four
+volatility series and :func:`norn.library.realized_code` for the realized estimates.
+The figures of 2026-12-10 were measured with placeholders for some of them; a code
+changes a file's bytes only by its length in the footer.
 
     python scripts/measure_artifact.py --out DIR                  # 300 securities
     python scripts/measure_artifact.py --securities 50 --out DIR  # a quick look
@@ -38,6 +38,7 @@ import pyarrow as pa
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from norn import library as L  # noqa: E402
 from norn import realized as R  # noqa: E402
 from norn import walkforward as W  # noqa: E402
 from norn.artifacts import assemble as A  # noqa: E402
@@ -122,7 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "security_param": A.security_param(walked, METHODS, RUN_ID),
     }
     model_tables = {k: v for k, v in model_tables.items() if v is not None}
-    codes = {name: f"sec_rv_{name}" for name in R.estimates()}
+    codes = {name: L.realized_code(name) for name in R.estimates()}
     realized = A.security_realized(est, codes, REALIZED_RUN_ID)
     t2 = time.perf_counter()
     origins = walked.origins.daily

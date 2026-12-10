@@ -20,11 +20,10 @@ import json
 from collections.abc import Mapping
 from functools import cache
 from importlib import resources
-from typing import Any, NoReturn
+from typing import Any
 
 from jsonschema import Draft202012Validator, FormatChecker
 
-from norn._planned import planned
 from norn.errors import OutputInvariantError
 
 
@@ -142,6 +141,35 @@ def _refuse_if_invalid(document: Any, schema: Mapping[str, Any], what: str) -> N
         )
 
 
-def export_registry() -> NoReturn:
-    """Planned: the registry export (VM-A6, norn#29)."""
-    planned("VM-A6", "The registry export", 29)
+def registry_rule_errors(document: Mapping[str, Any]) -> list[str]:
+    """The rules a registry file must meet that the schema cannot state, as fafnir's
+    registry sync enforces them (the schema's description): codes unique; horizons
+    ascending, stored horizons among them; a model's series positions exactly 0 to n-1;
+    every series a model names in the file; every benchmark a series in the file; and
+    each model's ``config_hash`` the hash of its document. Empty when it meets them."""
+    problems: list[str] = []
+    series = list(document.get("series") or [])
+    codes = [s["code"] for s in series]
+    if len(set(codes)) != len(codes):
+        problems.append("a series code appears twice")
+    known = set(codes)
+    for s in series:
+        horizons = list(s.get("horizons") or [])
+        if horizons != sorted(set(horizons)):
+            problems.append(f"{s['code']}: horizons must be ascending and distinct")
+        stored = list(s.get("stored_horizons") or [])
+        if stored != sorted(set(stored)) or not set(stored) <= set(horizons):
+            problems.append(f"{s['code']}: stored_horizons must be ascending, among horizons")
+        if s.get("benchmark") is not None and s["benchmark"] not in known:
+            problems.append(f"{s['code']}: its benchmark {s['benchmark']} is not in the file")
+    for m in document.get("models") or []:
+        spec = f"{m['name']}@{m['version']}"
+        positions = sorted(s["position"] for s in m["series"])
+        if positions != list(range(len(m["series"]))):
+            problems.append(f"{spec}: series positions must be exactly 0 to n-1")
+        missing = sorted({s["code"] for s in m["series"]} - known)
+        if missing:
+            problems.append(f"{spec}: names series {missing} the file does not define")
+        if config_hash(m) != m["config_hash"]:
+            problems.append(f"{spec}: config_hash is not the hash of its document")
+    return problems
