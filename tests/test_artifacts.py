@@ -201,12 +201,12 @@ def test_the_artifact_follows_the_contract(tmp_path: Path) -> None:
     assert manifest["provenance"] == "backfilled" and manifest["model"]["name"] == "us_vol_v1"
     assert manifest["code"]["arch_version"] == "9.0.0"
     paths = sorted(o["path"] for o in manifest["outputs"])
-    token = "model=us_vol_v1.1"
+    model_dir = "model=us_vol_v1.1"
     assert paths == [
         "diagnostic.parquet",
-        f"security_param/{token}/year=2024/{RUN}.parquet",
-        f"security_state/{token}/year=2024/{RUN}.parquet",
-        f"security_state/{token}/year=2025/{RUN}.parquet",
+        f"security_param/{model_dir}/year=2024/{RUN}.parquet",
+        f"security_state/{model_dir}/year=2024/{RUN}.parquet",
+        f"security_state/{model_dir}/year=2025/{RUN}.parquet",
     ]
     on_disk = sorted(str(p.relative_to(art.path)) for p in art.path.rglob("*") if p.is_file())
     assert on_disk == sorted([*paths, "manifest.json"])  # nothing the manifest omits
