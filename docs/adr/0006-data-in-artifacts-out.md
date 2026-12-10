@@ -138,3 +138,53 @@ writer defaults; zstd level 9 gains nothing over level 3.
 - **Storing every horizon (Q3 option 3).** Several times the storage and no
   derive-on-read; it would not fit the volumes (memo Q5).
 - **fu's writer defaults.** About 70% larger on float columns.
+
+## Amendment (VM-A6, A6-2, 2026-12-10): the files as built
+
+The writer is `norn.artifacts.writer`; the layout of every dataset is stated once, in
+`norn.artifacts.datasets`, after the store's table in fafnir's forecast-platform
+roadmap ("The store") and migration 0059's tables. Decision 7 leaves the columns to the
+contract, and the contract leaves them to the loader's check (VM-A7), so these points
+are norn's proposal for that check, raised in fafnir alongside it:
+
+1. **A series is named by its code in every file**, never by fafnir's `series_id`
+   (the owner's decision of 2026-12-10; CLAUDE.md invariant 16). `security_monthend`
+   and `security_param` carry `series_code` (string) where the store's table lists
+   `series_id`; `security_state` already names its column groups by code, and the
+   small tables name series, aggregates and asset classes by code (`series_code`,
+   `entity_code`, `asset_class_code`). The loader resolves a code within the
+   manifest's model version, as it resolves `model=<name>.<version>`.
+2. **`security_param` has `horizon_sessions`** (int32): HAR fits one regression per
+   horizon, so a HAR row is keyed by its horizon; it is null for the GARCH families.
+   Every refit of the run is a row, accepted or not: a refused one has null
+   parameters and its code in `fallback_reason`; `converged` is false only for
+   `not_converged` and null for HAR, which has no optimizer. Every row carries the
+   month-end's V̄ (`long_run_var_shrunk`), or null where V̄ was refused.
+3. **Small tables drop what fafnir supplies**: `model_id` and the ids it generates
+   (the manifest names the model), `provenance` (the loader decides it, fafnir ADR
+   0040 §3) and `computed_at` (the manifest's `finished_at`). `aggregate_state`
+   names its parameter set by `refit_date`, not by `param_id`.
+4. **Flags.** Bit 0 `fallback`: served by the fallback rule, its code in the row's
+   `fallback_reason` (for HAR's state, set if any of its 1-, 5- and 21-session values
+   is, with the lowest such horizon's code). Bit 1 `absent`: a value the row should
+   carry is null, and counted under its reason. The manifest declares every bit a
+   file sets, and the writer refuses an undeclared one.
+5. **Counts the writer checks against the rows** (exit 4 on a difference):
+   `universe`, securities with a `security_state` row (or, for the realized set, a
+   `security_realized` row) on each origin, an origin with none counting zero;
+   `fallback`, state cells (security, origin, series) served by the fallback rule, by
+   code; `pending`, pending targets by reason; `fits`, the rows of `security_param`
+   and `param`; `nonconverged`, those with `converged` false; `input_dq_rows`, rows
+   flagged `input_dq` in every file. `refused` has no rows to check it against: the
+   run states it.
+6. **What the writer refuses** before anything is published: a table off its
+   layout (columns, order, types: float32 panel values, float64 state and
+   parameters); no rows; another run's `run_id`; a null where the layout forbids one;
+   a repeated key; a non-finite float; `training_end` after its refit or a refit after
+   its origin; a date off the run's origins where the dataset is dated by them; a
+   flag without its reason; counts that disagree; an encoding other than decision 6's,
+   read back from the written file; and an existing artifact directory. Files are
+   written to `<out>/.<run_id>.partial/` and renamed into place last.
+7. **`asset_class_covariance`'s file** holds a packed upper triangle, which the
+   contract's scalar column types do not describe; its layout is fixed with the
+   covariance (VM-A5) and the writer refuses the dataset until then.

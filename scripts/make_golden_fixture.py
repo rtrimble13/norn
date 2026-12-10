@@ -1240,7 +1240,7 @@ times are UTC, prices are as traded.
 `reads/bars.parquet` and `seed/` byte for byte, seeds its database from `seed/` and
 holds `panel_prices` and `panel_bars` over {FIRST} to {LAST} to the two reads: flags,
 counts and identifiers exactly, floats within 1e-9 relative. The expected outputs (the
-run artifact and the `duk forecast` reads) follow in A6-2.
+run artifact and the `duk forecast` reads) follow in A6-3.
 
 ## How it was made
 
