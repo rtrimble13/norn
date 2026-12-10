@@ -28,7 +28,6 @@ STUB_MODULES = [
     "norn.state",
     "norn.reproduce",
     "norn.library",
-    "norn.artifacts.writer",
     "norn.evaluation.generic",
     "norn.evaluation.model",
 ]
@@ -133,11 +132,12 @@ def test_unbuilt_target_aggregate_still_raises() -> None:
 
 
 def test_unbuilt_artifact_functions_still_raise() -> None:
-    """The contract and the model hash are built (A6-1); the manifest's builder and the
-    registry export wait on A6-2 and A6-6."""
-    from norn.artifacts.manifest import build_manifest
+    """The contract, the model hash (A6-1), the writer and the manifest (A6-2) are built;
+    the registry export waits on A6-6 and the covariance's file layout on VM-A5."""
+    from norn.artifacts.datasets import fixed_schema
     from norn.artifacts.registry import export_registry
 
-    for fn, issue in ((build_manifest, 25), (export_registry, 29)):
-        with pytest.raises(NotImplementedError, match=rf"milestone VM-A6 \(norn#{issue}"):
-            fn()
+    with pytest.raises(NotImplementedError, match=r"milestone VM-A6 \(norn#29"):
+        export_registry()
+    with pytest.raises(NotImplementedError, match=r"milestone VM-A5 \(norn#22"):
+        fixed_schema("asset_class_covariance")

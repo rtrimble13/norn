@@ -7,6 +7,34 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-10
+
+- The artifact writer and manifest (roadmap milestone VM-A6, issue A6-2, norn#25).
+  `norn.artifacts.datasets` states every file's layout once: its columns, keys, date
+  and path, after fafnir's store layout and migration 0059. `norn.artifacts.writer`
+  writes a run's datasets under `<out>/<run_id>/`: security datasets one file per
+  calendar year, small tables one file each, sorted by key, zstd 3 with dictionary
+  encoding off and BYTE_STREAM_SPLIT on floats. The encoding is checked again in the
+  written file. `norn.artifacts.manifest.build_manifest` builds the manifest from the
+  run, the files and the counts, and validates it against the contract.
+  `norn.artifacts.assemble` moves the engine's output into the datasets:
+  `security_realized`, `security_state`, `security_monthend` and `security_param`.
+  It casts to each dataset's precision and computes no value.
+  - Before anything is published, the writer refuses with exit 4: a table off its
+    layout; a non-finite value; a null the layout forbids; a repeated key; another
+    run's id; a `training_end` after its refit or a refit after its origin; a date off
+    the run's origins; an undeclared flag bit; counts that disagree with the rows; an
+    artifact that already exists.
+  - Every file names a series by its code, never by fafnir's `series_id`. This is the
+    owner's decision of 2026-12-10, recorded with the rest of the layout in ADR 0006's
+    amendment.
+  - Measured by `scripts/measure_artifact.py` on 300 synthetic securities over a year:
+    41.8 bytes per security-date for `us_vol_v1`'s three series (the estimate was 43)
+    and 68.8 for the realized set (the estimate was 58).
+  - The golden fixture's expected outputs move to A6-3, whose run gives the artifact
+    its derived run id. The asset-class covariance's file layout waits on VM-A5.
+  - No computed value changes.
+
 ## [0.11.0] - 2026-12-09
 
 - The contract vendored and the model hash (roadmap milestone VM-A6, issue A6-1,

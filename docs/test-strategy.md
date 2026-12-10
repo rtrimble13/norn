@@ -143,6 +143,17 @@ pinned, and fafnir's example manifest and registry validate. `config_hash` repro
 fafnir's published example hash. fafnir's loader tests the same artifact from its side
 (VM-A7), so a change by either repository alone fails a test.
 
+The writer's refusals are tested one by one, each exit 4 with nothing published: a
+`training_end` after its refit or a refit after its origin, NaN and the infinities in
+float64 and float32 columns, a null the layout forbids, a column of the wrong type,
+missing or out of order, a repeated key, another run's id, a date off the origins, an
+undeclared flag bit, a flag without its reason, a table without rows, every count that
+disagrees with the rows, and an existing artifact. The encoding is read back from the
+written files, and a second write of the same tables, given in another order, gives
+the same bytes. The engine's output for a few golden securities is assembled and
+checked value for value against the walk's rows before it is written (A6-2,
+`tests/test_artifacts.py`).
+
 ### 8. Reproduction and determinism
 
 `norn run reproduce` on the fixture's manifest matches the original: identical flags,

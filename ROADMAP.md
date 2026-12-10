@@ -34,7 +34,7 @@ same pull request that settles it.
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
-| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0) |
+| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
 | VM-A12 | Skills and runbooks (norn's part) | VM-A11's pilot | RV9, RV12 | not started |
@@ -198,7 +198,7 @@ from a released fafnir.
   - [x] about 50 securities × about 3 years of XNYS sessions, with the hard cases listed in the test strategy
   - [x] rates, calendar, bars, universe, attribute snapshots and a fu `factor_specific` extract (the delisting row's `total_return`, flagged `return_imputed`) for one of the two delistings only
   - [x] the planted failed fit fails for a stated reason code
-  - [ ] it writes the database seed and the expected bulk reads for fafnir's CI (the expected outputs follow in A6-2)
+  - [ ] it writes the database seed and the expected bulk reads for fafnir's CI (the expected outputs follow in A6-3)
     (0.2.0: written, in the layout the fixture's README documents; open until fafnir's CI
     takes that layout and the seed carries fu's imputed return as an artifact fu made)
 
@@ -499,13 +499,18 @@ tolerance and resumes after interruption; a published version cannot be edited.
 - Goal: complete, self-describing artifacts in the contract's layout and encoding.
 - RV-IDs: RV4. ADRs: 0006. Blocked by: A6-1, VM-A4.
 - Acceptance:
-  - [ ] the five security datasets by year and the small tables, sorted, with `run_id`
-  - [ ] zstd 3, dictionary off, BYTE_STREAM_SPLIT on floats; float32 values, float64 state and parameters
-  - [ ] missing is null, never NaN or zero
-  - [ ] the manifest's code block names `norn_version`, `norn_git_sha`, `arch_version`; every read's lineage; file checksums and row counts
-  - [ ] the writer refuses (exit 4) an artifact with `training_end > origin`, a non-finite stored value or a summary that disagrees with the rows
-  - [ ] bytes per security-date measured on the synthetic year and recorded
-  - [ ] the golden fixture's expected outputs (the artifact and the expected `duk forecast` reads) generated and committed for fafnir to copy
+  - [x] the five security datasets by year and the small tables, sorted, with `run_id`
+  - [x] zstd 3, dictionary off, BYTE_STREAM_SPLIT on floats; float32 values, float64 state and parameters
+  - [x] missing is null, never NaN or zero
+  - [x] the manifest's code block names `norn_version`, `norn_git_sha`, `arch_version`; every read's lineage; file checksums and row counts
+  - [x] the writer refuses (exit 4) an artifact with `training_end > origin`, a non-finite stored value or a summary that disagrees with the rows
+  - [x] bytes per security-date measured on the synthetic year and recorded
+  - the golden fixture's expected outputs moved to A6-3 (the owner's decision of 2026-12-10): the artifact's bytes depend on the derived run id and on the run that assembles it, both A6-3's
+  (0.12.0: `norn.artifacts.datasets`, `writer`, `manifest` and `assemble`; the layout as
+  built, series named by code, is ADR 0006's amendment of 2026-12-10. The security
+  datasets' assembly from the engine covers what VM-A4 computes: `security_realized`,
+  `security_state`, `security_monthend`, `security_param`; `security_target` is A8's.
+  `asset_class_covariance` waits on VM-A5 for its layout)
 
 **A6-3 — Run state, the derived run id and `norn compute`** ([norn#26](https://github.com/rtrimble13/norn/issues/26))
 - Labels: `op-forecasts`, `milestone:VM-A6`
@@ -517,6 +522,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] the run id is a uuid5 of the inputs; recomputing gives the same id and bytes
   - [ ] a dirty checkout refused unless `--allow-dirty` (research only)
   - [ ] `--run-type daily` writes `live`; `backfill` and `research` write `backfilled`
+  - [ ] the golden fixture's expected outputs (the artifact and the expected `duk forecast` reads) generated by `norn compute` on the fixture and committed for fafnir to copy (moved from A6-2)
   - [ ] the run takes `scripts/time_run.py`'s shape (A4-17): coverage, the realized estimators and the aggregates read by security batch, the walk in worker processes by batch, and the memory each step freed handed back to the system before the next; a run measured under the 2 GB cap
 
 **A6-4 — `norn backfill` in chunks** ([norn#27](https://github.com/rtrimble13/norn/issues/27))

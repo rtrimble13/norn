@@ -118,8 +118,8 @@ floats; float32 values, float64 state and parameters; ADR 0006 decision 6):
 
 | Dataset | Bytes | Measured or estimated |
 |---|---|---|
-| Realized estimates, kept once | about 58 | measured (S4), with the 60-month returns added |
-| State, HAR horizons, parameters with κ, month-end rows, per version | about 43 | measured (S4), state in float64 |
+| Realized estimates, kept once | about 58; **68.8** by norn's writer | measured (S4), with the 60-month returns added; A6-2 below |
+| State, HAR horizons, parameters with κ, month-end rows, per version | about 43; **41.8** by norn's writer (51.9 with GARCH-t) | measured (S4), state in float64; A6-2 below |
 | Realized targets, kept once | about 30 | estimated |
 | Per-row scores, per version | 36 to 145 | estimated; measured first in the pilot |
 
@@ -144,9 +144,34 @@ norn's night depends on these, set in the sizing report and measured in fafnir:
 | 2026-12-09 | A4-14 | one synthetic year, 5,300 securities, 4 workers, `scripts/time_run.py` | time within every budget but the widest backfill; **memory 2 to 2¾ times the 2 GB cap**; below |
 | 2026-12-09 | A4-17 | the same, reading by batches of 100 and handing freed memory back between steps | **every run under the 2 GB cap**: 1.47 GB on the chunk, 1.10 GB at most on a night; below |
 
-A6-2 ([norn#25](https://github.com/rtrimble13/norn/issues/25)) records bytes per
-security-date, and A6-4 ([norn#27](https://github.com/rtrimble13/norn/issues/27)) peak
-memory at two chunk sizes.
+A6-2 ([norn#25](https://github.com/rtrimble13/norn/issues/25)) recorded bytes per
+security-date (below), and A6-4 ([norn#27](https://github.com/rtrimble13/norn/issues/27))
+records peak memory at two chunk sizes.
+
+### A6-2: bytes per security-date, by the production writer (2026-12-10)
+
+`scripts/measure_artifact.py`: `scripts/time_run.py`'s synthetic universe at 300
+securities (GARCH(1,1)-t returns from 2012, every refit on the full 2,520-session
+window), walked over the 2023 chunk (250 origins, 74,955 security-dates) with every
+Phase A model and the realized estimators beside them, assembled into the datasets and
+written by `norn.artifacts.writer` (zstd 3, dictionary off, BYTE_STREAM_SPLIT on
+floats; float32 panel values, float64 state and parameters). One file per dataset;
+Python 3.13, pyarrow 26.0.1.
+
+| Dataset | Rows | Bytes per row | Bytes per security-date |
+|---|---|---|---|
+| `security_realized`, 23 estimates | 74,955 | 68.8 | **68.8** |
+| `security_state`, EWMA, GJR-skew-t, HAR | 74,955 | 27.2 | 27.2 |
+| `security_param`, the same three, every refit (HAR per horizon) | 25,186 | 42.1 | 14.1 |
+| `security_monthend`, HAR at 63, 126, 252 | 10,769 | 3.6 | 0.5 |
+| **A version of `us_vol_v1`'s three security series** | | | **41.8** |
+| The same with GARCH-t's state and parameters added | | | 51.9 |
+
+Against the sizing report's measured 43 and 58 (S4), the model's datasets are 3% under
+and the realized set 19% over; what makes the difference is not established. Neither
+is near the 50% that is raised with the owner, and the pilot re-measures both on real
+data (VM-A11). The figures are synthetic: real returns compress differently. Writing
+the run's four files took 0.2 s.
 
 ### A4-14: a synthetic year (2026-12-09)
 
