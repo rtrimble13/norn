@@ -34,6 +34,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import norn  # noqa: F401  (first: it fixes NumPy's and Arrow's code paths)
+
+# isort: split
 import pyarrow as pa
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))

@@ -39,6 +39,7 @@ import pytest
 from golden import READS_DIR
 from norn import aggregates as A
 from norn import realized as R
+from norn import run as RUN
 from norn import universe as U
 from norn import walkforward as W
 from norn.data import READS, FixtureSource, Read, ReadSpec
@@ -54,7 +55,9 @@ WALK_IDS = (1001, 1006, 1009, 1010, 1011, 1012, 1013, 1044, 1045)
 #: The reads the computing paths make today. A path that starts making another read
 #: fails test_the_paths_make_exactly_the_consumed_reads until its outputs join the
 #: comparison here.
-CONSUMED = frozenset({"prices", "bars", "universe", "attribute_snapshots", "rates", "calendar"})
+CONSUMED = frozenset(
+    {"prices", "bars", "universe", "attribute_snapshots", "rates", "calendar", "dq_flags"}
+)
 
 SCALE = 1.37  # floats in a later row: positive, so prices and ranges stay valid
 SHIFT = timedelta(days=17)  # a later lifecycle event moves, and stays after t*
@@ -231,6 +234,19 @@ def _after_t(table: pa.Table, column: str, t: date) -> pa.Table:
 Outputs = dict[str, tuple[pa.Table, str]]
 
 
+def input_dq(source: Any) -> pa.Table:
+    """A live run's ``input_dq`` pairs over the origins (``norn.run.input_dq``): the open
+    error-level flags on a bar in each origin's fit window, read as of the origin."""
+    window = W.WALK_FORWARD_V1.garch.fit_window_max
+    calendar = source.calendar(START - timedelta(days=int(window * 1.6)), END).table
+    days, is_open = calendar["date"].to_pylist(), calendar["is_open"].to_pylist()
+    sessions = [d for d, o in zip(days, is_open, strict=True) if o]
+    origins = [d for d in sessions if START <= d <= END]
+    first = sessions.index(origins[0])
+    flags = source.dq_flags(sessions[max(0, first - window + 1)], END)
+    return RUN.input_dq(flags.table, sessions, origins, window, live=True).pairs
+
+
 def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
     cov = U.coverage(source, START, END)
     real = R.realized(source, START, END)
@@ -253,6 +269,7 @@ def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
         "walkforward.params": (walk.params, "training_end"),
         "walkforward.har_coefficients": (walk.har_coefficients, "training_end"),
         "walkforward.anchors": (walk.anchors, "month_end"),
+        "run.input_dq": (input_dq(source), "origin"),
     }
 
 
@@ -305,6 +322,7 @@ def test_the_perturbation_reaches_the_outputs_after_t(
         "walkforward.rows",
         "walkforward.params",
         "walkforward.anchors",
+        "run.input_dq",
     ):
         table, column = baseline[name]
         other, _ = perturbed[name]
@@ -338,7 +356,6 @@ def test_every_read_and_every_column_is_in_the_test() -> None:
 
 #: Reads whose fixture rows all fall on or before t*, and why that is acceptable.
 NOTHING_AFTER = {
-    "dq_flags": "no path reads it (duk's bulk read is fafnir#395); its consumer adds a later flag",
     "delisting_returns": "the extract is 1005's, delisted before t*; read as of its own date below",
 }
 

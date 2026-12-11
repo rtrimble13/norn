@@ -24,9 +24,9 @@ feature. When in doubt, refuse and explain.
 | Area | Milestone | State |
 |---|---|---|
 | Package, CLI shell, CI, version gate, release automation, these documents moved in | VM-A1 | **built** (0.1.0) |
-| Data layer, coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, walk-forward, fallback, the arima-garch cross-check | VM-A4 | in progress: the GARCH engine (fits, filter, κ, term structure, cap and blend, VaR/ES) built (0.2.0); the data layer, golden fixture and coverage universe built (0.3.0), with the bulk DQ-flags read waiting on `duk` (fafnir#395); realized estimators and EWMA built (0.4.0); the arima-garch cross-check built (A4-13); HAR and aggregates built (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback built (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61) |
+| Data layer, coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, walk-forward, fallback, the arima-garch cross-check | VM-A4 | in progress: the GARCH engine (fits, filter, κ, term structure, cap and blend, VaR/ES) built (0.2.0); the data layer, golden fixture and coverage universe built (0.3.0), with the bulk DQ-flags read waiting on `duk` (fafnir#395); realized estimators and EWMA built (0.4.0); the arima-garch cross-check built (A4-13); HAR and aggregates built (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback built (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); open: fragile GARCH fits on flat likelihoods (A4-18, norn#69), before `us_vol_v1@1` is published |
 | Security-return benchmarks, asset-class proxies, CMAs, asset-class covariance, reverse-optimization cross-check | VM-A5 | not started |
-| Artifact writer, manifest (contract v1), run state, backfill, reproduce, model versions, registry export | VM-A6 | in progress: the contract vendored and `config_hash` (0.11.0, norn#24); the artifact writer and manifest (0.12.0, norn#25); `us_vol_v1@1`, the series library and `norn registry export` (0.13.0, norn#29; `us_ret_v1` and `us_cma_v1` after VM-A5) |
+| Artifact writer, manifest (contract v1), run state, backfill, reproduce, model versions, registry export | VM-A6 | in progress: the contract vendored and `config_hash` (0.11.0, norn#24); the artifact writer and manifest (0.12.0, norn#25); `us_vol_v1@1`, the series library and `norn registry export` (0.13.0, norn#29; `us_ret_v1` and `us_cma_v1` after VM-A5); run state, the derived run id and `norn compute` (0.14.0, norn#26; a production run refuses at the DQ-flags read until fafnir#395) |
 | Targets at maturity, the pending rule, the two evaluation layers, accuracy, diagnostics | VM-A8 (norn's part) | not started |
 | The pilot, the audit, the full backfill | VM-A11 (norn's part) | not started |
 | Skills `add-series`, `retire-series`, `promote-model`; runbooks | VM-A12 (norn's part) | not started |
@@ -61,9 +61,9 @@ next ADR; do not work around it.
 5. **norn never writes to a database.** Its only output is a run artifact on disk (and
    the state and working files a run keeps, under `/mnt/fafnir-data` on the host).
 6. **Every run is traceable.** The manifest records the norn version, git commit, the
-   pinned `arch` version, the configuration hash, the diagnostics configuration and
-   the lineage block of every read, including the state the run started from. Do not
-   add an input that bypasses the manifest.
+   pinned `arch`, NumPy and SciPy versions, the configuration hash, the diagnostics
+   configuration and the lineage block of every read, including the state the run
+   started from. Do not add an input that bypasses the manifest.
 7. **A published model version is immutable.** Any change that alters outputs — a
    series, a parameter, a window, the fallback rule, a CMA assumption, an aggregate's
    breakpoints, an estimator's definition — is a new model version (ADR 0008).
@@ -76,7 +76,10 @@ next ADR; do not work around it.
 10. **Deterministic.** The same inputs, configuration and code give the same run id
     and bytes. No wall-clock or locale dependence in computed values, no unordered
     iteration in output. Any randomness (optimizer starts, simulation in tests) takes
-    a seed that is recorded in the configuration or the manifest.
+    a seed that is recorded in the configuration or the manifest. No dependence on the
+    CPU: `norn/__init__.py` fixes NumPy's, OpenBLAS's and Arrow's code paths before
+    they load (`norn._numerics`), so import `norn` before NumPy or pyarrow in any
+    script; a process that did not is refused.
 11. **No silent defaults and no stubs that pretend to work.** A failed fit falls back
     only by the recorded rule, and the row is flagged with its reason code (ADR 0005).
     Missing data is reported and counted, never zero-filled. Unbuilt code raises
@@ -112,7 +115,9 @@ make version                # this branch's version, main's, the last tag
 make bump BUMP=minor        # set the version this branch releases
 norn --version
 norn --format json compute --model us_vol_v1@1 --from D --to D --dsn DSN \
-   --state-dir DIR --out DIR --run-type daily            # --fixture DIR for Parquet
+   --state-dir DIR --out DIR --run-type daily            # built (A6-3); --fixture DIR for
+   # Parquet, --realized for the realized set, --workers N, --batch-size N,
+   # --allow-dirty (research only)
 norn --format json backfill --model us_vol_v1@1 --from D --to D --chunk year ...  # resumable
 norn --format json score --as-of D --dsn DSN --artifact RUN ... --out DIR  # matured targets, accuracy
 norn --format json diagnose path/to/artifact            # exit 5 on a breached threshold
@@ -142,7 +147,8 @@ once, `__version__` in `src/norn/__init__.py`. A pull request that changes what 
 `CHANGELOG.md`'s `[Unreleased]` into the release's dated section. CI's `version` job
 (`scripts/check_version.py`) is the gate; merging publishes `vX.Y.Z`. Never tag by
 hand. A change that alters computed values, or the pinned `arch` version, is at least a
-minor release while the version is `0.y.z`.
+minor release while the version is `0.y.z`. NumPy and SciPy are pinned exactly beside
+`arch`, and Python is 3.12 or later (ADR 0001's amendment of 2026-12-11).
 
 ## Where things go
 
@@ -163,8 +169,9 @@ src/norn/
   covariance.py    asset-class covariance (Ledoit–Wolf, EWMA), PSD or refused
   walkforward.py   origins, refit schedule, rolling window, the fallback rule
   aggregates.py    the market and size buckets (sectors gated on fafnir ADR 0028)
-  run.py           a run: walk-forward, models, artifact; backfill in chunks
-  state.py         the state a run leaves for the next
+  run.py           a run: reads by batch, the walk in workers, the run id, input DQ,
+                   the artifact and the state; backfill in chunks (A6-4)
+  state.py         the state a run leaves for the next: its file, staging and publishing
   reproduce.py     re-run a manifest and compare
   library.py       the model and series lifecycle: the series library (SERIES,
                    realized_code), model files, the registry file; series add/retire,
@@ -176,6 +183,7 @@ src/norn/
                    accuracy, fit diagnostics)
   cli.py           the command; thin
   errors.py        exit codes, error classes, the fallback reason codes
+  _numerics.py     the fixed code paths of NumPy, OpenBLAS and Arrow (ADR 0002)
 tests/             tests; fixtures/golden is the generated fixture (make_golden_fixture.py);
                    crosscheck/ the arima-garch cross-check, its pin and committed series
 scripts/           bootstrap, install, the version gate, the bump, the golden fixture
@@ -209,7 +217,7 @@ model's: a threshold never changes the model hash, but it is part of the run id 
 - **Ask before** publishing a model version (`norn model publish --yes`), promoting
   one, any full-history load, a purge (fafnir's, never norn's), anything that changes a
   published model version, any change to the contract, and upgrading the pinned
-  `arch`.
+  `arch`, NumPy or SciPy.
 - **Before declaring a task done:** `make check` is green, and a change to what ships
   carries its version and `CHANGELOG.md` section.
 

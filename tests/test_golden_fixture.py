@@ -57,7 +57,13 @@ def regenerated(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def _files(root: Path) -> list[str]:
-    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    """The generator's files. ``expected/`` is ``norn compute``'s, with its own
+    checksums (``scripts/make_golden_expected.py``, ``tests/test_golden_expected.py``)."""
+    return sorted(
+        str(p.relative_to(root))
+        for p in root.rglob("*")
+        if p.is_file() and p.relative_to(root).parts[0] != "expected"
+    )
 
 
 def test_a_fresh_run_writes_the_committed_bytes(regenerated: Path) -> None:

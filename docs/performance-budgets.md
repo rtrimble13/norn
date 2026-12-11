@@ -143,10 +143,50 @@ norn's night depends on these, set in the sizing report and measured in fafnir:
 |---|---|---|---|
 | 2026-12-09 | A4-14 | one synthetic year, 5,300 securities, 4 workers, `scripts/time_run.py` | time within every budget but the widest backfill; **memory 2 to 2¾ times the 2 GB cap**; below |
 | 2026-12-09 | A4-17 | the same, reading by batches of 100 and handing freed memory back between steps | **every run under the 2 GB cap**: 1.47 GB on the chunk, 1.10 GB at most on a night; below |
+| 2026-12-11 | A6-3 | the same runs through `norn compute` itself, writing the artifact and the state (`--compute`) | time within every budget; **memory under the cap, the year chunk by 1%**: 1.98 GB on the chunk, 1.41 GB on the nights; below |
 
 A6-2 ([norn#25](https://github.com/rtrimble13/norn/issues/25)) recorded bytes per
 security-date (below), and A6-4 ([norn#27](https://github.com/rtrimble13/norn/issues/27))
 records peak memory at two chunk sizes.
+
+### A6-3: `norn compute` itself (2026-12-11)
+
+`scripts/time_run.py --compute` runs each of A4-17's runs as `norn.run.compute`: the
+reads by batch, the walk in 4 worker processes by batch of 100, the run id, the
+artifact written and the state staged and published. The same machine (4 CPUs,
+15.7 GiB) and the same 5,300 synthetic securities; the nights start from the state the
+chunk before them left, as on the host.
+
+| Run | Wall | Peak, all processes | Parent | Largest worker | Artifact |
+|---|---|---|---|---|---|
+| Backfill chunk: the origins of 2023, cold | **50.1 min** | **1.98 GB** (2,027 MiB) | 1.63 GB | 0.19 GB | 65 MiB, 3 files |
+| Ordinary night, 2024-01-02 | **54 s** | **1.40 GB** | 0.90 GB | 0.44 GB | 0.2 MiB |
+| Month-end refit night, 2024-01-31 | **5.7 min** | **1.41 GB** | 0.88 GB | 0.44 GB | 2.1 MiB |
+
+| Budget | Measured | |
+|---|---|---|
+| Memory, 2 GB | 2,027 MiB on the chunk; 1,433 and 1,439 MiB on the nights | **within, but the chunk by 21 MiB (1%)**; 30% to spare on the nights |
+| One backfill chunk, 2 hours | 50 min, the write included | within |
+| The nightly step, 15 minutes | 54 s and 5.7 min | within |
+
+What moved since A4-17:
+
+- **The chunk's peak is now the gathered tables.** The year's three datasets are
+  1.32 million `security_state` rows, 0.51 million `security_param` rows and 0.19
+  million `security_monthend` rows, 320 MiB in memory, 76 MiB of it the `run_id`
+  strings. The parent holds every batch's tables from the workers, then the copy the
+  writer sorts by key, on top of the 0.9 GB it holds on any night. A4-17's chunk wrote
+  nothing.
+- **The nights rose by about 0.3 GB**: the parent from 0.66 to 0.90 GB and the largest
+  worker from 0.29 to 0.44 GB. This was not profiled; the nights keep 30% of the cap.
+  The ordinary night is faster (54 s against 2.7 min) because the realized estimators
+  are the realized set's run (`--realized`), not the model run's.
+
+A year chunk at 1% under the cap is not a margin to run a backfill on, and fafnir's
+ADR 0043 §6 fixes the chunk at a calendar year. **A6-4 brings the chunk under the cap
+with a stated margin** before any backfill runs: the parent gathers each dataset as
+the batches arrive and sorts it without a second whole copy, or the writer takes the
+batches, already in security order, as they are. The nights need nothing.
 
 ### A6-2: bytes per security-date, by the production writer (2026-12-10)
 

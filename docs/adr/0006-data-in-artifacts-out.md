@@ -188,3 +188,111 @@ are norn's proposal for that check, raised in fafnir alongside it:
 7. **`asset_class_covariance`'s file** holds a packed upper triangle, which the
    contract's scalar column types do not describe; its layout is fixed with the
    covariance (VM-A5) and the writer refuses the dataset until then.
+
+## Amendment (VM-A6, A6-3, 2026-12-11): the run, its state and its id as built
+
+`norn compute` is `norn.run.compute`; the state is `norn.state`. These points record
+what was decided in building them.
+
+1. **What the state holds** (decision 12). Each security's EWMA state; each GARCH
+   family's regime, filtered variance and last accepted fit with κ and the
+   distribution's constants; and HAR's state by horizon (`norn.walkforward.
+   WalkForwardState`). Two things decision 12 lists are not in it:
+   - **Aggregate memberships.** They are read again from the warehouse, from the
+     review before a run's first origin, so a run in parts gives the one run's
+     (`norn.aggregates`).
+   - **HAR's lags.** They are rebuilt from the realized measure over the lookback a
+     run reads.
+
+   A security in the state that a run does not walk is dropped. If it returns, it
+   starts cold, as any security without a state does.
+2. **The file.** One immutable directory per model version and session,
+   `<state-dir>/<name>.<version>/<YYYY-MM-DD>/state.json.gz`. It is gzip-compressed
+   JSON with sorted keys and no timestamp in the header. It records the model's name,
+   version and `config_hash`, the session, the run that wrote it and every security's
+   state. Floats are written in their shortest round-trip form; a non-finite one is
+   the string `nan`, `inf` or `-inf`. A state reads back bit for bit, and the same
+   state is the same file.
+3. **Starting and refusing.** A run whose first origin is its model's first origin
+   (`start_date`) starts cold. A run starting before that is a usage error (exit 2).
+   Any other run reads the state its model version's run left as of the session before
+   its first origin. It refuses (exit 3) when:
+   - that state is missing;
+   - another version or configuration wrote it;
+   - it names another session;
+   - it does not read back.
+
+   The state is recorded as the manifest's first input:
+   `{"read": "norn_state", "session", "sha256", "run_id"}`.
+4. **Staging.** The state a run leaves is written to
+   `.<session>.<run_id>.partial`, read back and compared, before the artifact is
+   written. It is moved into place after the artifact is published, and discarded if
+   the artifact is refused. A different state for the same session is refused (exit
+   4); the identical state is left in place. A run made again finds its own artifact
+   (the run id names every input and the code). It writes nothing twice and publishes
+   its state, so a run that stopped between the two is completed by running it again.
+5. **The run id** (decision 9) is a uuid5 of:
+   - the model's name, version and hash;
+   - the run type, and the first and last origins;
+   - the code block;
+   - the starting state's block;
+   - the diagnostics configuration's hash;
+   - every read's lineage without `read_at` and **without its arguments**, each
+     identity once.
+
+   A read's arguments (its dates and securities) follow from the configuration, the
+   dates and the data state the id already holds. What they add is how the run was
+   cut into batches, so the same run has one id whatever its `--batch-size` and
+   `--workers`. The manifest lists every read once, arguments included, so it does
+   depend on the batching. Recomputing with the same batches gives the same bytes;
+   with other batches, the same id and the same files.
+6. **`input_dq`** (decision 2; methodology §3.5). The open error-level flags are read
+   once per run, from the first origin's fit window to its last origin. An origin is
+   flagged when the trailing `fit_window_max` (2,520) sessions to it, the origin
+   included, hold a flagged bar that is open there:
+   - **live run:** detected before 09:30 New York on the calendar day after the origin
+     (after the night's load, before any session that could follow), and not resolved
+     before then;
+   - **backfilled run:** open now. It reads today's queue with today's repaired bars,
+     as fafnir ADR 0042 §1 says, and carries the limitation `dq_flags_today`.
+
+   The flag ids behind the flagged rows are recorded per security under `flag_ids` in
+   the `dq_flags` read's lineage block. Until `duk` serves the read (fafnir#395), a
+   production run refuses (exit 3) at that read.
+7. **Counts.**
+   - `refused` is the walk's absences by reason, plus the security-origins of unknown
+     type (`type_unknown`).
+   - For the realized set, it is the realized refusals by reason, plus the same.
+   - Every other count is derived from the rows (A6-2).
+8. **Limitations.**
+   - Coverage's limitations (`instrument_type_current`).
+   - `diagnostics_not_built`: the diagnostics configuration is `{}` until VM-A8.
+   - `dq_flags_today` on a backfilled run.
+9. **The realized set** is `norn compute --realized`, with model null. It writes
+   `security_realized` named by the series library's codes, and keeps no state.
+10. **The shape** is the timing run's (A4-17):
+    - **The parent** reads the calendar, the universe and the flags, and computes V̄'s
+      cross section.
+    - **Workers** read, walk and assemble each batch of securities, in `--workers`
+      processes (forkserver; 0 runs them in the parent).
+    - **The parent** derives the id, sets each table's `run_id`, stages the state,
+      writes the artifact and publishes the state.
+
+    The memory a step freed is handed back before the next (`norn.run.release`).
+11. **Deployment.** As fu deploys (the owner's decision of 2026-12-11): a checkout of
+    the release tag, installed editable by `scripts/install.sh` (ADR 0001's amendment),
+    so the commit is read from the checkout. A dirty checkout is refused unless
+    `--allow-dirty`, which a research run alone may pass (exit 2 otherwise).
+    `NORN_GIT_SHA` names the commit where there is no checkout.
+12. **The golden fixture's expected outputs** are under `tests/fixtures/golden/
+    expected/`:
+    - the realized set;
+    - the run of `golden_vol@1` (`us_vol_v1@1` from the fixture's first origin, so the
+      fixture's run is its model's first);
+    - its model file.
+
+    `scripts/make_golden_expected.py` makes them with `norn compute`, and
+    `tests/test_golden_expected.py` holds a fresh run to them. The expected `duk
+    forecast` reads, with their horizons derived on read, moved to A6-8
+    ([norn#67](https://github.com/rtrimble13/norn/issues/67)): the derivation is
+    scoring's copy (VM-A8), and the reads' columns are fafnir's VM-A9.

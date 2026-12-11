@@ -23,8 +23,6 @@ STUB_MODULES = [
     "norn.returns",
     "norn.cma",
     "norn.covariance",
-    "norn.run",
-    "norn.state",
     "norn.reproduce",
     "norn.evaluation.generic",
     "norn.evaluation.model",
@@ -48,6 +46,13 @@ def test_every_planned_function_raises_naming_its_milestone(module_name: str) ->
         with pytest.raises(NotImplementedError, match=r"milestone VM-[ABC]\d+ \(norn#\d+"):
             fn()  # type: ignore[operator]
         assert re.search(r"VM-[ABC]\d+, norn#\d+", fn.__doc__ or ""), name
+
+
+def test_the_backfill_is_planned_for_a6_4() -> None:
+    from norn.run import backfill
+
+    with pytest.raises(NotImplementedError, match=r"milestone VM-A6 \(norn#27"):
+        backfill()
 
 
 def test_generic_evaluation_layer_imports_nothing_from_norn() -> None:

@@ -167,9 +167,9 @@ def test_dq_flags_are_error_level_open_or_resolved(source: FixtureSource) -> Non
     t = source.dq_flags(date(2024, 1, 2), date(2024, 12, 31)).table
     assert set(t["severity"].to_pylist()) == {"error"}  # 1012's warn-level gap is not one
     by_security = sorted(set(t["security_id"].to_pylist()))
-    assert by_security == [1007, 1008]
+    assert by_security == [1007, 1008, 1014]
     resolved = [r for r in t.to_pylist() if r["resolved_at"] is not None]
-    assert [r["security_id"] for r in resolved] == [1008]
+    assert [r["security_id"] for r in resolved] == [1008, 1014]
 
 
 def test_delisting_returns_are_fus_imputed_rows_only(source: FixtureSource) -> None:

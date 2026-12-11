@@ -53,7 +53,7 @@ def test_source_metadata_and_installed_command_agree_on_the_version() -> None:
 
 
 #: The commands built so far; the rest of ADR 0009's are planned.
-BUILT_COMMANDS = {"registry export"}
+BUILT_COMMANDS = {"registry export", "compute"}
 
 
 def _commands(parser: object) -> set[str]:
@@ -100,10 +100,10 @@ def test_an_unbuilt_command_prints_the_envelope_names_its_milestone_and_exits_1(
 def test_text_mode_reports_an_unbuilt_command_on_stderr(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert main(["compute"]) == ExitCode.ERROR
+    assert main(["backfill"]) == ExitCode.ERROR
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err.startswith("norn: error: norn compute is not built yet")
+    assert captured.err.startswith("norn: error: norn backfill is not built yet")
 
 
 @pytest.mark.parametrize("argv", [["no-such-command"], [], ["model"], ["--format", "yaml"]])

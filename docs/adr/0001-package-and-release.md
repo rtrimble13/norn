@@ -105,3 +105,38 @@ code.
   would put model code into every fafnir release.
 - **A shared release library for fu and norn.** Two consumers of about 160 lines do
   not justify a third repository.
+
+## Amendment (VM-A6, A6-3, 2026-12-11): installed editable from a checkout
+
+Decision 7's `scripts/install.sh` now installs norn **editable from the git checkout it
+is in**, into the checkout's `.venv` (or `PREFIX`). It refuses a directory that is not
+a checkout. This is how fu is deployed on the host, and it is the owner's decision of
+2026-12-11. Every manifest records the commit norn ran, and norn reads that commit
+from the checkout. The host keeps a checkout of the release tag, owned by the user that
+runs norn, and upgrades by checking out the next tag. Where there is no checkout (a
+`pip install`), `NORN_GIT_SHA` names the commit. A checkout with uncommitted changes is
+refused for a daily or backfill run (ADR 0006's amendment of the same date).
+
+## Amendment (VM-A6, A6-3, 2026-12-11): NumPy and SciPy pinned, Python 3.12 or later
+
+Decision 2 left NumPy and SciPy at lower bounds. A6-3's golden expected outputs failed
+on CI's Python 3.11 job, which could install only NumPy 2.4.6 and SciPy 1.17.1, and the
+pins below were made for that. The cause turned out to be the CPU, not the versions:
+the same failure appeared on a runner with the pinned versions, and NumPy's
+vectorised code paths alone reproduce it (ADR 0002's amendment of the same date). The
+pins stay, because the same fragile fits make an upgrade just as able to move numbers.
+
+So, by the owner's decisions of 2026-12-11:
+
+- **NumPy and SciPy are pinned to one exact version each, as `arch` is** (ADR 0002):
+  `numpy==2.5.5` and `scipy==1.18.1`.
+- Moving any of the three pins is the owner's decision and at least a minor release. In
+  the same pull request, the golden fixture's expected outputs are made again and the
+  arima-garch cross-check passes on the new versions.
+- The manifest's code block already records all three versions, and the run id
+  includes them.
+- **norn needs Python 3.12 or later.** NumPy 2.5 publishes no wheels for 3.11. CI tests
+  3.12 and 3.13; the host runs one of them.
+- pandas, pyarrow and jsonschema keep lower bounds. They read and write, and do not fit.
+  A change in a Parquet file's bytes from a new pyarrow shows in the reproduction test
+  (A6-5), which compares values, not bytes.

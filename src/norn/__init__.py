@@ -5,6 +5,12 @@ prints it, every run manifest will record it, and ``scripts/release.py`` is the 
 thing that rewrites it.
 """
 
-__version__ = "0.13.0"
+# Before anything imports NumPy, Arrow or OpenBLAS: one set of code paths on every
+# machine (norn._numerics; ADR 0002's amendment of 2026-12-11).
+from norn import _numerics
+
+_numerics.apply()
+
+__version__ = "0.14.0"
 
 __all__ = ["__version__"]

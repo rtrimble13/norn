@@ -85,7 +85,7 @@ from dataclasses import dataclass, field, fields, replace
 from datetime import date, timedelta
 from enum import StrEnum
 from functools import cached_property
-from typing import Any, TypeVar
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -110,7 +110,7 @@ from norn.realized import (
     per_security,
     session_inputs,
 )
-from norn.universe import FUND, compute_coverage, types_by_session
+from norn.universe import FUND, Coverage, compute_coverage, types_by_session
 from norn.volatility import garch
 from norn.volatility import har as H
 from norn.volatility import longrun as LR
@@ -739,10 +739,8 @@ def check_integrity(rows: pa.Table) -> None:
 # One security's walk
 # ---------------------------------------------------------------------------------------
 
-_T = TypeVar("_T", Returns, SessionInputs)
 
-
-def _head(obj: _T, n: int) -> _T:
+def _head[T: (Returns, SessionInputs)](obj: T, n: int) -> T:
     """``obj`` with every per-session array cut at session ``n``: nothing after the run's
     last origin can enter its computation."""
     cut = {
@@ -1447,6 +1445,7 @@ class WalkForwardInputs:
     calendar: Calendar
     series: list[SeriesInputs]
     lineage: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    coverage: Coverage | None = None  # the batch's coverage: its counts and limitations
 
 
 def read_inputs(
@@ -1587,7 +1586,7 @@ def read_inputs(
         *coverage.lineage,
         *(r.lineage for r in (meta, calendar_read, prices, bars, rates, snapshots)),
     )
-    return WalkForwardInputs(cal, series, tuple(lineage))
+    return WalkForwardInputs(cal, series, tuple(lineage), coverage)
 
 
 def long_run_anchors(
@@ -1597,6 +1596,7 @@ def long_run_anchors(
     security_ids: Sequence[int],
     config: WalkForwardConfig = WALK_FORWARD_V1,
     batch_size: int = READ_BATCH_SIZE,
+    lineage: list[dict[str, Any]] | None = None,
 ) -> dict[int, dict[date, LR.AnchorResult]]:
     """V̄ (§6.10) at every month-end from ``start`` to ``end``, for ``security_ids``.
 
@@ -1605,8 +1605,12 @@ def long_run_anchors(
     not, from far enough back that a halted member still has its bars
     (``halt_carry_max_days``). A member whose moments cannot be read is refused (exit 3):
     a median over the members that happened to be read is not the bucket's.
+
+    ``lineage``, when given, receives the lineage block of every read made here.
     """
+    reads: list[dict[str, Any]] = [] if lineage is None else lineage
     calendar_read = source.calendar(start, _last_day(end))
+    reads.append(calendar_read.lineage)
     open_days = sorted(
         d
         for d, is_open in zip(
@@ -1630,6 +1634,7 @@ def long_run_anchors(
         final_review=True,
         batch_size=batch_size,
     )
+    reads += agg.lineage
     reviews: dict[date, dict[int, int]] = {d: {} for d in month_ends}
     for d, sid, bucket in zip(
         agg.buckets["review_date"].to_pylist(),
@@ -1644,6 +1649,7 @@ def long_run_anchors(
     owns: dict[date, dict[int, LR.OwnLongRun | LR.LongRunRefusal]] = {d: {} for d in month_ends}
     for batch in batches(wanted, batch_size):
         inputs = read_inputs(source, read_start, end, batch, config, windows_only=True)
+        reads += inputs.lineage
         days = inputs.calendar.sessions
         where = {d: i for i, d in enumerate(days)}
         for series in inputs.series:
@@ -1685,7 +1691,8 @@ def run(
         ids = sorted({int(s) for s in security_ids})
     if not ids:
         raise InputError(f"no security trades from {start} to {end}")
-    anchors = long_run_anchors(source, start, end, ids, config, batch_size)
+    anchor_reads: list[dict[str, Any]] = []
+    anchors = long_run_anchors(source, start, end, ids, config, batch_size, anchor_reads)
     results: list[WalkForwardResult] = []
     for batch in batches(ids, batch_size):
         given = None
@@ -1699,6 +1706,7 @@ def run(
         result = walk_forward(inputs.calendar, series, start, end, config, given)
         results.append(replace(result, lineage=inputs.lineage))
     merged = merge(results)
+    merged = replace(merged, lineage=(*anchor_reads, *merged.lineage))
     if state is not None:
         dropped = tuple(sorted(set(state.series) - set(merged.state.series)))
         merged = replace(merged, dropped=dropped)

@@ -1,20 +1,708 @@
-"""A run: walk-forward, models and the artifact; the backfill in chunks (ADR 0006,
-ADR 0009).
+"""A run: walk-forward, models and the artifact (ADR 0006 decisions 8-12 and its A6-3
+amendment; ADR 0009).
 
-Not built yet: milestone VM-A6. Every function here raises
-``NotImplementedError`` naming its milestone and issue.
+:func:`compute` makes one run of a model version over the sessions from ``start`` to
+``end``, or, with no model, the model-independent realized set, and writes its artifact
+(``norn.artifacts.writer``). It takes the shape the timing run measured
+(``scripts/time_run.py``, A4-17):
+
+1. **In the parent**: the calendar and the universe; the open error-level DQ flags,
+   read once for every security and turned into ``input_dq`` (:func:`input_dq`); V̄'s
+   cross section (it needs every size-bucket member, ``walkforward.long_run_anchors``).
+2. **In worker processes, by batch of securities**: each batch read, walked from its
+   securities' states and assembled into the artifact's tables
+   (``norn.artifacts.assemble``). Nothing in a batch depends on another, so the tables
+   are those one process gives, whatever the number of workers.
+3. **In the parent**: the run id derived from everything that determines the output
+   (:func:`derive_run_id`), the state staged and read back, the artifact written and
+   then the state published (``norn.state``).
+
+The memory each step freed is handed back to the system before the next
+(:func:`release`, norn#61).
+
+**The starting state.** A run whose first origin is its model's first origin
+(``start_date``) starts cold. Any other starts from the state its model's run with the
+session before left under ``state_dir``, and refuses (exit 3) without it: a run never
+starts cold where its model has history. A first origin before the model's first is a
+usage error.
+
+The backfill in chunks is :func:`backfill` (A6-4, norn#27).
 """
 
 from __future__ import annotations
 
-from typing import NoReturn
+import bisect
+import ctypes
+import ctypes.util
+import gc
+import json
+import socket
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, time, timedelta
+from multiprocessing import get_context
+from pathlib import Path
+from typing import Any, NoReturn
+from zoneinfo import ZoneInfo
 
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from norn import library as L
+from norn import realized as R
+from norn import walkforward as W
 from norn._planned import planned
+from norn.artifacts import assemble as A
+from norn.artifacts import writer as WR
+from norn.artifacts.manifest import (
+    Counts,
+    Limitation,
+    ModelRef,
+    RunInfo,
+    RunType,
+    code_block,
+    diagnostics_block,
+    git_commit,
+    provenance,
+)
+from norn.artifacts.registry import canonical_json
+from norn.data import READ_BATCH_SIZE, DukSource, FixtureSource, Source, batches
+from norn.errors import InputError, UsageError
+from norn.model import REALIZED_V1, UNIVERSE_V1, ModelVersion, WalkForwardConfig
+from norn.state import discard_state, load_state, publish_state, stage_state
+from norn.universe import TYPE_UNKNOWN
+
+#: The namespace of run ids (uuid5): a fixed, arbitrary UUID. Never changed: it is
+#: part of every run id.
+RUN_NAMESPACE = uuid.UUID("8f1d2c64-5a7e-4b39-9e0b-3c6a1f2d7e58")
+#: The run id the batches assemble their tables under, replaced once the run id is
+#: derived (the run id depends on every read, so it is known only at the end).
+PENDING_RUN_ID = "00000000-0000-0000-0000-000000000000"
+#: The diagnostics configuration until VM-A8 (norn#34) builds the diagnostics.
+NO_DIAGNOSTICS: Mapping[str, Any] = {}
+#: Error-level flags only make a row ``input_dq`` (fafnir ADR 0042 §1).
+DQ_SEVERITY = "error"
+#: A flag is open at origin t when it was detected before this time, New York, on the
+#: day after t, and not resolved before it (live runs; fafnir ADR 0042 §1).
+DQ_CUTOFF = time(9, 30)
+_NEW_YORK = ZoneInfo("America/New_York")
+
+LIMIT_DIAGNOSTICS = Limitation(
+    "diagnostics_not_built",
+    "No fit diagnostics are computed yet (VM-A8, norn#34): the diagnostics configuration "
+    "is empty and no threshold was checked.",
+)
+LIMIT_DQ_QUEUE = Limitation(
+    "dq_flags_today",
+    "A backfilled run reads today's DQ queue with today's repaired bars: input_dq marks "
+    "the flags open now on a bar in the fit window or at the origin, and flags from "
+    "before the DQ framework existed cannot be reconstructed (fafnir ADR 0042 §1).",
+)
+
+SourceFactory = Callable[[], Source]
 
 
-def compute() -> NoReturn:
-    """Planned: A run of norn compute (VM-A6, norn#26)."""
-    planned("VM-A6", "A run of norn compute", 26)
+@dataclass(frozen=True)
+class SourceSpec:
+    """Where a run reads: a database through ``duk`` or a fixture directory. Picklable,
+    so each worker process opens its own source."""
+
+    dsn: str | None = None
+    fixture: Path | None = None
+
+    def __post_init__(self) -> None:
+        if (self.dsn is None) == (self.fixture is None):
+            raise UsageError("a run reads from a DSN or from a fixture directory, not both")
+
+    def __call__(self) -> Source:
+        if self.fixture is not None:
+            return FixtureSource(self.fixture)
+        assert self.dsn is not None
+        return DukSource(self.dsn)
+
+
+_LIBC: ctypes.CDLL | None = None
+
+
+def release() -> None:
+    """Hand the memory a finished step freed back to the system (norn#61): the step's
+    tables are gone, but Arrow's pool and the C heap keep the pages, and the next step's
+    peak would sit on top of them."""
+    global _LIBC
+    gc.collect()
+    pa.default_memory_pool().release_unused()
+    if _LIBC is None:
+        _LIBC = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
+    _LIBC.malloc_trim(0)
+
+
+# ---------------------------------------------------------------------------------------
+# The run id
+# ---------------------------------------------------------------------------------------
+
+
+def fingerprint(block: Mapping[str, Any]) -> dict[str, Any]:
+    """A lineage block without the time it was read: what identifies the input."""
+    return {k: v for k, v in block.items() if k != "read_at"}
+
+
+def _identity(block: Mapping[str, Any]) -> dict[str, Any]:
+    """What a read says about the data it read: its lineage without the time it was
+    read and the arguments it was called with."""
+    return {k: v for k, v in block.items() if k not in ("read_at", "args")}
+
+
+def unique_lineage(blocks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Every read once, in the order first made: a read repeated with the same
+    arguments over the same state (the calendar, the rates) is one input."""
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for block in blocks:
+        key = canonical_json(fingerprint(block))
+        if key not in seen:
+            seen.add(key)
+            out.append(dict(block))
+    return out
+
+
+def derive_run_id(
+    *,
+    model: ModelRef | None,
+    run_type: RunType,
+    origins: Sequence[date],
+    code: Mapping[str, str],
+    state: Mapping[str, Any] | None,
+    diagnostics: Mapping[str, Any],
+    inputs: Sequence[Mapping[str, Any]],
+) -> str:
+    """The run id: a uuid5 of everything that determines the output (ADR 0006 decision
+    9). The model's hash, name and version; the run type and origins; the code block;
+    the starting state; the diagnostics configuration's hash; every read's lineage but
+    the time it was read and its arguments, once each, in order. Times and the host are
+    not in it.
+
+    A read's arguments (its dates and securities) follow from what the id holds: the
+    model's configuration, the dates and the state of the data. What they add is how
+    the run was cut into batches, which changes no output, so a run gives one id
+    whatever its ``--batch-size`` and ``--workers`` (the A6-3 amendment)."""
+    parts = {
+        "model": None if model is None else model.block(),
+        "run_type": run_type,
+        "date_from": origins[0].isoformat(),
+        "date_to": origins[-1].isoformat(),
+        "code": dict(code),
+        "state": None if state is None else dict(state),
+        "diagnostics": diagnostics_block(diagnostics)["config_hash"],
+        "inputs": sorted({canonical_json(_identity(b)) for b in inputs}),
+    }
+    return str(uuid.uuid5(RUN_NAMESPACE, canonical_json(parts)))
+
+
+def with_run_id(table: pa.Table, run_id: str) -> pa.Table:
+    """``table`` with its ``run_id`` column set to ``run_id``."""
+    i = table.schema.get_field_index("run_id")
+    column = pa.array([run_id] * table.num_rows, table.schema.field(i).type)
+    return table.set_column(i, table.schema.field(i), column)
+
+
+# ---------------------------------------------------------------------------------------
+# input_dq
+# ---------------------------------------------------------------------------------------
+
+
+def dq_cutoff(origin: date) -> datetime:
+    """The instant a flag must be detected before to be open at ``origin``: 09:30 New
+    York time on the next calendar day, after the night's load and before any session
+    that could follow."""
+    return datetime.combine(origin + timedelta(days=1), DQ_CUTOFF, _NEW_YORK).astimezone(UTC)
+
+
+@dataclass(frozen=True)
+class InputDq:
+    """The (origin, security) pairs flagged ``input_dq`` and the flag ids behind them."""
+
+    pairs: pa.Table  # origin, security_id
+    flag_ids: dict[int, list[int]]
+
+    def for_batch(self, ids: Sequence[int]) -> pa.Table:
+        mask = pc.is_in(self.pairs["security_id"], value_set=pa.array(list(ids), pa.int64()))
+        return self.pairs.filter(mask)
+
+
+def input_dq(
+    flags: pa.Table,
+    sessions: Sequence[date],
+    origins: Sequence[date],
+    window: int,
+    live: bool,
+) -> InputDq:
+    """The origins each open error-level DQ flag marks (ADR 0006 decision 2, fafnir ADR
+    0042 §1): every origin whose trailing ``window`` sessions, the origin included,
+    hold the flagged bar, and at which the flag is open. A live run reads "open" from
+    ``detected_at`` and ``resolved_at`` at :func:`dq_cutoff`; a backfilled run sees
+    today's queue with today's repaired bars, so a flag is open when it is not resolved
+    (:data:`LIMIT_DQ_QUEUE`). ``sessions`` must reach ``window`` sessions before the
+    first origin."""
+    pairs: set[tuple[date, int]] = set()
+    ids: dict[int, set[int]] = {}
+    position = {d: i for i, d in enumerate(sessions)}
+    for flag in flags.to_pylist():
+        if flag["severity"] != DQ_SEVERITY:
+            continue
+        j = position.get(flag["trade_date"])
+        if j is None:
+            continue  # not a session within reach of any origin's window
+        last = sessions[min(j + window - 1, len(sessions) - 1)]
+        lo = bisect.bisect_left(origins, flag["trade_date"])
+        hi = bisect.bisect_right(origins, last)
+        for origin in origins[lo:hi]:
+            if live:
+                cut = dq_cutoff(origin)
+                resolved = flag["resolved_at"]
+                open_ = flag["detected_at"] < cut and (resolved is None or resolved >= cut)
+            else:
+                open_ = flag["resolved_at"] is None
+            if open_:
+                sid = int(flag["security_id"])
+                pairs.add((origin, sid))
+                ids.setdefault(sid, set()).add(int(flag["flag_id"]))
+    ordered = sorted(pairs)
+    table = pa.table(
+        {
+            "origin": pa.array([p[0] for p in ordered], pa.date32()),
+            "security_id": pa.array([p[1] for p in ordered], pa.int64()),
+        }
+    )
+    return InputDq(table, {s: sorted(v) for s, v in sorted(ids.items())})
+
+
+# ---------------------------------------------------------------------------------------
+# A batch, in a worker
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Job:
+    source: SourceFactory
+    start: date
+    end: date
+    ids: tuple[int, ...]
+    config: WalkForwardConfig
+    state: W.WalkForwardState | None
+    anchors: dict[int, dict[date, Any]]
+    series: tuple[A.SeriesMethod, ...]
+    input_dq: pa.Table
+
+
+@dataclass(frozen=True)
+class _Done:
+    tables: dict[str, pa.Table]
+    state: W.WalkForwardState
+    lineage: tuple[dict[str, Any], ...]
+    absent: dict[str, int]
+    type_unknown: int
+    limitations: list[dict[str, str]]
+
+
+def _walk_batch(job: _Job) -> _Done:
+    source = job.source()
+    inputs = W.read_inputs(source, job.start, job.end, job.ids, job.config, job.state)
+    series = [replace(s, anchors=job.anchors.get(s.security_id, {})) for s in inputs.series]
+    result = W.walk_forward(inputs.calendar, series, job.start, job.end, job.config, job.state)
+    tables: dict[str, pa.Table] = {
+        "security_state": A.security_state(result, job.series, job.input_dq, PENDING_RUN_ID)
+    }
+    monthend = A.security_monthend(result, job.series, job.input_dq, PENDING_RUN_ID)
+    param = A.security_param(result, job.series, PENDING_RUN_ID)
+    for name, table in (("security_monthend", monthend), ("security_param", param)):
+        if table is not None:
+            tables[name] = table
+    absent: dict[str, int] = {}
+    for (_, reason), n in result.absent_counts().items():
+        absent[reason] = absent.get(reason, 0) + n
+    coverage = inputs.coverage
+    return _Done(
+        tables=tables,
+        state=result.state,
+        lineage=inputs.lineage,
+        absent=absent,
+        type_unknown=0 if coverage is None else coverage.totals().get(TYPE_UNKNOWN, 0),
+        limitations=[] if coverage is None else list(coverage.limitations),
+    )
+
+
+# ---------------------------------------------------------------------------------------
+# The run
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RunResult:
+    """What a run did: its id, artifact and manifest, and the state it left."""
+
+    run_id: str
+    artifact: Path
+    manifest: dict[str, Any]
+    state: Path | None = None
+    state_sha256: str | None = None
+    origins: tuple[date, ...] = ()
+    starting_state: Mapping[str, Any] | None = None
+    limitations: tuple[str, ...] = field(default_factory=tuple)
+
+    def summary(self) -> dict[str, Any]:
+        """The command's JSON fields (ADR 0009)."""
+        m = self.manifest
+        return {
+            "run_id": self.run_id,
+            "run_type": m["run_type"],
+            "provenance": m["provenance"],
+            "model": None
+            if m["model"] is None
+            else f"{m['model']['name']}@{m['model']['version']}",
+            "config_hash": None if m["model"] is None else m["model"]["config_hash"],
+            "date_from": m["origins"]["date_from"],
+            "date_to": m["origins"]["date_to"],
+            "origins": len(m["origins"]["dates"]),
+            "artifact": str(self.artifact),
+            "manifest_sha256": WR.sha256_file(self.artifact / "manifest.json"),
+            "files": len(m["outputs"]),
+            "counts": m["counts"],
+            "starting_state": None if self.starting_state is None else dict(self.starting_state),
+            "state": None if self.state is None else str(self.state),
+            "state_sha256": self.state_sha256,
+            "limitations": [x["code"] for x in m["limitations"]],
+        }
+
+
+def _sessions(source: Source, start: date, end: date, back: int) -> tuple[list[date], Any]:
+    """The XNYS sessions from ``back`` sessions (or more) before ``start`` to ``end``."""
+    days = int(back * 7 / 5 * 1.1) + 31
+    read = source.calendar(start - timedelta(days=days), end)
+    sessions = sorted(
+        d
+        for d, is_open in zip(
+            read.table["date"].to_pylist(), read.table["is_open"].to_pylist(), strict=True
+        )
+        if is_open
+    )
+    return sessions, read.lineage
+
+
+def _limitations(*groups: Sequence[Mapping[str, str] | Limitation]) -> tuple[Limitation, ...]:
+    out: dict[str, Limitation] = {}
+    for group in groups:
+        for x in group:
+            lim = x if isinstance(x, Limitation) else Limitation(x["code"], x["text"])
+            out.setdefault(lim.code, lim)
+    return tuple(out.values())
+
+
+def _check_args(run_type: RunType, allow_dirty: bool, workers: int, batch_size: int) -> None:
+    provenance(run_type)
+    if allow_dirty and run_type != "research":
+        raise UsageError(
+            "--allow-dirty is for a research run only: a daily or backfill run names the "
+            "commit it ran, and a dirty checkout's commit does not describe its code",
+            run_type=run_type,
+        )
+    if workers < 0 or batch_size < 1:
+        raise UsageError("--workers is 0 or more and --batch-size 1 or more")
+
+
+def compute(
+    model: ModelVersion | None,
+    start: date,
+    end: date,
+    source: SourceFactory,
+    out: Path,
+    run_type: RunType,
+    *,
+    state_dir: Path | None = None,
+    allow_dirty: bool = False,
+    workers: int = 0,
+    batch_size: int = READ_BATCH_SIZE,
+) -> RunResult:
+    """One run over the sessions from ``start`` to ``end``: ``model``'s, or with
+    ``model`` None the realized set. ``workers`` 0 walks the batches in this process.
+    See the module for the steps and refusals."""
+    _check_args(run_type, allow_dirty, workers, batch_size)
+    if end < start:
+        raise UsageError(f"--to {end} precedes --from {start}")
+    git_sha = git_commit(allow_dirty)
+    started = datetime.now(UTC)
+    if model is None:
+        if state_dir is not None:
+            raise UsageError("the realized set keeps no state: --state-dir is for a model run")
+        return _realized_set(start, end, source(), out, run_type, git_sha, started, batch_size)
+    if state_dir is None:
+        raise UsageError("a model run reads and leaves its state: --state-dir is required")
+    return _model_run(
+        model, start, end, source, out, run_type, state_dir, git_sha, started, workers, batch_size
+    )
+
+
+def _model_run(
+    model: ModelVersion,
+    start: date,
+    end: date,
+    factory: SourceFactory,
+    out: Path,
+    run_type: RunType,
+    state_dir: Path,
+    git_sha: str,
+    started: datetime,
+    workers: int,
+    batch_size: int,
+) -> RunResult:
+    ref = ModelRef(model.name, model.version, model.model_family, model.checked())
+    config = model.config
+    window = config.garch.fit_window_max
+    source = factory()
+    sessions, calendar_lineage = _sessions(source, start, end, window)
+    origins = [d for d in sessions if start <= d <= end]
+    if not origins:
+        raise InputError(f"no XNYS session from {start} to {end}")
+    later = [d for d in sessions if d >= model.start_date]
+    first = later[0] if later else model.start_date
+    if origins[0] < first:
+        raise UsageError(
+            f"{model.spec}'s first origin is {first}: a run of it starts there or after",
+            model=model.spec,
+        )
+    loaded = None
+    if origins[0] != first:
+        before = sessions[bisect.bisect_left(sessions, origins[0]) - 1]
+        loaded = load_state(state_dir, model, before)
+    state_block = None if loaded is None else loaded.input_block()
+
+    universe = source.universe(start, end)
+    ids = sorted({int(s) for s in universe.table["security_id"].to_pylist()})
+    if not ids:
+        raise InputError(f"no security trades from {start} to {end}")
+    reads: list[dict[str, Any]] = [calendar_lineage, universe.lineage]
+
+    live = provenance(run_type) == "live"
+    dq_from = sessions[max(0, bisect.bisect_left(sessions, origins[0]) - window + 1)]
+    flags = source.dq_flags(dq_from, end)
+    dq = input_dq(flags.table, sessions, origins, window, live)
+    dq_block = dict(flags.lineage)
+    dq_block["flag_ids"] = {str(s): v for s, v in dq.flag_ids.items()}
+    reads.append(dq_block)
+    del flags
+    release()
+
+    anchors = W.long_run_anchors(source, start, end, ids, config, batch_size, reads)
+    release()
+
+    series = tuple(A.SeriesMethod(s.code, _method(L.SERIES[s.code].method)) for s in model.series)
+    jobs = []
+    for batch in batches(ids, batch_size):
+        given = None
+        if loaded is not None:
+            mine = set(batch)
+            given = W.WalkForwardState(
+                loaded.state.as_of, {s: v for s, v in loaded.state.series.items() if s in mine}
+            )
+        jobs.append(
+            _Job(
+                factory,
+                start,
+                end,
+                tuple(batch),
+                config,
+                given,
+                {s: anchors[s] for s in batch if s in anchors},
+                series,
+                dq.for_batch(batch),
+            )
+        )
+    del anchors
+    if workers == 0:
+        done = []
+        for job in jobs:
+            done.append(_walk_batch(job))
+            release()
+    else:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("forkserver")) as pool:
+            done = list(pool.map(_walk_batch, jobs))
+    del jobs
+    release()
+
+    tables: dict[str, pa.Table] = {}
+    for name in ("security_state", "security_monthend", "security_param"):
+        parts = [d.tables[name] for d in done if name in d.tables]
+        if parts:
+            tables[name] = pa.concat_tables(parts)
+    states: dict[int, W.SeriesState] = {}
+    refused: dict[str, int] = {}
+    for d in done:
+        states.update(d.state.series)
+        for reason, n in d.absent.items():
+            refused[reason] = refused.get(reason, 0) + n
+        reads += d.lineage
+    type_unknown = sum(d.type_unknown for d in done)
+    if type_unknown:
+        refused[TYPE_UNKNOWN] = refused.get(TYPE_UNKNOWN, 0) + type_unknown
+    leaves = W.WalkForwardState(origins[-1], dict(sorted(states.items())))
+    limitations = _limitations(
+        *(d.limitations for d in done),
+        [LIMIT_DIAGNOSTICS],
+        [] if live else [LIMIT_DQ_QUEUE],
+    )
+    del done
+    inputs = unique_lineage(reads)
+    code = code_block(git_sha)
+    run_id = derive_run_id(
+        model=ref,
+        run_type=run_type,
+        origins=origins,
+        code=code,
+        state=state_block,
+        diagnostics=NO_DIAGNOSTICS,
+        inputs=inputs,
+    )
+    tables = {name: with_run_id(t, run_id) for name, t in tables.items()}
+    counts = _counts(tables, origins, refused)
+    staged = stage_state(state_dir, model, leaves, run_id)
+    made = _made_before(out, run_id)
+    if made is not None:
+        where = publish_state(staged)
+        return RunResult(
+            run_id, made, _read_manifest(made), where, staged.sha256, tuple(origins), state_block
+        )
+    try:
+        artifact = WR.write_artifact(
+            out,
+            RunInfo(
+                run_id=run_id,
+                run_type=run_type,
+                model=ref,
+                origins=tuple(origins),
+                code=code,
+                diagnostics=NO_DIAGNOSTICS,
+                started_at=started,
+                finished_at=max(started, datetime.now(UTC)),
+                host=socket.gethostname(),
+                inputs=[*([state_block] if state_block else []), *inputs],
+                flag_bits=A.FLAG_BITS,
+                limitations=limitations,
+            ),
+            tables,
+            counts,
+        )
+    except BaseException:
+        discard_state(staged)
+        raise
+    where = publish_state(staged)
+    return RunResult(
+        run_id,
+        artifact.path,
+        artifact.manifest,
+        where,
+        staged.sha256,
+        tuple(origins),
+        state_block,
+    )
+
+
+def _realized_set(
+    start: date,
+    end: date,
+    source: Source,
+    out: Path,
+    run_type: RunType,
+    git_sha: str,
+    started: datetime,
+    batch_size: int,
+) -> RunResult:
+    """The model-independent realized set: every realized estimate on every origin
+    (``security_realized``), named by its series code (A6-6)."""
+    est = R.realized(source, start, end, REALIZED_V1, UNIVERSE_V1, batch_size=batch_size)
+    origins = list(est.coverage.origins)
+    if not origins:
+        raise InputError(f"no XNYS session from {start} to {end}")
+    codes = {name: L.realized_code(name) for name in R.estimates(REALIZED_V1)}
+    table = A.security_realized(est, codes, PENDING_RUN_ID)
+    refused: dict[str, int] = {}
+    for reason in est.refusals["reason"].to_pylist():
+        refused[reason] = refused.get(reason, 0) + 1
+    unknown = est.coverage.totals().get(TYPE_UNKNOWN, 0)
+    if unknown:
+        refused[TYPE_UNKNOWN] = refused.get(TYPE_UNKNOWN, 0) + unknown
+    limitations = _limitations(est.limitations, [LIMIT_DIAGNOSTICS])
+    inputs = unique_lineage(est.lineage)
+    del est
+    release()
+    code = code_block(git_sha)
+    run_id = derive_run_id(
+        model=None,
+        run_type=run_type,
+        origins=origins,
+        code=code,
+        state=None,
+        diagnostics=NO_DIAGNOSTICS,
+        inputs=inputs,
+    )
+    tables = {"security_realized": with_run_id(table, run_id)}
+    made = _made_before(out, run_id)
+    if made is not None:
+        return RunResult(run_id, made, _read_manifest(made), origins=tuple(origins))
+    artifact = WR.write_artifact(
+        out,
+        RunInfo(
+            run_id=run_id,
+            run_type=run_type,
+            model=None,
+            origins=tuple(origins),
+            code=code,
+            diagnostics=NO_DIAGNOSTICS,
+            started_at=started,
+            finished_at=max(started, datetime.now(UTC)),
+            host=socket.gethostname(),
+            inputs=inputs,
+            flag_bits=A.FLAG_BITS,
+            limitations=limitations,
+        ),
+        tables,
+        _counts(tables, origins, refused),
+    )
+    return RunResult(run_id, artifact.path, artifact.manifest, origins=tuple(origins))
+
+
+def _made_before(out: Path, run_id: str) -> Path | None:
+    """The artifact of this very run, if a run made it before. The run id names every
+    input and the code, so the run made again has nothing to add: the artifact is never
+    written twice (invariant 8), and a run that published its artifact but stopped
+    before its state leaves the state now."""
+    final = out / run_id
+    return final if (final / "manifest.json").is_file() else None
+
+
+def _read_manifest(artifact: Path) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((artifact / "manifest.json").read_text(encoding="utf-8"))
+    return data
+
+
+def _method(method: str) -> W.Model:
+    """The walk-forward method that computes a library series' ``method``."""
+    return W.Model.HAR if method == "har_rv" else W.Model(method)
+
+
+def _counts(
+    tables: Mapping[str, pa.Table], origins: Sequence[date], refused: dict[str, int]
+) -> Counts:
+    rows = WR.derive_counts(tables, origins)
+    return Counts(
+        universe=rows["universe"],
+        refused=dict(sorted(refused.items())),
+        fallback=rows["fallback"],
+        pending=rows["pending"],
+        nonconverged=rows["nonconverged"],
+        input_dq_rows=rows["input_dq_rows"],
+        fits=rows["fits"],
+    )
 
 
 def backfill() -> NoReturn:

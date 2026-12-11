@@ -6,7 +6,8 @@ command, a command prints exactly one JSON object to stdout: the envelope
 ``error`` object. Logs and human text for errors go to stderr. The exit status
 follows ``norn.errors.ExitCode``.
 
-Built: ``norn --version`` (VM-A1) and ``norn registry export`` (A6-6). Every other
+Built: ``norn --version`` (VM-A1), ``norn registry export`` (A6-6) and ``norn
+compute`` (A6-3). Every other
 command of ADR 0009 exists so the interface is fixed for fafnir's
 ``scripts/forecast_update.sh``, and reports the milestone and issue that deliver it
 with exit status 1; none of them pretends to work. A command's flags are defined with
@@ -20,6 +21,7 @@ import hashlib
 import json
 import sys
 from collections.abc import Callable, Sequence
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,7 +40,6 @@ ENVELOPE = ("command", "norn_version", "status", "error")
 
 #: The commands of ADR 0009 not built yet: (path, milestone, issue, what it will do).
 PLANNED_COMMANDS: tuple[tuple[tuple[str, ...], str, int, str], ...] = (
-    (("compute",), "VM-A6", 26, "Compute origins for a model version and write a run artifact"),
     (("backfill",), "VM-A6", 27, "Compute a long range in month-end-aligned, resumable chunks"),
     (("score",), "VM-A8", 34, "Build matured targets, apply the pending rule, write accuracy"),
     (("diagnose",), "VM-A8", 34, "Report a run's diagnostics (exit 5 on a breach)"),
@@ -97,6 +98,72 @@ def _registry_export(args: argparse.Namespace) -> Result:
     }
 
 
+def _date(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a date (YYYY-MM-DD)") from exc
+
+
+def _compute(args: argparse.Namespace) -> Result:
+    from norn import run
+
+    model = None if args.realized else _model(args)
+    source = run.SourceSpec(dsn=args.dsn, fixture=args.fixture)
+    result = run.compute(
+        model,
+        args.date_from,
+        args.date_to,
+        source,
+        args.out,
+        args.run_type,
+        state_dir=args.state_dir,
+        allow_dirty=args.allow_dirty,
+        workers=args.workers,
+        batch_size=args.batch_size,
+    )
+    return result.summary()
+
+
+def _add_compute(top: Any) -> None:
+    from norn.data import READ_BATCH_SIZE
+
+    sub = top.add_parser(
+        "compute",
+        help="Compute origins for a model version, or the realized set, and write a run artifact",
+    )
+    which = sub.add_mutually_exclusive_group(required=True)
+    which.add_argument("--model", metavar="NAME@VERSION", help="a built-in model version")
+    which.add_argument("--model-file", type=Path, metavar="F", help="a model file")
+    which.add_argument("--realized", action="store_true", help="the model-independent realized set")
+    sub.add_argument("--from", dest="date_from", type=_date, required=True, metavar="D")
+    sub.add_argument("--to", dest="date_to", type=_date, required=True, metavar="D")
+    reads = sub.add_mutually_exclusive_group(required=True)
+    reads.add_argument("--dsn", help="the warehouse, read through duk")
+    reads.add_argument("--fixture", type=Path, metavar="DIR", help="a fixture's Parquet reads")
+    sub.add_argument(
+        "--state-dir",
+        type=Path,
+        metavar="DIR",
+        help="the run state: read as of the session before --from, left as of --to "
+        "(a model run; required)",
+    )
+    sub.add_argument(
+        "--out", type=Path, required=True, metavar="DIR", help="where the artifact goes"
+    )
+    sub.add_argument("--run-type", choices=("daily", "backfill", "research"), required=True)
+    sub.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="run from a checkout with uncommitted changes (research runs only)",
+    )
+    sub.add_argument(
+        "--workers", type=int, default=0, help="worker processes; 0 walks in this process"
+    )
+    sub.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE, help="securities per batch")
+    sub.set_defaults(handler=_compute, name="compute", planned=False)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="norn",
@@ -135,6 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
             handler=_planned_handler(milestone, issue), name=" ".join(path), planned=True
         )
 
+    _add_compute(top)
     export = group("registry").add_parser(
         "export", help="Write the registry file fafnir's registry sync reads"
     )

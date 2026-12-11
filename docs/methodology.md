@@ -191,7 +191,11 @@ realized estimates are produced and flagged.
 | A peer or cross-sectional statistic | computed at t from inputs usable at t |
 
 Input DQ: an open error-level flag on a bar in a fit window or at the origin is carried
-as `input_dq`, ids in lineage, never used to drop the row (memo Q4).
+as `input_dq`, ids in lineage, never used to drop the row (memo Q4). The window is the
+trailing 2,520 sessions to t, t included. A live run reads a flag as open at t when it
+was detected before 09:30 New York on the day after t and not resolved before then; a
+backfilled run reads today's queue with today's repaired bars (fafnir ADR 0042 §1), a
+stated limitation (ADR 0006, amendment of 2026-12-11).
 
 ### 3.6 Bars
 

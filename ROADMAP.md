@@ -32,9 +32,9 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61) |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); open: fragile GARCH fits on flat likelihoods (A4-18, norn#69), before `us_vol_v1@1` is published |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
-| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5) |
+| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5); run state, the derived run id and `norn compute` (A6-3, 0.14.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
 | VM-A12 | Skills and runbooks (norn's part) | VM-A11's pilot | RV9, RV12 | not started |
@@ -198,7 +198,7 @@ from a released fafnir.
   - [x] about 50 securities × about 3 years of XNYS sessions, with the hard cases listed in the test strategy
   - [x] rates, calendar, bars, universe, attribute snapshots and a fu `factor_specific` extract (the delisting row's `total_return`, flagged `return_imputed`) for one of the two delistings only
   - [x] the planted failed fit fails for a stated reason code
-  - [ ] it writes the database seed and the expected bulk reads for fafnir's CI (the expected outputs follow in A6-3)
+  - [ ] it writes the database seed and the expected bulk reads for fafnir's CI (the expected artifacts are A6-3's, the expected `duk forecast` reads A6-8's)
     (0.2.0: written, in the layout the fixture's README documents; open until fafnir's CI
     takes that layout and the seed carries fu's imputed return as an artifact fu made)
 
@@ -385,6 +385,20 @@ nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
   back between steps, which A6-3 now requires. 1.47 GB on the chunk, 1.10 GB at most on a
   night; the double read stays, 6.1 min against 15)
 
+**A4-18 — GARCH fits that stop at an arbitrary point on a flat likelihood** ([norn#69](https://github.com/rtrimble13/norn/issues/69))
+- Labels: `op-forecasts`, `milestone:VM-A4`
+- Goal: a GARCH fit, and its accept or reject, that a rounding-level change in arithmetic does not move.
+- RV-IDs: RV3, RV5. ADRs: 0002, 0005. Blocks: publishing `us_vol_v1@1`. Found at A6-3.
+- Acceptance:
+  - [ ] a diagnostic perturbing each fixture fit at the rounding level, reporting the move in ν, persistence and the one-day forecast and any change of outcome
+  - [ ] the cause stated: the optimizer's tolerance and stopping, starting values, ν's scale, or the acceptance thresholds at a cliff
+  - [ ] a change after which no fit's outcome changes and no forecast moves past a stated tolerance, or the owner's recorded acceptance of the fragility with that tolerance
+  - [ ] the cross-check passes; the golden expected outputs made again; methodology §6 states the rule
+  (A6-3, ADR 0002's amendment of 2026-12-11: NumPy's AVX-512 against AVX2 paths changed
+  18 of the golden fixture's 4,816 fits and moved 3.5% of GJR-skew-t's one-day
+  forecasts by more than 1%. A6-3 fixed the code paths, so the outputs are the same on
+  every machine, but the fits are as fragile as before)
+
 ### VM-A5 — Returns and CMAs
 
 Scope: the security-return benchmarks, asset-class proxies, the CMAs with stated
@@ -517,13 +531,21 @@ tolerance and resumes after interruption; a published version cannot be edited.
 - Goal: a run that starts from the previous run's state and names itself from its inputs.
 - RV-IDs: RV4, RV9. ADRs: 0006. Blocked by: A6-2.
 - Acceptance:
-  - [ ] state under `--state-dir`, one immutable directory per model version and session, recorded as a `norn_state` input
-  - [ ] a run without its state refuses (exit 3); state staged and checked before publishing
-  - [ ] the run id is a uuid5 of the inputs; recomputing gives the same id and bytes
-  - [ ] a dirty checkout refused unless `--allow-dirty` (research only)
-  - [ ] `--run-type daily` writes `live`; `backfill` and `research` write `backfilled`
-  - [ ] the golden fixture's expected outputs (the artifact and the expected `duk forecast` reads) generated by `norn compute` on the fixture and committed for fafnir to copy (moved from A6-2)
-  - [ ] the run takes `scripts/time_run.py`'s shape (A4-17): coverage, the realized estimators and the aggregates read by security batch, the walk in worker processes by batch, and the memory each step freed handed back to the system before the next; a run measured under the 2 GB cap
+  - [x] state under `--state-dir`, one immutable directory per model version and session, recorded as a `norn_state` input
+  - [x] a run without its state refuses (exit 3); state staged and checked before publishing
+  - [x] the run id is a uuid5 of the inputs; recomputing gives the same id and bytes
+  - [x] a dirty checkout refused unless `--allow-dirty` (research only)
+  - [x] `--run-type daily` writes `live`; `backfill` and `research` write `backfilled`
+  - [x] the golden fixture's expected outputs (the artifacts) generated by `norn compute` on the fixture and committed for fafnir to copy (moved from A6-2); the expected `duk forecast` reads moved to A6-8
+  - [x] the run takes `scripts/time_run.py`'s shape (A4-17): coverage, the realized estimators and the aggregates read by security batch, the walk in worker processes by batch, and the memory each step freed handed back to the system before the next; a run measured under the 2 GB cap
+    (measured by `scripts/time_run.py --compute`: 1.40 GB on the nights, 2,027 MiB on a
+    year chunk, 1% under the cap; the margin is A6-4's, below)
+
+  (0.14.0: `norn.state`, `norn.run` and `norn compute`, as ADR 0006's amendment of
+  2026-12-11 records: the state, the refusals, staging, the run id, `input_dq` with its
+  cutoff, counts and limitations. Deployed as fu is, a checkout of the release tag
+  installed editable (ADR 0001's amendment of the same date). A production run refuses
+  at the DQ-flags read until `duk` serves it, fafnir#395)
 
 **A6-4 — `norn backfill` in chunks** ([norn#27](https://github.com/rtrimble13/norn/issues/27))
 - Labels: `op-forecasts`, `milestone:VM-A6`
@@ -534,6 +556,7 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] an interrupted backfill resumes from its last completed chunk
   - [ ] chunked output equals one run within the reproduction tolerance
   - [ ] peak memory depends on the chunk size, measured at two sizes
+  - [ ] a year chunk keeps at least 20% under the 2 GB cap: A6-3 measured 2,027 MiB, the parent holding every batch's tables and the sorted copy the writer makes (`docs/performance-budgets.md`, A6-3)
 
 **A6-5 — `norn run reproduce`** ([norn#28](https://github.com/rtrimble13/norn/issues/28))
 - Labels: `op-forecasts`, `milestone:VM-A6`
@@ -571,6 +594,16 @@ tolerance and resumes after interruption; a published version cannot be edited.
   - [ ] `norn model publish` requires `--yes` or `--dry-run`; a published file is never rewritten
   - [ ] `norn series retire` refuses a production series without a replacement, allows only `deprecated` with one; `--purge` exits 2 naming `fafnir forecast purge`
   - [ ] every writing command has `--dry-run`
+
+**A6-8 — The golden fixture's expected `duk forecast` reads** ([norn#67](https://github.com/rtrimble13/norn/issues/67))
+- Labels: `op-forecasts`, `milestone:VM-A6`
+- Goal: the reads fafnir's CI compares `duk forecast` against, made from norn's expected artifacts.
+- RV-IDs: RV4, RV10. ADRs: 0006. Blocked by: A6-3; fafnir VM-A9 (the reads' columns); the derivation on read is scoring's copy (VM-A8).
+- Acceptance:
+  - [ ] the expected reads written from `tests/fixtures/golden/expected/`, derived horizons, VaR and ES included, by fafnir ADR 0044's rule
+  - [ ] the derivation is the one A6-1 holds to the contract's examples, not a second copy
+  - [ ] committed beside the artifacts with their checksums, for fafnir to copy
+  (moved out of A6-3 on 2026-12-11: the reads' columns are fafnir VM-A9's)
 
 ### VM-A8 — Scoring and diagnostics (norn's part)
 

@@ -8,18 +8,19 @@ description = "Point-in-time return and volatility estimates and forecasts on th
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dynamic = ["version"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: POSIX :: Linux",
 ]
-# `arch` is pinned to one exact version (ADR 0001, ADR 0002): an upgrade can move
-# numbers, so it is at least a minor release and the cross-check must pass on it.
+# `arch`, NumPy and SciPy are pinned to one exact version each (ADR 0001, ADR 0002):
+# an upgrade can move numbers, so it is at least a minor release, the owner's decision,
+# with the golden expected outputs made again and the cross-check passing on it.
 dependencies = [
-    "numpy>=2.0",
+    "numpy==2.5.5",
     "pandas>=2.2",
-    "scipy>=1.13",
+    "scipy==1.18.1",
     "pyarrow>=17",
     "jsonschema>=4.21",
     "arch==9.0.0",
@@ -47,14 +48,14 @@ norn = ["py.typed", "artifacts/schema/*.json"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 src = ["src", "tests", "scripts"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 files = ["src/norn"]
 

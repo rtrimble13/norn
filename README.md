@@ -51,15 +51,21 @@ and the evidence behind the decisions is in the
 
 ## Install
 
-Linux, Python 3.11 or later. `arch` is pinned to one exact version.
+Linux, Python 3.12 or later. `arch`, NumPy and SciPy are pinned to one exact version each.
 
-From a checkout, into `/opt/norn` with `norn` linked into `/usr/local/bin`:
+From a git checkout of a release tag, editable into the checkout's own `.venv`, with
+`norn` linked into `/usr/local/bin`. Every run records the commit it ran, read from the
+checkout, and a checkout with uncommitted changes is refused for a daily or backfill
+run, so deploy a checkout and upgrade by checking out the next tag:
 
 ```bash
-scripts/install.sh
+git clone https://github.com/rtrimble13/norn /opt/norn
+git -C /opt/norn checkout vX.Y.Z
+/opt/norn/scripts/install.sh
 ```
 
-Or with pip, into an environment of your own:
+Or with pip, into an environment of your own; with no checkout to read the commit
+from, a run needs `NORN_GIT_SHA` set to the release's full commit:
 
 ```bash
 pip install git+https://github.com/rtrimble13/norn

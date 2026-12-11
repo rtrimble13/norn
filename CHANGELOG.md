@@ -7,6 +7,52 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
+- Run state, the derived run id and `norn compute` (roadmap milestone VM-A6, issue
+  A6-3, norn#26), as ADR 0006's amendment of 2026-12-11 records.
+  - `norn compute --model M|--model-file F|--realized` computes one run over
+    `--from`..`--to`. It reads by batch of `--batch-size` securities and walks them in
+    `--workers` processes. It writes the artifact under `--out` and the state the run
+    leaves under `--state-dir`.
+  - `norn.state` holds the state: one immutable, gzip-compressed JSON file per model
+    version and session that reads back bit for bit. A run reads the state of the
+    session before its first origin and records it as a `norn_state` input. It refuses
+    (exit 3) when that state is missing, was written by another version, or names
+    another session. A run that starts before its model's first origin is a usage error
+    (exit 2). The new state is staged and checked before the artifact is written, and
+    published after it. A different state for the same session is refused (exit 4). A
+    run made again publishes its state and writes nothing twice.
+  - The run id is a uuid5 of the model, the run type, the dates, the code, the starting
+    state, the diagnostics configuration and every read's lineage. Read times and each
+    read's arguments are left out, so the id does not depend on batching. Recomputing
+    gives the same id and, at the same batch size, the same bytes.
+  - `input_dq` is computed. An origin is flagged when an error-level flag was open on a
+    bar in its trailing 2,520-session window: as of 09:30 New York on the next day for
+    a live run, and in today's queue for a backfilled one (the limitation
+    `dq_flags_today`). The flag ids are recorded in the `dq_flags` read's lineage. A
+    production run refuses at that read until `duk` serves it (fafnir#395).
+  - `--run-type daily` writes `live`; `backfill` and `research` write `backfilled`. A
+    dirty checkout is refused unless `--allow-dirty`, which only a research run may pass.
+  - `scripts/install.sh` installs norn editable from the checkout it is in, the release
+    tag checked out, as fu is deployed (ADR 0001's amendment).
+  - The golden fixture gains two error-level flags (one resolved, one open). Its
+    expected artifacts, the realized set and a run of `golden_vol@1`, are committed
+    under `tests/fixtures/golden/expected/`, made by `scripts/make_golden_expected.py`
+    and held to a fresh run in CI. The expected `duk forecast` reads move to A6-8
+    (norn#67).
+  - `scripts/time_run.py --compute` measures `norn compute` itself.
+- One set of arithmetic code paths on every machine (ADR 0002's amendment, the owner's
+  decision of 2026-12-11). NumPy, OpenBLAS and Arrow chose vectorised code by CPU, and
+  that alone changed 18 of the golden fixture's 4,816 GARCH fits between machines.
+  `norn/__init__.py` now fixes NumPy to its baseline, OpenBLAS to one thread on
+  `NEHALEM` kernels and Arrow to no runtime SIMD before any of them loads, and refuses a
+  process that loaded NumPy or Arrow first. The golden expected outputs are made again
+  on these paths.
+- NumPy and SciPy are pinned exactly, `numpy==2.5.5` and `scipy==1.18.1`, as `arch`
+  is, and norn needs Python 3.12 or later (ADR 0001's amendment). CI tests 3.12 and
+  3.13.
+
 ## [0.13.0] - 2026-12-10
 
 - `us_vol_v1@1`, the series library and `norn registry export` (roadmap milestone

@@ -195,6 +195,15 @@ outputs (the run artifact and the expected `duk forecast` reads, horizons derive
 read included). fafnir copies them byte for byte into its own fixtures and never runs
 norn; norn's CI holds its compute to the expected artifact.
 
+The expected artifacts are under `tests/fixtures/golden/expected/`: the realized set
+and a run of `golden_vol@1`, which is `us_vol_v1@1` started at the fixture's first
+origin so that the run is its model's first, with the model file. `norn compute` makes
+them (`scripts/make_golden_expected.py`, from a clean checkout), and
+`tests/test_golden_expected.py` runs both again and holds them to the files: flags,
+counts, codes and identifiers exactly, floats within 1e-9 relative, the run id, the
+code block and the read times aside. The expected `duk forecast` reads follow in A6-8
+(norn#67).
+
 The whole pipeline — `compute`, `score`, `diagnose` — runs on it in CI and must match.
 A change that moves the golden values is a change that needs a new model version
 (ADR 0008). When a deliberate change moves them, the change, the new values and the
