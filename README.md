@@ -51,7 +51,7 @@ and the evidence behind the decisions is in the
 
 ## Install
 
-Linux, Python 3.11 or later. `arch` is pinned to one exact version.
+Linux, Python 3.12 or later. `arch`, NumPy and SciPy are pinned to one exact version each.
 
 From a git checkout of a release tag, editable into the checkout's own `.venv`, with
 `norn` linked into `/usr/local/bin`. Every run records the commit it ran, read from the

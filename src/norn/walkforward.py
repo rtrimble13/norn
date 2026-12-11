@@ -85,7 +85,7 @@ from dataclasses import dataclass, field, fields, replace
 from datetime import date, timedelta
 from enum import StrEnum
 from functools import cached_property
-from typing import Any, TypeVar
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -739,10 +739,8 @@ def check_integrity(rows: pa.Table) -> None:
 # One security's walk
 # ---------------------------------------------------------------------------------------
 
-_T = TypeVar("_T", Returns, SessionInputs)
 
-
-def _head(obj: _T, n: int) -> _T:
+def _head[T: (Returns, SessionInputs)](obj: T, n: int) -> T:
     """``obj`` with every per-session array cut at session ``n``: nothing after the run's
     last origin can enter its computation."""
     cut = {

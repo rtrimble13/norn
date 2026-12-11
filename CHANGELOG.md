@@ -42,6 +42,10 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
     and held to a fresh run in CI. The expected `duk forecast` reads move to A6-8
     (norn#67).
   - `scripts/time_run.py --compute` measures `norn compute` itself.
+- NumPy and SciPy are pinned exactly, `numpy==2.5.5` and `scipy==1.18.1`, as `arch`
+  is, and norn needs Python 3.12 or later (ADR 0001's amendment, the owner's decision
+  of 2026-12-11). On Python 3.11, NumPy 2.4.6 and SciPy 1.17.1 settled 2 of the golden
+  fixture's 4,816 GARCH fits at a bound differently. CI tests 3.12 and 3.13.
 
 ## [0.13.0] - 2026-12-10
 

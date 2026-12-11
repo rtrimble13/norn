@@ -61,9 +61,9 @@ next ADR; do not work around it.
 5. **norn never writes to a database.** Its only output is a run artifact on disk (and
    the state and working files a run keeps, under `/mnt/fafnir-data` on the host).
 6. **Every run is traceable.** The manifest records the norn version, git commit, the
-   pinned `arch` version, the configuration hash, the diagnostics configuration and
-   the lineage block of every read, including the state the run started from. Do not
-   add an input that bypasses the manifest.
+   pinned `arch`, NumPy and SciPy versions, the configuration hash, the diagnostics
+   configuration and the lineage block of every read, including the state the run
+   started from. Do not add an input that bypasses the manifest.
 7. **A published model version is immutable.** Any change that alters outputs — a
    series, a parameter, a window, the fallback rule, a CMA assumption, an aggregate's
    breakpoints, an estimator's definition — is a new model version (ADR 0008).
@@ -144,7 +144,8 @@ once, `__version__` in `src/norn/__init__.py`. A pull request that changes what 
 `CHANGELOG.md`'s `[Unreleased]` into the release's dated section. CI's `version` job
 (`scripts/check_version.py`) is the gate; merging publishes `vX.Y.Z`. Never tag by
 hand. A change that alters computed values, or the pinned `arch` version, is at least a
-minor release while the version is `0.y.z`.
+minor release while the version is `0.y.z`. NumPy and SciPy are pinned exactly beside
+`arch`, and Python is 3.12 or later (ADR 0001's amendment of 2026-12-11).
 
 ## Where things go
 
@@ -212,7 +213,7 @@ model's: a threshold never changes the model hash, but it is part of the run id 
 - **Ask before** publishing a model version (`norn model publish --yes`), promoting
   one, any full-history load, a purge (fafnir's, never norn's), anything that changes a
   published model version, any change to the contract, and upgrading the pinned
-  `arch`.
+  `arch`, NumPy or SciPy.
 - **Before declaring a task done:** `make check` is green, and a change to what ships
   carries its version and `CHANGELOG.md` section.
 

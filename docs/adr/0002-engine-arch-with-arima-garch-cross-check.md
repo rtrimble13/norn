@@ -198,3 +198,10 @@ where the initialisation matters most. No shortfall was found.
 What the cross-check does not cover is unchanged: GJR and skew-t, which arima-garch
 lacks. Methodology §6.3, which expected `ag` to gain a mean term in VM-A0, is
 corrected.
+
+## Amendment (VM-A6, A6-3, 2026-12-11): NumPy and SciPy pinned beside `arch`
+
+`arch` fits through SciPy's optimizers on NumPy, and the golden fixture showed their
+versions move which fits settle at a bound. They are now pinned exactly beside `arch`.
+A move of any of the three is the same kind of change, and needs the same release and
+cross-check (ADR 0001's amendment of the same date).

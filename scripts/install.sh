@@ -28,8 +28,8 @@ PREFIX="${PREFIX:-${ROOT}/.venv}"
 LINK_DIR="${LINK_DIR-/usr/local/bin}"
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "error: norn supports Linux only." >&2; exit 1; }
-"${PYTHON}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || {
-    echo "error: norn needs Python 3.11 or later." >&2
+"${PYTHON}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' || {
+    echo "error: norn needs Python 3.12 or later." >&2
     exit 1
 }
 COMMIT="$(git -C "${ROOT}" rev-parse HEAD 2>/dev/null)" || {

@@ -116,3 +116,27 @@ from the checkout. The host keeps a checkout of the release tag, owned by the us
 runs norn, and upgrades by checking out the next tag. Where there is no checkout (a
 `pip install`), `NORN_GIT_SHA` names the commit. A checkout with uncommitted changes is
 refused for a daily or backfill run (ADR 0006's amendment of the same date).
+
+## Amendment (VM-A6, A6-3, 2026-12-11): NumPy and SciPy pinned, Python 3.12 or later
+
+Decision 2 left NumPy and SciPy at lower bounds. A6-3's golden expected outputs showed
+that their version moves norn's numbers. Python 3.11 CI could only install NumPy 2.4.6
+and SciPy 1.17.1. With those, 2 of the fixture's 4,816 GARCH fits settled at a
+parameter bound differently from NumPy 2.5.5 and SciPy 1.18.1, which made the committed
+outputs. A fallback's reason code and a row's flags change with them, not only a float
+in the last place.
+
+So, by the owner's decision of 2026-12-11:
+
+- **NumPy and SciPy are pinned to one exact version each, as `arch` is** (ADR 0002):
+  `numpy==2.5.5` and `scipy==1.18.1`.
+- Moving any of the three pins is the owner's decision and at least a minor release. In
+  the same pull request, the golden fixture's expected outputs are made again and the
+  arima-garch cross-check passes on the new versions.
+- The manifest's code block already records all three versions, and the run id
+  includes them.
+- **norn needs Python 3.12 or later.** NumPy 2.5 publishes no wheels for 3.11. CI tests
+  3.12 and 3.13; the host runs one of them.
+- pandas, pyarrow and jsonschema keep lower bounds. They read and write, and do not fit.
+  A change in a Parquet file's bytes from a new pyarrow shows in the reproduction test
+  (A6-5), which compares values, not bytes.

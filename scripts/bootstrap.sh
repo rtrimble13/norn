@@ -7,8 +7,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 PYTHON="${PYTHON:-python3}"
 VENV="${VENV:-.venv}"
 
-"${PYTHON}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || {
-    echo "error: norn needs Python 3.11 or later; ${PYTHON} is $("${PYTHON}" --version 2>&1)." >&2
+"${PYTHON}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' || {
+    echo "error: norn needs Python 3.12 or later; ${PYTHON} is $("${PYTHON}" --version 2>&1)." >&2
     exit 1
 }
 [[ -d "${VENV}" ]] || "${PYTHON}" -m venv "${VENV}"
