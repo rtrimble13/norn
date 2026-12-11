@@ -245,8 +245,8 @@ by the runner it was given.
    loosened: the smallest stored quantity that is not zero, ω, is about 1e-8.
 
 **What this does not fix.** On these paths the development machine (AVX-512) and both
-CI runners gave the golden fixture's outputs to the byte. One of those runners had
-given 611 bound fallbacks against 484 before. glibc's `libm`, which the baseline paths
+CI jobs gave the golden fixture's outputs to the byte. One of those jobs had given 611
+bound fallbacks against 484 before; which CPU each run had is not recorded. glibc's `libm`, which the baseline paths
 call for `exp` and `log`, is not covered by the settings; a difference there would
 show as a golden test failing on one machine and passing on another. But a fit on a flat likelihood is still one arbitrary point on it, and its
 forecast is as fragile as before, only the same everywhere. That is A4-18
