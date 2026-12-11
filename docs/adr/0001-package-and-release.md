@@ -119,14 +119,14 @@ refused for a daily or backfill run (ADR 0006's amendment of the same date).
 
 ## Amendment (VM-A6, A6-3, 2026-12-11): NumPy and SciPy pinned, Python 3.12 or later
 
-Decision 2 left NumPy and SciPy at lower bounds. A6-3's golden expected outputs showed
-that their version moves norn's numbers. Python 3.11 CI could only install NumPy 2.4.6
-and SciPy 1.17.1. With those, 2 of the fixture's 4,816 GARCH fits settled at a
-parameter bound differently from NumPy 2.5.5 and SciPy 1.18.1, which made the committed
-outputs. A fallback's reason code and a row's flags change with them, not only a float
-in the last place.
+Decision 2 left NumPy and SciPy at lower bounds. A6-3's golden expected outputs failed
+on CI's Python 3.11 job, which could install only NumPy 2.4.6 and SciPy 1.17.1, and the
+pins below were made for that. The cause turned out to be the CPU, not the versions:
+the same failure appeared on a runner with the pinned versions, and NumPy's
+vectorised code paths alone reproduce it (ADR 0002's amendment of the same date). The
+pins stay, because the same fragile fits make an upgrade just as able to move numbers.
 
-So, by the owner's decision of 2026-12-11:
+So, by the owner's decisions of 2026-12-11:
 
 - **NumPy and SciPy are pinned to one exact version each, as `arch` is** (ADR 0002):
   `numpy==2.5.5` and `scipy==1.18.1`.

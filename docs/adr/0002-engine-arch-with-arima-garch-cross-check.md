@@ -199,9 +199,60 @@ What the cross-check does not cover is unchanged: GJR and skew-t, which arima-ga
 lacks. Methodology §6.3, which expected `ag` to gain a mean term in VM-A0, is
 corrected.
 
-## Amendment (VM-A6, A6-3, 2026-12-11): NumPy and SciPy pinned beside `arch`
+## Amendment (VM-A6, A6-3, 2026-12-11): one set of code paths, and NumPy and SciPy pinned
 
-`arch` fits through SciPy's optimizers on NumPy, and the golden fixture showed their
-versions move which fits settle at a bound. They are now pinned exactly beside `arch`.
-A move of any of the three is the same kind of change, and needs the same release and
-cross-check (ADR 0001's amendment of the same date).
+**What was found.** NumPy, OpenBLAS and Arrow each choose vectorised code by the CPU
+they run on. The results differ in the last place or so. Most of norn cannot tell: its
+EWMA and HAR forecasts were identical, or within one part in a million.
+
+A GARCH fit can tell. `arch` maximises a likelihood that, for many securities, is
+almost flat in some direction, above all the t distribution's ν. Two runs on the golden
+fixture, NumPy's AVX-512 paths against its AVX2 ones, with the same code, data and
+libraries, gave:
+
+- maximised likelihoods within 7 parts in a million at worst;
+- for fits accepted in both, ν 4% apart at the 99th percentile and 54% at most;
+- 18 of 4,816 fits with another outcome: accepted against rejected at a bound
+  (`nu_min_accept`, `zeta_max_accept`, `omega_min`), or against nonstationary, at
+  persistence 1.000;
+- since a fit stands until the next refit, a few hundred rows' forecasts, fallbacks
+  and flags moved:
+  - GJR-skew-t's one-day variance moved by more than 1% on 3.5% of rows and by more
+    than 10% on 0.7%;
+  - GARCH-t's moved by more than 1% on 0.5% of rows.
+
+The fallback counts read 484, 438 or 611 depending on the machine. CI passed or failed
+by the runner it was given.
+
+**Decision** (the owner's, 2026-12-11).
+
+1. **norn fixes the code paths before any of the three loads.**
+   `norn/__init__.py` writes `norn._numerics.SETTINGS` into the process's environment,
+   and every worker process inherits it:
+   - NumPy: its baseline only (`NPY_DISABLE_CPU_FEATURES` naming every feature it
+     dispatches above `X86_V2`);
+   - OpenBLAS: one thread, on the `NEHALEM` kernels;
+   - Arrow: no runtime SIMD.
+
+   A process that loaded NumPy or Arrow before norn is refused. The settings are
+   constants in source, not configuration, so the commit in the manifest's code block
+   names them. The contract's code block takes no further keys, and none were added.
+2. **NumPy and SciPy are pinned exactly beside `arch`** (ADR 0001's amendment). A move
+   of any of the three, or of `SETTINGS`, is a minor release with the golden expected
+   outputs made again and the cross-check passing.
+3. **The golden comparison treats two values both below 1e-15 as zero.** A flat
+   price's trailing return is 0 on one path and 1e-17 on another. Nothing else is
+   loosened: the smallest stored quantity that is not zero, ω, is about 1e-8.
+
+**What this does not fix.** On these paths the development machine (AVX-512) and both
+CI runners gave the golden fixture's outputs to the byte. One of those runners had
+given 611 bound fallbacks against 484 before. glibc's `libm`, which the baseline paths
+call for `exp` and `log`, is not covered by the settings; a difference there would
+show as a golden test failing on one machine and passing on another. But a fit on a flat likelihood is still one arbitrary point on it, and its
+forecast is as fragile as before, only the same everywhere. That is A4-18
+([norn#69](https://github.com/rtrimble13/norn/issues/69)), to be settled before
+`us_vol_v1@1` is published. It is a draft, so its outputs may still
+change without a new version.
+
+**Cost.** The golden run took 23.7 s against 24.1 s before. The production timing run
+is measured again with A6-4's chunk measurement.
