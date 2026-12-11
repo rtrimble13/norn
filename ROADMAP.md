@@ -552,11 +552,20 @@ tolerance and resumes after interruption; a published version cannot be edited.
 - Goal: long ranges in month-end-aligned chunks with a lookback buffer, resumable.
 - RV-IDs: RV9, RV16. ADRs: 0005, 0009. Blocked by: A6-3.
 - Acceptance:
-  - [ ] chunk boundaries on month-ends; each chunk reads its lookback buffer
-  - [ ] an interrupted backfill resumes from its last completed chunk
-  - [ ] chunked output equals one run within the reproduction tolerance
-  - [ ] peak memory depends on the chunk size, measured at two sizes
-  - [ ] a year chunk keeps at least 20% under the 2 GB cap: A6-3 measured 2,027 MiB, the parent holding every batch's tables and the sorted copy the writer makes (`docs/performance-budgets.md`, A6-3)
+  - [x] chunk boundaries on month-ends; each chunk reads its lookback buffer
+  - [x] an interrupted backfill resumes from its last completed chunk
+  - [x] chunked output equals one run within the reproduction tolerance (the tables and
+    the states are equal: `tests/test_backfill.py`)
+  - [x] peak memory depends on the chunk size, measured at two sizes (a year chunk
+    1,272 MiB; quarter chunks 993 to 1,121 MiB)
+  - [x] a year chunk keeps at least 20% under the 2 GB cap: A6-3 measured 2,027 MiB, the parent holding every batch's tables and the sorted copy the writer makes (`docs/performance-budgets.md`, A6-3); now 1,272 MiB, 38% under. A year chunk that starts from a state is estimated near 1.4 GB, 32% under, from the quarter chunks; the pilot measures one
+
+  (0.15.0: `norn.run.backfill` and `norn backfill`, as ADR 0005's amendment of
+  2026-12-11 records. Measuring it found that a chunk after a backfill's first held
+  its starting state whole, and that under the `norn` command each worker imported
+  the numerical libraries privately, 104 MiB a worker that the timing script never
+  showed; both are fixed, and the default batch is 50 securities
+  (`docs/performance-budgets.md`, A6-4))
 
 **A6-5 — `norn run reproduce`** ([norn#28](https://github.com/rtrimble13/norn/issues/28))
 - Labels: `op-forecasts`, `milestone:VM-A6`

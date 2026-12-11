@@ -7,6 +7,8 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
 - `norn backfill` (roadmap milestone VM-A6, issue A6-4, norn#27), as ADR 0005's
   amendment of 2026-12-11 records.
   - `norn backfill --model M|--model-file F|--realized --from D --to D --chunk
@@ -23,8 +25,9 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
     id, artifact and origins), the session it resumed after and the counts; a line
     per chunk goes to stderr as it ends.
 - Memory, measured on 5,300 synthetic securities with 4 workers
-  (`docs/performance-budgets.md`, A6-4): a year chunk peaks at YEAR_PEAK, against
-  2,027 MiB at 0.14.0, and a night at NIGHT_PEAK, against 1,439.
+  (`docs/performance-budgets.md`, A6-4): a year chunk peaks at 1,272 MiB, 38% under
+  the 2 GB cap, against 2,027 MiB at 0.14.0; quarter chunks at 993 to 1,121 MiB; the
+  nights at 955 and 954 MiB, against 1,433 and 1,439.
   - Each worker sorts its batch, and the writer keeps a table already in key order and
     writes a single year unfiltered: the parent holds one copy of a chunk's tables.
   - States cross processes, and wait in the parent, pickled (24 MiB against 250 MiB

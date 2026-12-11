@@ -143,9 +143,9 @@ def pool_context() -> BaseContext:
     """The workers' context: forkserver, its server importing this module first. The CLI
     imports ``norn.run`` only when a command runs, so a server that preloaded only
     ``__main__`` (the default) would have each worker import NumPy, SciPy, arch and
-    pyarrow itself: 104 MiB of private memory a worker, 0.4 GB over 4 workers, that a
-    script importing ``norn.run`` at the top never shows (A6-4). Preloaded, they are the
-    server's pages, shared."""
+    pyarrow itself: 104 MiB of private memory a worker, about 0.3 GB more over 4 workers
+    than one shared copy, that a script importing ``norn.run`` at the top never shows
+    (A6-4). Preloaded, they are the server's pages, shared."""
     context = get_context("forkserver")
     context.set_forkserver_preload(["__main__", "norn.run"])
     return context
