@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "run_id": "4108ba77-f36e-57ab-9639-1ff5379a78c9",
+  "run_id": "434c0f4e-8cac-5219-8d3f-a62046d3006b",
   "run_type": "backfill",
   "provenance": "backfilled",
   "model": {
@@ -288,8 +288,8 @@
     ]
   },
   "code": {
-    "norn_version": "0.13.0",
-    "norn_git_sha": "ce7d91092a4ce249dfe55d58c3f92a6af721cd1c",
+    "norn_version": "0.14.0",
+    "norn_git_sha": "f8dc1d7a89c2e7cdca653145ec870bde324231ef",
     "arch_version": "9.0.0",
     "numpy_version": "2.5.5",
     "scipy_version": "1.18.1"
@@ -298,8 +298,8 @@
     "config": {},
     "config_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
   },
-  "started_at": "2026-12-11T13:57:56Z",
-  "finished_at": "2026-12-11T13:58:15Z",
+  "started_at": "2026-12-11T14:58:15Z",
+  "finished_at": "2026-12-11T14:58:33Z",
   "host": "vm",
   "inputs": [
     {
@@ -1334,9 +1334,9 @@
   ],
   "outputs": [
     {
-      "path": "security_monthend/model=golden_vol.1/year=2024/4108ba77-f36e-57ab-9639-1ff5379a78c9.parquet",
+      "path": "security_monthend/model=golden_vol.1/year=2024/434c0f4e-8cac-5219-8d3f-a62046d3006b.parquet",
       "dataset": "security_monthend",
-      "sha256": "7f0c2bf0d9194b97b16a4cea828220a05f8fd15cb0986f80d00197dc71ab269b",
+      "sha256": "d5ac640675a0c5a225d6b3d8ee1c2a176bf33710c1fd2559eeebc36e915a3d37",
       "row_count": 1596,
       "year": 2024,
       "date_from": "2024-01-31",
@@ -1410,9 +1410,9 @@
       ]
     },
     {
-      "path": "security_monthend/model=golden_vol.1/year=2025/4108ba77-f36e-57ab-9639-1ff5379a78c9.parquet",
+      "path": "security_monthend/model=golden_vol.1/year=2025/434c0f4e-8cac-5219-8d3f-a62046d3006b.parquet",
       "dataset": "security_monthend",
-      "sha256": "c967b3dac3df2412e8d4fef32057ab8908c4c476525817d45280749ef85640cb",
+      "sha256": "b06d8d4423875bb4426e8bde9a2de592bd4d2485735259d6f3d208956ca974b4",
       "row_count": 129,
       "year": 2025,
       "date_from": "2025-01-31",
@@ -1486,9 +1486,9 @@
       ]
     },
     {
-      "path": "security_param/model=golden_vol.1/year=2024/4108ba77-f36e-57ab-9639-1ff5379a78c9.parquet",
+      "path": "security_param/model=golden_vol.1/year=2024/434c0f4e-8cac-5219-8d3f-a62046d3006b.parquet",
       "dataset": "security_param",
-      "sha256": "5d0297dc571fa16f6bba8e1dd50e9416ad45aef89b81a259d9c10172cbf08481",
+      "sha256": "e3f204879ff8bad713e1bd80efa31e87a0ea0f7e3139e34437091699d13446ff",
       "row_count": 4440,
       "year": 2024,
       "date_from": "2024-01-31",
@@ -1642,9 +1642,9 @@
       ]
     },
     {
-      "path": "security_param/model=golden_vol.1/year=2025/4108ba77-f36e-57ab-9639-1ff5379a78c9.parquet",
+      "path": "security_param/model=golden_vol.1/year=2025/434c0f4e-8cac-5219-8d3f-a62046d3006b.parquet",
       "dataset": "security_param",
-      "sha256": "23be378513c99291fed9b4914005d2c4d3c13a66bbf893e266eff12d6fdbda99",
+      "sha256": "8d8c1c5361129495ca6d276bb010239e54e27b6b7173ebed8732071105d7ab7e",
       "row_count": 376,
       "year": 2025,
       "date_from": "2025-01-31",
@@ -1798,9 +1798,9 @@
       ]
     },
     {
-      "path": "security_state/model=golden_vol.1/year=2024/4108ba77-f36e-57ab-9639-1ff5379a78c9.parquet",
+      "path": "security_state/model=golden_vol.1/year=2024/434c0f4e-8cac-5219-8d3f-a62046d3006b.parquet",
       "dataset": "security_state",
-      "sha256": "3855357ca8bb2d170d815caca1190434c041681352c46faad003aea06346b24e",
+      "sha256": "cd6b0a6372a6cfef4205646473e8d2f52ae363f96fc4c6d2504779e39067527c",
       "row_count": 11368,
       "year": 2024,
       "date_from": "2024-01-02",
@@ -1939,9 +1939,9 @@
       ]
     },
     {
-      "path": "security_state/model=golden_vol.1/year=2025/4108ba77-f36e-57ab-9639-1ff5379a78c9.parquet",
+      "path": "security_state/model=golden_vol.1/year=2025/434c0f4e-8cac-5219-8d3f-a62046d3006b.parquet",
       "dataset": "security_state",
-      "sha256": "8144243231b9f4311796f1e99570514eb5661537a27f257e9677083214e5de8c",
+      "sha256": "40f1c9ac46ad8a6e041537a169798d55abf4df646cda56ed3b3c60f8658ca95d",
       "row_count": 880,
       "year": 2025,
       "date_from": "2025-01-02",
