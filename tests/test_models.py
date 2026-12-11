@@ -1,0 +1,428 @@
+"""Model versions, the series library, model files and the registry export (A6-6).
+
+What can silently go wrong here: a configuration number that changes an output but is
+not in the hashed document (two different models under one hash); a document that
+reads back as a different configuration; a published version edited in place; a model
+file edited by hand and run under the name it records; a registry file fafnir's sync
+would refuse, or accept with a wrong model hash.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from norn import library as L
+from norn import model as M
+from norn import realized as R
+from norn.artifacts.manifest import git_commit
+from norn.artifacts.registry import (
+    config_hash,
+    registry_rule_errors,
+    registry_schema,
+    schema_errors,
+)
+from norn.cli import main
+from norn.errors import ExitCode, InputError, OutputInvariantError
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+#: us_vol_v1@1's hash while it is a draft. A draft may still change, so this pin moves
+#: with any change to its configuration or series: update it deliberately, in the same
+#: commit, and say why. Once published it never moves again (ADR 0008 decision 5).
+US_VOL_V1_1_DRAFT_HASH = "db8ade104df9c8373c5cc55005f46fab58c7f9abf97d9bb10712f3286369f131"
+
+
+def _leaves(obj: Any) -> int:
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        return sum(_leaves(getattr(obj, f.name)) for f in dataclasses.fields(obj))
+    return 1
+
+
+def _plain_leaves(obj: Any) -> int:
+    if isinstance(obj, dict):
+        return sum(_plain_leaves(v) for v in obj.values())
+    return 1
+
+
+# ---------------------------------------------------------------------------------------
+# The configuration as a document
+# ---------------------------------------------------------------------------------------
+
+
+def test_the_document_holds_every_configuration_field_and_reads_back_exactly() -> None:
+    doc = M.config_to_dict(M.WALK_FORWARD_V1)
+    assert _plain_leaves(doc) == _leaves(M.WALK_FORWARD_V1)
+    back = M.config_from_dict(json.loads(json.dumps(doc)))
+    assert back == M.WALK_FORWARD_V1
+    assert M.config_to_dict(back) == doc
+
+
+def test_every_configuration_number_moves_the_hash() -> None:
+    """A number left out of the document would let two models share a hash."""
+    base = M.US_VOL_V1_1.computed_hash()
+    cfg = M.WALK_FORWARD_V1
+    changed = [
+        replace(cfg, fallback_max_age_months=4),
+        replace(cfg, garch=replace(cfg.garch, phi_cap=0.99)),
+        replace(cfg, har=replace(cfg.har, har_min_obs=cfg.har.har_min_obs + 1)),
+        replace(cfg, long_run=replace(cfg.long_run, peer_min=6)),
+        replace(cfg, aggregates=replace(cfg.aggregates, halt_carry_max_days=6)),
+        replace(
+            cfg, realized=replace(cfg.realized, ewma=replace(cfg.realized.ewma, ewma_lambda=0.95))
+        ),
+    ]
+    hashes = {replace(M.US_VOL_V1_1, config=c).computed_hash() for c in changed}
+    assert base not in hashes and len(hashes) == len(changed)
+
+
+def test_the_canonical_form_of_an_integral_float_reads_back_as_a_float() -> None:
+    doc = json.loads(json.dumps(M.config_to_dict(M.WALK_FORWARD_V1)))
+    doc["garch"]["fit_scale"] = 100  # how canonical JSON writes 100.0
+    got = M.config_from_dict(doc)
+    assert isinstance(got.garch.fit_scale, float) and got == M.WALK_FORWARD_V1
+
+
+def _doc() -> dict[str, Any]:
+    return json.loads(json.dumps(M.config_to_dict(M.WALK_FORWARD_V1)))
+
+
+@pytest.mark.parametrize(
+    ("edit", "match"),
+    [
+        (lambda d: d.pop("fallback_max_age_months"), "lacks"),
+        (lambda d: d.update(extra=1), "unknown keys"),
+        (lambda d: d["garch"].update(fit_window_max="2520"), "must be an integer"),
+        (lambda d: d["garch"].update(fit_maxiter=1000.5), "must be an integer"),
+        (lambda d: d["aggregates"].update(size_buckets=True), "must be an integer"),
+        (lambda d: d["garch"].update(phi_cap="0.995"), "must be a number"),
+        (lambda d: d["garch"].update(param_cov_type="sandwich"), "must be one of"),
+        (lambda d: d.update(forecast_origin_start="2001-1-2"), "YYYY-MM-DD"),
+        (lambda d: d["har"].update(har_lags=[1, 5]), "exactly 3"),
+        (lambda d: d["aggregates"].update(sectors="no"), "true or false"),
+        # A section's own check: one fit window across garch, har and universe.
+        (lambda d: d["har"].update(fit_window_max=2000), "inconsistent"),
+    ],
+)
+def test_a_configuration_that_does_not_read_back_is_refused(edit: Any, match: str) -> None:
+    doc = _doc()
+    edit(doc)
+    with pytest.raises(InputError, match=match) as caught:
+        M.config_from_dict(doc)
+    assert caught.value.exit_code == ExitCode.INPUT
+
+
+# ---------------------------------------------------------------------------------------
+# Model versions
+# ---------------------------------------------------------------------------------------
+
+
+def test_us_vol_v1_1_is_a_draft_with_its_benchmark_and_its_pinned_hash() -> None:
+    model = M.resolve_model("us_vol_v1@1")
+    assert model is M.US_VOL_V1_1 and model.status == "draft"
+    assert model.config is M.WALK_FORWARD_V1
+    assert model.start_date == M.WALK_FORWARD_V1.forecast_origin_start
+    assert [(s.code, s.role) for s in model.series] == [
+        ("sec_vol_ewma", "benchmark"),
+        ("sec_vol_garch_t", "challenger"),
+        ("sec_vol_gjr_skewt", "challenger"),
+        ("sec_vol_har_rv", "challenger"),
+    ]
+    assert model.computed_hash() == config_hash(model.document()) == US_VOL_V1_1_DRAFT_HASH
+
+
+def test_a_published_version_edited_in_place_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    published = replace(
+        M.US_VOL_V1_1, status="published", published_hash=M.US_VOL_V1_1.computed_hash()
+    )
+    monkeypatch.setitem(M.MODELS, "us_vol_v1@1", published)
+    assert M.resolve_model("us_vol_v1@1") is published
+    edited = replace(published, config=replace(M.WALK_FORWARD_V1, fallback_max_age_months=4))
+    monkeypatch.setitem(M.MODELS, "us_vol_v1@1", edited)
+    with pytest.raises(InputError, match="published version is immutable") as caught:
+        M.resolve_model("us_vol_v1@1")
+    assert caught.value.exit_code == ExitCode.INPUT
+
+
+@pytest.mark.parametrize("spec", ["us_vol_v1", "us_vol_v1@", "@1", "nope@1", "us_vol_v1@2"])
+def test_an_unknown_model_is_refused(spec: str) -> None:
+    with pytest.raises(InputError):
+        M.resolve_model(spec)
+
+
+def test_a_model_version_states_its_series_in_position_order_with_a_benchmark() -> None:
+    refs = M.US_VOL_V1_1.series
+    with pytest.raises(InputError, match="positions"):
+        replace(M.US_VOL_V1_1, series=(refs[1], refs[0], *refs[2:]))
+    with pytest.raises(InputError, match="benchmark"):
+        replace(
+            M.US_VOL_V1_1,
+            series=tuple(replace(s, role="challenger") for s in refs),
+        )
+    with pytest.raises(InputError, match="published version carries its hash"):
+        replace(M.US_VOL_V1_1, status="published")
+
+
+# ---------------------------------------------------------------------------------------
+# The series library
+# ---------------------------------------------------------------------------------------
+
+
+def test_every_realized_estimate_is_a_definition_with_its_own_code() -> None:
+    estimates = R.estimates(M.REALIZED_V1)
+    codes = [L.realized_code(e) for e in estimates]
+    assert len(set(codes)) == len(estimates)
+    assert L.realized_code("yang_zhang_21") == "sec_rv_yz_21"  # fafnir's example code
+    for d in L.realized_series():
+        assert d.target == "realized" and d.horizons == () and d.benchmark is None
+        assert d.definition_version == "1"
+    with pytest.raises(ValueError):
+        L.realized_code("garch_t")
+
+
+def test_the_model_names_only_series_the_library_defines_and_challengers_name_the_benchmark() -> (
+    None
+):
+    for ref in M.US_VOL_V1_1.series:
+        d = L.SERIES[ref.code]
+        assert d.definition_version == ref.definition_version
+        assert (d.benchmark is None) == (ref.role == "benchmark")
+    har = L.SERIES["sec_vol_har_rv"]
+    assert har.stored_horizons == (63, 126, 252) and set(har.stored_horizons) <= set(har.horizons)
+
+
+# ---------------------------------------------------------------------------------------
+# Model files
+# ---------------------------------------------------------------------------------------
+
+
+def _write(tmp_path: Path, body: dict[str, Any]) -> Path:
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+def _file_body() -> dict[str, Any]:
+    body: dict[str, Any] = json.loads(L.model_file_text(M.US_VOL_V1_1))
+    return body
+
+
+def test_a_model_file_reads_back_as_the_version_it_names(tmp_path: Path) -> None:
+    path = tmp_path / "m.json"
+    path.write_text(L.model_file_text(M.US_VOL_V1_1), encoding="utf-8")
+    assert L.load_model_file(path) == M.US_VOL_V1_1
+    assert L.model_file_text(L.load_model_file(path)) == path.read_text(encoding="utf-8")
+
+
+def test_a_model_file_edited_by_hand_is_refused(tmp_path: Path) -> None:
+    body = _file_body()
+    body["config"]["garch"]["phi_cap"] = 0.99
+    with pytest.raises(InputError, match="was edited") as caught:
+        L.load_model_file(_write(tmp_path, body))
+    assert caught.value.exit_code == ExitCode.INPUT
+
+
+@pytest.mark.parametrize(
+    ("edit", "match"),
+    [
+        (lambda b: b.update(model_file_version=2), "not a model file"),
+        (lambda b: b.update(owner="x"), "unknown keys"),
+        (lambda b: b.update(status="production"), "draft or published"),
+        (lambda b: b.update(start_date="2001-01-03"), "stated once"),
+        (lambda b: b["series"][1].update(code="sec_vol_egarch"), "defines no series"),
+        (lambda b: b["series"][1].update(definition_version="2"), "definition_version"),
+        (lambda b: b.update(model_family="cma"), "volatility"),
+    ],
+)
+def test_a_model_file_that_is_not_one_is_refused(tmp_path: Path, edit: Any, match: str) -> None:
+    body = _file_body()
+    edit(body)
+    with pytest.raises(InputError, match=match):
+        L.load_model_file(_write(tmp_path, body))
+
+
+# ---------------------------------------------------------------------------------------
+# The registry file
+# ---------------------------------------------------------------------------------------
+
+
+def test_the_registry_file_meets_fafnirs_schema_and_its_stated_rules() -> None:
+    doc = L.registry_document(M.US_VOL_V1_1, SHA)
+    assert schema_errors(doc, registry_schema()) == []
+    assert registry_rule_errors(doc) == []
+    model = doc["models"][0]
+    assert model["config_hash"] == US_VOL_V1_1_DRAFT_HASH == config_hash(model)
+    status = {s["code"]: s["status"] for s in doc["series"]}
+    assert {status[s.code] for s in M.US_VOL_V1_1.series} == {"candidate"}  # a draft
+    assert {status[d.code] for d in L.realized_series()} == {"research"}
+
+
+def test_a_published_version_exports_its_benchmark_active() -> None:
+    published = replace(
+        M.US_VOL_V1_1, status="published", published_hash=M.US_VOL_V1_1.computed_hash()
+    )
+    status = {s["code"]: s["status"] for s in L.registry_document(published, SHA)["series"]}
+    assert status["sec_vol_ewma"] == "active" and status["sec_vol_garch_t"] == "candidate"
+    assert status["sec_rv_yz_21"] == "active"
+
+
+@pytest.mark.parametrize(
+    ("edit", "match"),
+    [
+        (lambda d: d["models"][0]["series"][0].update(position=4), "positions"),
+        (lambda d: d["models"][0]["config"]["garch"].update(phi_cap=0.9), "config_hash"),
+        (lambda d: d["series"].pop(0), "benchmark sec_vol_ewma"),
+        (lambda d: d["series"][3].update(horizons=[5, 1, 21, 63, 126, 252]), "ascending"),
+        (lambda d: d["series"][3].update(stored_horizons=[10]), "among horizons"),
+        (lambda d: d["series"].append(dict(d["series"][0])), "twice"),
+    ],
+)
+def test_a_registry_file_that_breaks_a_stated_rule_is_caught(edit: Any, match: str) -> None:
+    doc = L.registry_document(M.US_VOL_V1_1, SHA)
+    edit(doc)
+    assert any(match in p for p in registry_rule_errors(doc)), registry_rule_errors(doc)
+
+
+def test_registry_export_writes_the_same_bytes_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NORN_GIT_SHA", SHA)
+    outs = []
+    for name in ("a.json", "b.json"):
+        out = tmp_path / name
+        assert (
+            main(
+                [
+                    "--format",
+                    "json",
+                    "registry",
+                    "export",
+                    "--model",
+                    "us_vol_v1@1",
+                    "--out",
+                    str(out),
+                ]
+            )
+            == 0
+        )
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "ok" and payload["config_hash"] == US_VOL_V1_1_DRAFT_HASH
+        outs.append(out.read_bytes())
+    assert outs[0] == outs[1]
+    assert json.loads(outs[0])["generated_by"]["git_sha"] == SHA
+
+
+def test_registry_export_takes_a_model_file_and_refuses_an_edited_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NORN_GIT_SHA", SHA)
+    good = tmp_path / "m.json"
+    good.write_text(L.model_file_text(M.US_VOL_V1_1), encoding="utf-8")
+    out = tmp_path / "r.json"
+    assert (
+        main(
+            ["--format", "json", "registry", "export", "--model-file", str(good), "--out", str(out)]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    body = _file_body()
+    body["config"]["har"]["har_min_obs"] += 1
+    bad = _write(tmp_path, body)
+    code = main(
+        [
+            "--format",
+            "json",
+            "registry",
+            "export",
+            "--model-file",
+            str(bad),
+            "--out",
+            str(tmp_path / "x.json"),
+        ]
+    )
+    assert code == ExitCode.INPUT
+    assert "was edited" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert not (tmp_path / "x.json").exists()
+
+
+def test_registry_export_needs_exactly_one_model() -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["registry", "export", "--out", "x.json"])
+    assert caught.value.code == ExitCode.USAGE
+
+
+def test_registry_export_refuses_a_model_built_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("NORN_GIT_SHA", SHA)
+    out = tmp_path / "r.json"
+    assert (
+        main(
+            ["--format", "json", "registry", "export", "--model", "us_cma_v1@1", "--out", str(out)]
+        )
+        == 1
+    )
+    assert "VM-A5 (norn#21" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert not out.exists()
+
+
+def test_an_export_fafnir_would_refuse_is_never_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(L, "registry_rule_errors", lambda doc: ["planted"])
+    out = tmp_path / "r.json"
+    with pytest.raises(OutputInvariantError, match="planted"):
+        L.write_registry(M.US_VOL_V1_1, out, SHA)
+    assert list(tmp_path.iterdir()) == []
+
+
+# ---------------------------------------------------------------------------------------
+# The commit a run names
+# ---------------------------------------------------------------------------------------
+
+
+def test_the_commit_comes_from_norn_git_sha_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NORN_GIT_SHA", SHA)
+    assert git_commit() == SHA
+    monkeypatch.setenv("NORN_GIT_SHA", SHA[:12])
+    with pytest.raises(InputError, match="40-character"):
+        git_commit()
+
+
+def test_a_dirty_checkout_is_refused_unless_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from norn.artifacts import manifest
+
+    monkeypatch.delenv("NORN_GIT_SHA", raising=False)
+
+    def fake(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        out = SHA if "rev-parse" in cmd else " M src/norn/model.py"
+        return subprocess.CompletedProcess(cmd, 0, stdout=out + "\n", stderr="")
+
+    monkeypatch.setattr(manifest.subprocess, "run", fake)
+    with pytest.raises(InputError, match="uncommitted changes") as caught:
+        git_commit()
+    assert caught.value.exit_code == ExitCode.INPUT
+    assert git_commit(allow_dirty=True) == SHA
+
+
+def test_no_checkout_and_no_norn_git_sha_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from norn.artifacts import manifest
+
+    monkeypatch.delenv("NORN_GIT_SHA", raising=False)
+
+    def fake(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.CalledProcessError(128, cmd)
+
+    monkeypatch.setattr(manifest.subprocess, "run", fake)
+    with pytest.raises(InputError, match="NORN_GIT_SHA"):
+        git_commit(allow_dirty=True)

@@ -7,6 +7,31 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-10
+
+- `us_vol_v1@1`, the series library and `norn registry export` (roadmap milestone
+  VM-A6, issue A6-6, norn#29). The owner decided on 2026-12-10 that this is built for
+  `us_vol_v1` before A6-3, so that a run can name its model. `us_ret_v1` and `us_cma_v1`
+  follow VM-A5; resolving either says so and exits 1.
+  - `norn.model` defines model versions. `us_vol_v1@1` is a draft: EWMA (the
+    benchmark), GARCH-t, GJR-skew-t and HAR at the security level, on
+    `WALK_FORWARD_V1`. Its configuration in the model document is the engine's own,
+    written field by field by `config_to_dict` and read back strictly by
+    `config_from_dict`. So every number that changes an output is in the hash. The
+    draft's hash is pinned by a test, so that any change to it is deliberate.
+  - `resolve_model` refuses (exit 3) a published version whose configuration no longer
+    hashes to the value it was published with.
+  - `norn.library` holds the series library: the four volatility series and every
+    realized estimate as a model-independent definition with its own code
+    (`sec_rv_yz_21`, `sec_ret_total_12m`, ...). It also reads and writes model files,
+    and refuses (exit 3) one edited by hand.
+  - `norn registry export --model NAME@VERSION | --model-file F --out F` writes the
+    registry file `fafnir forecast registry sync` loads. It refuses (exit 4) to write
+    one that fafnir's schema, or a rule the sync enforces, would reject.
+  - A run names its commit from `NORN_GIT_SHA` where norn is installed without a
+    checkout, and refuses a dirty checkout unless allowed (`git_commit`, for A6-3).
+  - ADR 0008's amendment of 2026-12-10 records the choices made here.
+
 ## [0.12.0] - 2026-12-10
 
 - The artifact writer and manifest (roadmap milestone VM-A6, issue A6-2, norn#25).

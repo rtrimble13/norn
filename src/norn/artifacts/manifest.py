@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata
+import os
 import re
+import subprocess
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -20,7 +22,7 @@ from typing import Any, Literal
 
 import norn
 from norn.artifacts.registry import _refuse_if_invalid, canonical_json, manifest_schema
-from norn.errors import OutputInvariantError
+from norn.errors import InputError, OutputInvariantError
 
 CONTRACT_VERSION = 1
 
@@ -39,6 +41,43 @@ def provenance(run_type: RunType) -> str:
     if run_type not in RUN_TYPES:
         raise ValueError(f"run type {run_type!r} is not one of {RUN_TYPES}")
     return "live" if run_type == "daily" else "backfilled"
+
+
+def git_commit(allow_dirty: bool = False) -> str:
+    """The full commit of the code that runs (CLAUDE.md, invariant 6).
+
+    Read from ``NORN_GIT_SHA`` where norn is installed without a checkout (a 40-character
+    lower-case commit), else from the checkout norn runs from. A checkout with
+    uncommitted changes to tracked files is refused (exit 3) unless ``allow_dirty``: its
+    commit would not describe the code that ran.
+    """
+    env = os.environ.get("NORN_GIT_SHA", "").strip()
+    if env:
+        if not re.fullmatch(r"[0-9a-f]{40}", env):
+            raise InputError("NORN_GIT_SHA must be a full 40-character lower-case commit")
+        return env
+    here = os.path.dirname(os.path.abspath(norn.__file__))
+    try:
+        sha = subprocess.run(
+            ["git", "-C", here, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "-C", here, "status", "--porcelain", "--untracked-files=no"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise InputError(
+            "cannot tell which commit norn is running: install from a git checkout or set "
+            "NORN_GIT_SHA"
+        ) from exc
+    if dirty and not allow_dirty:
+        raise InputError(
+            "norn's checkout has uncommitted changes, so its commit does not describe the "
+            "code that would run; commit them, or pass --allow-dirty for a research run"
+        )
+    return sha
 
 
 def code_block(git_sha: str) -> dict[str, str]:

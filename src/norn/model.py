@@ -1,22 +1,26 @@
 """The model configuration: every number that changes an output (ADR 0008).
 
-A change to any of them is a new model version. ``us_vol_v1@1``, ``us_ret_v1@1``
-and ``us_cma_v1@1`` are defined at VM-A6.
+A change to any of them is a new model version.
 
 Built: the universe, aggregates, GARCH, EWMA, realized, HAR and walk-forward sections
-(VM-A4). Not built yet: assembling a model version's whole configuration and resolving
-NAME@VERSION (VM-A6); those functions raise ``NotImplementedError`` naming their
-milestone and issue.
+(VM-A4); a model version, its configuration as a document and back
+(:func:`config_to_dict`, :func:`config_from_dict`), and ``us_vol_v1@1`` (A6-6, norn#29).
+``us_ret_v1`` and ``us_cma_v1`` wait on VM-A5: resolving them raises
+``NotImplementedError`` naming their milestone and issue.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal, NoReturn
+from typing import Any, Literal, get_args, get_origin, get_type_hints
 
 from norn._planned import planned
+from norn.errors import InputError
 
 #: The GARCH fit window and the history a fit needs (methodology §6.9, Appendix A):
 #: one number each, read by both the coverage universe and the volatility
@@ -31,17 +35,6 @@ HISTORY_MIN_EWMA_HAR = 63
 #: `sessions_per_year` (methodology §2.6, Appendix A, every scope): volatility is shown
 #: as √(252 · variance per session); a return is annualized only over 252 sessions or more.
 SESSIONS_PER_YEAR = 252
-
-
-def configuration() -> NoReturn:
-    """Planned: a model version's whole configuration, every section hashed together
-    (VM-A6, norn#29). The volatility sections are built (:data:`WALK_FORWARD_V1`)."""
-    planned("VM-A6", "A model version's whole configuration", 29)
-
-
-def resolve_model() -> NoReturn:
-    """Planned: resolving NAME@VERSION or a model file to its configuration (VM-A6, norn#29)."""
-    planned("VM-A6", "Resolving NAME@VERSION or a model file to its configuration", 29)
 
 
 # ---------------------------------------------------------------------------
@@ -563,3 +556,267 @@ WALK_FORWARD_V1 = WalkForwardConfig(
     long_run=LONG_RUN_V1,
     aggregates=AGGREGATES_V1,
 )
+
+
+# ---------------------------------------------------------------------------
+# Model versions (ADR 0008 decisions 1, 4 and 5). Delivered by A6-6, norn#29.
+# ---------------------------------------------------------------------------
+
+#: How a configuration section's number is spelled in a model document.
+_Plain = int | float | str | bool | list[Any] | dict[str, Any]
+
+
+def _to_plain(value: Any) -> _Plain:
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _to_plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, tuple):
+        return [_to_plain(v) for v in value]
+    if isinstance(value, (bool, int, float, str)):
+        return value
+    raise TypeError(f"{type(value).__name__} has no place in a model document")
+
+
+def config_to_dict(config: WalkForwardConfig) -> dict[str, Any]:
+    """The configuration as the model document holds it (ADR 0008 decision 4).
+
+    Every field of every section, by its name: the engine runs from exactly this object,
+    so every number that changes an output is in the document and in its hash. Dates
+    are ``YYYY-MM-DD``; tuples are lists. :func:`config_from_dict` is its inverse.
+    """
+    plain = _to_plain(config)
+    assert isinstance(plain, dict)
+    return plain
+
+
+def _bad(path: str, why: str) -> InputError:
+    return InputError(f"model configuration: {path} {why}", field=path)
+
+
+def _from_plain(tp: Any, value: Any, path: str) -> Any:
+    origin = get_origin(tp)
+    if dataclasses.is_dataclass(tp):
+        if not isinstance(value, Mapping):
+            raise _bad(path, "must be an object")
+        hints = get_type_hints(tp)
+        names = [f.name for f in dataclasses.fields(tp)]
+        extra = sorted(set(value) - set(names))
+        missing = sorted(set(names) - set(value))
+        if extra or missing:
+            raise _bad(path, f"has unknown keys {extra} or lacks {missing}")
+        kwargs = {n: _from_plain(hints[n], value[n], f"{path}.{n}") for n in names}
+        try:
+            return tp(**kwargs)  # type: ignore[operator]  # a dataclass type
+        except ValueError as exc:
+            raise _bad(path, f"is inconsistent: {exc}") from exc
+    if origin is Literal:
+        if value not in get_args(tp):
+            raise _bad(path, f"must be one of {list(get_args(tp))}")
+        return value
+    if origin is tuple:
+        args = get_args(tp)
+        if not isinstance(value, list):
+            raise _bad(path, "must be a list")
+        if len(args) == 2 and args[1] is Ellipsis:
+            return tuple(_from_plain(args[0], v, f"{path}[{i}]") for i, v in enumerate(value))
+        if len(value) != len(args):
+            raise _bad(path, f"must hold exactly {len(args)} values")
+        return tuple(
+            _from_plain(a, v, f"{path}[{i}]")
+            for i, (a, v) in enumerate(zip(args, value, strict=True))
+        )
+    if tp is date:
+        if not isinstance(value, str) or len(value) != 10:
+            raise _bad(path, "must be a YYYY-MM-DD date")
+        try:
+            return date.fromisoformat(value)
+        except ValueError as exc:
+            raise _bad(path, "must be a YYYY-MM-DD date") from exc
+    if tp is bool:
+        if not isinstance(value, bool):
+            raise _bad(path, "must be true or false")
+        return value
+    if tp is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise _bad(path, "must be an integer")
+        return value
+    if tp is float:
+        # The canonical form writes an integral float as an integer (5.0 as 5).
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise _bad(path, "must be a number")
+        if not math.isfinite(value):
+            raise _bad(path, "must be finite")
+        return float(value)
+    if tp is str:
+        if not isinstance(value, str):
+            raise _bad(path, "must be a string")
+        return value
+    raise TypeError(f"{path}: {tp} has no reader")  # a defect in this module, not input
+
+
+def config_from_dict(data: Any) -> WalkForwardConfig:
+    """The configuration a model document or a model file holds, or refused (exit 3).
+
+    Strict: every key present, no other, every value of its field's type, and the
+    sections' own checks applied. A configuration that reads back differently from how
+    it was written would be a different model under the same hash.
+    """
+    config = _from_plain(WalkForwardConfig, data, "config")
+    assert isinstance(config, WalkForwardConfig)
+    return config
+
+
+ModelFamily = Literal["volatility", "return", "cma"]
+ModelStatus = Literal["draft", "published"]
+Role = Literal["benchmark", "challenger"]
+
+#: A model version's name, ``NAME@VERSION`` (ADR 0008 decision 1).
+_NAME = re.compile(r"[a-z][a-z0-9_]{0,62}")
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
+
+
+@dataclass(frozen=True)
+class SeriesRef:
+    """A series in a model version: its code, role, column-group position and the
+    definition version this model version uses (the registry's model series)."""
+
+    code: str
+    role: Role
+    position: int
+    definition_version: str
+
+
+@dataclass(frozen=True)
+class ModelVersion:
+    """One version of a model: what fafnir's registry holds and the manifest names.
+
+    ``start_date`` is the model's first forecast origin, the configuration's
+    ``forecast_origin_start``: one date, stated once. A ``published`` version carries the
+    hash it was published with, and is refused (exit 3) if its document no longer hashes
+    to it (ADR 0008 decision 5); a draft may still change, and has none.
+    """
+
+    name: str
+    version: str
+    model_family: ModelFamily
+    status: ModelStatus
+    config: WalkForwardConfig
+    series: tuple[SeriesRef, ...]
+    published_hash: str | None = None
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if not _NAME.fullmatch(self.name):
+            problems.append(f"name {self.name!r} is not a code")
+        if not _VERSION.fullmatch(self.version):
+            problems.append(f"version {self.version!r} is not a version label")
+        if [s.position for s in self.series] != list(range(len(self.series))):
+            problems.append("series positions must be 0 to n-1, in order")
+        if len({s.code for s in self.series}) != len(self.series):
+            problems.append("a series is named twice")
+        if not any(s.role == "benchmark" for s in self.series):
+            problems.append("a model version computes its benchmark (ADR 0003 decision 5)")
+        if (self.status == "published") != (self.published_hash is not None):
+            problems.append("a published version carries its hash, and only it")
+        if problems:
+            raise InputError(f"model {self.name}@{self.version}: " + "; ".join(problems))
+
+    @property
+    def spec(self) -> str:
+        return f"{self.name}@{self.version}"
+
+    @property
+    def start_date(self) -> date:
+        return self.config.forecast_origin_start
+
+    def document(self) -> dict[str, Any]:
+        """The model document fafnir's rule hashes: name, family, start date, the full
+        configuration and the series in position order (ADR 0008 decision 4)."""
+        return {
+            "name": self.name,
+            "model_family": self.model_family,
+            "start_date": self.start_date.isoformat(),
+            "config": config_to_dict(self.config),
+            "series": [
+                {
+                    "code": s.code,
+                    "role": s.role,
+                    "position": s.position,
+                    "definition_version": s.definition_version,
+                }
+                for s in self.series
+            ],
+        }
+
+    def computed_hash(self) -> str:
+        """The version's hash, by the one rule (:func:`norn.artifacts.registry.config_hash`)."""
+        from norn.artifacts.registry import config_hash
+
+        return config_hash(self.document())
+
+    def checked(self) -> str:
+        """The hash, refused (exit 3) for a published version that no longer hashes to
+        the value it was published with: its configuration was edited in place."""
+        found = self.computed_hash()
+        if self.published_hash is not None and found != self.published_hash:
+            raise InputError(
+                f"{self.spec} is published with hash {self.published_hash[:12]} and its "
+                f"configuration now hashes to {found[:12]}: a published version is "
+                "immutable, and a change is a new version (norn model new)",
+                model=self.spec,
+                published_hash=self.published_hash,
+                config_hash=found,
+            )
+        return found
+
+
+def _vol_series(definition_version: str = "1") -> tuple[SeriesRef, ...]:
+    codes: tuple[tuple[str, Role], ...] = (
+        ("sec_vol_ewma", "benchmark"),
+        ("sec_vol_garch_t", "challenger"),
+        ("sec_vol_gjr_skewt", "challenger"),
+        ("sec_vol_har_rv", "challenger"),
+    )
+    return tuple(SeriesRef(c, r, i, definition_version) for i, (c, r) in enumerate(codes))
+
+
+#: ``us_vol_v1@1`` (ADR 0008 decision 1): EWMA, the benchmark, and GARCH-t, GJR-skew-t
+#: and HAR at the security level, on :data:`WALK_FORWARD_V1`. A draft until the owner
+#: publishes it (VM-A11's pilot first); the aggregate-level series join it when the run
+#: walks the aggregates, before it is published.
+US_VOL_V1_1 = ModelVersion(
+    name="us_vol_v1",
+    version="1",
+    model_family="volatility",
+    status="draft",
+    config=WALK_FORWARD_V1,
+    series=_vol_series(),
+)
+
+#: Every built-in model version, by ``NAME@VERSION``.
+MODELS: dict[str, ModelVersion] = {m.spec: m for m in (US_VOL_V1_1,)}
+
+#: Model names ADR 0008 defines and VM-A5 builds: (milestone, issue, what).
+PLANNED_MODELS: dict[str, tuple[str, int, str]] = {
+    "us_ret_v1": ("VM-A5", 19, "The security-return benchmarks' model, us_ret_v1"),
+    "us_cma_v1": ("VM-A5", 21, "The CMAs' model, us_cma_v1"),
+}
+
+
+def resolve_model(spec: str) -> ModelVersion:
+    """A built-in model version, ``NAME@VERSION``, its hash checked (exit 3 if a
+    published one was edited). A version ``norn model new`` made is read from its file
+    (:func:`norn.library.load_model_file`)."""
+    name, at, version = spec.partition("@")
+    if not at or not name or not version:
+        raise InputError(f"{spec!r} is not NAME@VERSION", model=spec)
+    found = MODELS.get(spec)
+    if found is None:
+        if name in PLANNED_MODELS:
+            milestone, issue, what = PLANNED_MODELS[name]
+            planned(milestone, what, issue)
+        known = ", ".join(sorted(MODELS))
+        raise InputError(f"no built-in model {spec}; built in: {known}", model=spec)
+    found.checked()
+    return found

@@ -20,14 +20,12 @@ ROOT = Path(norn.__file__).parent
 
 #: The module layout of CLAUDE.md ("Where things go"), every module planned until built.
 STUB_MODULES = [
-    "norn.model",
     "norn.returns",
     "norn.cma",
     "norn.covariance",
     "norn.run",
     "norn.state",
     "norn.reproduce",
-    "norn.library",
     "norn.evaluation.generic",
     "norn.evaluation.model",
 ]
@@ -132,12 +130,27 @@ def test_unbuilt_target_aggregate_still_raises() -> None:
 
 
 def test_unbuilt_artifact_functions_still_raise() -> None:
-    """The contract, the model hash (A6-1), the writer and the manifest (A6-2) are built;
-    the registry export waits on A6-6 and the covariance's file layout on VM-A5."""
+    """The contract, the model hash (A6-1), the writer and the manifest (A6-2) and the
+    registry file (A6-6) are built; the covariance's file layout waits on VM-A5."""
     from norn.artifacts.datasets import fixed_schema
-    from norn.artifacts.registry import export_registry
 
-    with pytest.raises(NotImplementedError, match=r"milestone VM-A6 \(norn#29"):
-        export_registry()
     with pytest.raises(NotImplementedError, match=r"milestone VM-A5 \(norn#22"):
         fixed_schema("asset_class_covariance")
+
+
+def test_unbuilt_lifecycle_commands_still_raise() -> None:
+    """The series library and model files are built (A6-6); the lifecycle is A6-7's."""
+    from norn import library
+
+    for fn in (library.add_series, library.retire_series, library.new_model, library.publish_model):
+        with pytest.raises(NotImplementedError, match=r"milestone VM-A6 \(norn#30"):
+            fn()
+
+
+@pytest.mark.parametrize(("spec", "issue"), [("us_ret_v1@1", 19), ("us_cma_v1@1", 21)])
+def test_unbuilt_model_names_still_raise(spec: str, issue: int) -> None:
+    """ADR 0008's return and CMA models wait on VM-A5: no stand-in configuration."""
+    from norn.model import resolve_model
+
+    with pytest.raises(NotImplementedError, match=rf"milestone VM-A5 \(norn#{issue}"):
+        resolve_model(spec)

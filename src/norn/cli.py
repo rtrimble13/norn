@@ -6,23 +6,29 @@ command, a command prints exactly one JSON object to stdout: the envelope
 ``error`` object. Logs and human text for errors go to stderr. The exit status
 follows ``norn.errors.ExitCode``.
 
-Built in VM-A1: ``norn --version``. Every command of ADR 0009 exists so the interface
-is fixed for fafnir's ``scripts/forecast_update.sh``, and reports the milestone and
-issue that deliver it with exit status 1; none of them pretends to work. A command's
-flags are defined with the command, in its milestone.
+Built: ``norn --version`` (VM-A1) and ``norn registry export`` (A6-6). Every other
+command of ADR 0009 exists so the interface is fixed for fafnir's
+``scripts/forecast_update.sh``, and reports the milestone and issue that deliver it
+with exit status 1; none of them pretends to work. A command's flags are defined with
+the command, in its milestone.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from collections.abc import Callable, Sequence
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from norn import __version__
 from norn._planned import planned
 from norn.errors import ExitCode, NornError
+
+if TYPE_CHECKING:
+    from norn.model import ModelVersion
 
 Result = dict[str, Any]
 Handler = Callable[[argparse.Namespace], Result]
@@ -41,7 +47,6 @@ PLANNED_COMMANDS: tuple[tuple[tuple[str, ...], str, int, str], ...] = (
     (("series", "retire"), "VM-A6", 30, "The registry change for retiring a series"),
     (("model", "new"), "VM-A6", 30, "Make a draft model version and its registry file"),
     (("model", "publish"), "VM-A6", 30, "Mark a draft model version published"),
-    (("registry", "export"), "VM-A6", 29, "Write the registry file fafnir's registry sync reads"),
 )
 
 GROUP_HELP = {
@@ -57,6 +62,39 @@ def _planned_handler(milestone: str, issue: int) -> Handler:
         planned(milestone, f"norn {args.name}", issue)
 
     return handler
+
+
+def _model(args: argparse.Namespace) -> ModelVersion:
+    """``--model NAME@VERSION`` (built in) or ``--model-file F`` (a version ``norn model
+    new`` made), either one's hash checked (exit 3 if it was edited)."""
+    from norn.library import load_model_file
+    from norn.model import resolve_model
+
+    if args.model_file is not None:
+        return load_model_file(args.model_file)
+    return resolve_model(args.model)
+
+
+def _add_model_args(sub: argparse.ArgumentParser) -> None:
+    which = sub.add_mutually_exclusive_group(required=True)
+    which.add_argument("--model", metavar="NAME@VERSION", help="a built-in model version")
+    which.add_argument("--model-file", type=Path, metavar="F", help="a model file")
+
+
+def _registry_export(args: argparse.Namespace) -> Result:
+    from norn.artifacts.manifest import git_commit
+    from norn.library import write_registry
+
+    model = _model(args)
+    doc = write_registry(model, args.out, git_commit(allow_dirty=True))
+    return {
+        "path": str(args.out),
+        "sha256": hashlib.sha256(args.out.read_bytes()).hexdigest(),
+        "model": model.spec,
+        "model_status": model.status,
+        "config_hash": doc["models"][0]["config_hash"],
+        "series": len(doc["series"]),
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -96,6 +134,13 @@ def build_parser() -> argparse.ArgumentParser:
         sub.set_defaults(
             handler=_planned_handler(milestone, issue), name=" ".join(path), planned=True
         )
+
+    export = group("registry").add_parser(
+        "export", help="Write the registry file fafnir's registry sync reads"
+    )
+    _add_model_args(export)
+    export.add_argument("--out", type=Path, required=True, metavar="F", help="the file to write")
+    export.set_defaults(handler=_registry_export, name="registry export", planned=False)
     return parser
 
 

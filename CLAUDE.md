@@ -26,7 +26,7 @@ feature. When in doubt, refuse and explain.
 | Package, CLI shell, CI, version gate, release automation, these documents moved in | VM-A1 | **built** (0.1.0) |
 | Data layer, coverage universe, realized estimators, EWMA, GARCH-t, GJR-skew-t with κ, HAR, aggregates, walk-forward, fallback, the arima-garch cross-check | VM-A4 | in progress: the GARCH engine (fits, filter, κ, term structure, cap and blend, VaR/ES) built (0.2.0); the data layer, golden fixture and coverage universe built (0.3.0), with the bulk DQ-flags read waiting on `duk` (fafnir#395); realized estimators and EWMA built (0.4.0); the arima-garch cross-check built (A4-13); HAR and aggregates built (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback built (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61) |
 | Security-return benchmarks, asset-class proxies, CMAs, asset-class covariance, reverse-optimization cross-check | VM-A5 | not started |
-| Artifact writer, manifest (contract v1), run state, backfill, reproduce, model versions, registry export | VM-A6 | in progress: the contract vendored and `config_hash` (0.11.0, norn#24); the artifact writer and manifest (0.12.0, norn#25) |
+| Artifact writer, manifest (contract v1), run state, backfill, reproduce, model versions, registry export | VM-A6 | in progress: the contract vendored and `config_hash` (0.11.0, norn#24); the artifact writer and manifest (0.12.0, norn#25); `us_vol_v1@1`, the series library and `norn registry export` (0.13.0, norn#29; `us_ret_v1` and `us_cma_v1` after VM-A5) |
 | Targets at maturity, the pending rule, the two evaluation layers, accuracy, diagnostics | VM-A8 (norn's part) | not started |
 | The pilot, the audit, the full backfill | VM-A11 (norn's part) | not started |
 | Skills `add-series`, `retire-series`, `promote-model`; runbooks | VM-A12 (norn's part) | not started |
@@ -117,7 +117,7 @@ norn --format json backfill --model us_vol_v1@1 --from D --to D --chunk year ...
 norn --format json score --as-of D --dsn DSN --artifact RUN ... --out DIR  # matured targets, accuracy
 norn --format json diagnose path/to/artifact            # exit 5 on a breached threshold
 norn --format json run reproduce DIR/manifest.json ...  # exit 6 on a mismatch
-norn --format json registry export --model us_vol_v1@1 --out registry.json
+norn --format json registry export --model us_vol_v1@1 --out registry.json   # built (A6-6)
 # The lifecycle (ADR 0008); every writing command takes --dry-run
 norn --format json series add CODE --target T --method M --horizons H --level L --out DIR
 norn --format json series retire CODE --registry F --status deprecated|retired \
@@ -150,7 +150,8 @@ minor release while the version is `0.y.z`.
 src/norn/
   data.py          the only module that touches duk; FixtureSource for tests; the
                    column contract and READS, the registry of every read
-  model.py         the model configuration: every number that changes an output
+  model.py         the model configuration: every number that changes an output; model
+                   versions (us_vol_v1@1), the configuration as a document, resolve_model
   universe.py      coverage universe, history requirements, delistings, the pending inputs
   realized.py      realized estimators (trailing returns, close-to-close, EWMA,
                    Yang–Zhang, Parkinson, semideviation) and realized targets
@@ -165,8 +166,9 @@ src/norn/
   run.py           a run: walk-forward, models, artifact; backfill in chunks
   state.py         the state a run leaves for the next
   reproduce.py     re-run a manifest and compare
-  library.py       the model and series lifecycle: series definitions, model files;
-                   series add/retire, model new/publish
+  library.py       the model and series lifecycle: the series library (SERIES,
+                   realized_code), model files, the registry file; series add/retire,
+                   model new/publish (A6-7)
   artifacts/       datasets.py (every file's layout, stated once), assemble.py (the
                    engine's tables in that layout), the writer, the manifest, the
                    registry file, config_hash and the vendored schemas
