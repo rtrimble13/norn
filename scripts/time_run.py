@@ -405,6 +405,12 @@ class Sampler:
     def __init__(self) -> None:
         self.peak_kib = 0
         self.since_kib = 0
+        # A6-4: the parent's own peak, the largest other process's, and the split at the
+        # total's peak. The workers are the forkserver's children, not this process's, so
+        # RUSAGE_CHILDREN never sees them: A6-3's "largest worker" was the forkserver.
+        self.parent_kib = 0
+        self.child_kib = 0
+        self.at_peak_kib = (0, 0)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -416,8 +422,13 @@ class Sampler:
                 pid = todo.pop()
                 pids.append(pid)
                 todo.extend(_children(pid))
-            now = sum(_pss_kib(p) for p in pids)
+            each = [_pss_kib(p) for p in pids]
+            now = sum(each)
+            if now > self.peak_kib:
+                self.at_peak_kib = (each[0], now - each[0])
             self.peak_kib = max(self.peak_kib, now)
+            self.parent_kib = max(self.parent_kib, each[0])
+            self.child_kib = max([self.child_kib, *each[1:]])
             self.since_kib = max(self.since_kib, now)
             self._stop.wait(0.2)
 
@@ -442,6 +453,7 @@ class Measure:
     peak_total_mib: float = 0.0
     peak_parent_mib: float = 0.0
     peak_worker_mib: float = 0.0
+    at_peak_mib: dict[str, float] = field(default_factory=dict)
     steps: dict[str, float] = field(default_factory=dict)
     step_peak_mib: dict[str, float] = field(default_factory=dict)
     counts: dict[str, Any] = field(default_factory=dict)
@@ -654,6 +666,9 @@ def compute_phase(name: str, args: argparse.Namespace) -> dict[str, Any]:
             if chunked:
                 # A6-4: the chunk through `norn backfill`, a chunk run after another in
                 # this process; a backfill names its commit, so commit before timing it.
+                def chunk_done(c: RUN.ChunkResult) -> None:
+                    m.step_peak_mib[f"{c.date_from}..{c.date_to}"] = sampler.mark()
+
                 done = RUN.backfill(
                     timing_model(),
                     start,
@@ -664,6 +679,7 @@ def compute_phase(name: str, args: argparse.Namespace) -> dict[str, Any]:
                     state_dir=args.out / "state",
                     workers=args.workers,
                     batch_size=args.batch_size,
+                    on_chunk=chunk_done,
                 )
                 runs = [c.artifact for c in done.chunks if c.artifact is not None]
                 manifests = [json.loads((a / "manifest.json").read_text()) for a in runs]
@@ -693,10 +709,17 @@ def compute_phase(name: str, args: argparse.Namespace) -> dict[str, Any]:
     _SAMPLER = None
     m.seconds = round(time.perf_counter() - t0, 1)
     m.peak_total_mib = round(sampler.peak_kib / 1024, 1)
-    m.peak_parent_mib = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
-    children = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
-    m.peak_worker_mib = round(children, 1)
+    # Proportional set sizes, as the total is (A6-4); A6-3 reported the parent's
+    # resident set and the forkserver's as the largest worker.
+    m.peak_parent_mib = round(sampler.parent_kib / 1024, 1)
+    m.peak_worker_mib = round(sampler.child_kib / 1024, 1)
+    m.at_peak_mib = {
+        "parent": round(sampler.at_peak_kib[0] / 1024, 1),
+        "others": round(sampler.at_peak_kib[1] / 1024, 1),
+    }
     if chunked:
+        # The step's own mark saw only what followed the last chunk's.
+        m.step_peak_mib["backfill"] = m.peak_total_mib
         return m.__dict__
     m.counts = {
         "origins": len(got.origins),

@@ -273,15 +273,23 @@ def stage_state(
     Refused (exit 4) when a different state for the same session is already in place: a
     state is never rewritten. The identical state already in place (the same run made
     again) is left as it is."""
-    final = state_path(state_dir, model, state.as_of)
-    data = encode(state, model, run_id)
+    return stage_encoded(state_dir, model, state.as_of, encode(state, model, run_id), run_id)
+
+
+def stage_encoded(
+    state_dir: Path, model: ModelVersion, as_of: date, data: bytes, run_id: str
+) -> StagedState:
+    """:func:`stage_state` for a state already encoded (:func:`encode`, as of ``as_of``
+    and naming ``run_id``). A caller that frees the state's objects first never holds
+    them beside the copy read back: for 5,300 securities each is 250 MiB (A6-4)."""
+    final = state_path(state_dir, model, as_of)
     sha = hashlib.sha256(data).hexdigest()
     if final.exists():
         held = final / FILE_NAME
         if held.is_file() and held.read_bytes() == data:
             return StagedState(final, final, sha, exists=True)
         raise OutputInvariantError(
-            f"{final} holds another state for {model.spec} as of {state.as_of}: a state is "
+            f"{final} holds another state for {model.spec} as of {as_of}: a state is "
             "never rewritten (ADR 0006 decision 12). The run that left it is named in it; "
             "move it aside only on purpose",
             path=str(final),
@@ -291,9 +299,13 @@ def stage_state(
         shutil.rmtree(staging)  # a staging of this run that did not finish
     staging.mkdir(parents=True)
     (staging / FILE_NAME).write_bytes(data)
-    back = decode((staging / FILE_NAME).read_bytes(), model, state.as_of, str(staging))
+    back = decode((staging / FILE_NAME).read_bytes(), model, as_of, str(staging))
     # Compared as bytes, not as values: a NaN is never equal to itself.
-    if encode(back.state, model, back.run_id) != data or back.sha256 != sha:
+    if (
+        back.run_id != run_id
+        or encode(back.state, model, back.run_id) != data
+        or back.sha256 != sha
+    ):
         shutil.rmtree(staging, ignore_errors=True)
         raise OutputInvariantError(
             f"the state staged in {staging} does not read back as the state written",

@@ -38,6 +38,7 @@ import ctypes
 import ctypes.util
 import gc
 import json
+import pickle
 import socket
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -77,9 +78,10 @@ from norn.state import (
     discard_state,
     load_state,
     publish_state,
-    stage_state,
+    stage_encoded,
     state_path,
 )
+from norn.state import encode as encode_state
 from norn.universe import TYPE_UNKNOWN
 
 #: The namespace of run ids (uuid5): a fixed, arbitrary UUID. Never changed: it is
@@ -88,6 +90,8 @@ RUN_NAMESPACE = uuid.UUID("8f1d2c64-5a7e-4b39-9e0b-3c6a1f2d7e58")
 #: The run id the batches assemble their tables under, replaced once the run id is
 #: derived (the run id depends on every read, so it is known only at the end).
 PENDING_RUN_ID = "00000000-0000-0000-0000-000000000000"
+#: Every dataset's last column (``norn.artifacts.datasets``).
+RUN_ID_FIELD = pa.field("run_id", pa.string())
 #: The diagnostics configuration until VM-A8 (norn#34) builds the diagnostics.
 NO_DIAGNOSTICS: Mapping[str, Any] = {}
 #: Error-level flags only make a row ``input_dq`` (fafnir ADR 0042 §1).
@@ -209,8 +213,11 @@ def derive_run_id(
 
 
 def with_run_id(table: pa.Table, run_id: str) -> pa.Table:
-    """``table`` with its ``run_id`` column set to ``run_id``."""
+    """``table`` with its ``run_id`` column set to ``run_id``; a table without one (a
+    batch's, A6-4) gains it as its last column, where every dataset has it."""
     i = table.schema.get_field_index("run_id")
+    if i < 0:
+        return table.append_column(RUN_ID_FIELD, pa.array([run_id] * table.num_rows, pa.string()))
     column = pa.array([run_id] * table.num_rows, table.schema.field(i).type)
     return table.set_column(i, table.schema.field(i), column)
 
@@ -291,6 +298,20 @@ def input_dq(
 # ---------------------------------------------------------------------------------------
 
 
+def _pack(state: W.WalkForwardState) -> bytes:
+    """A state as it crosses between processes and waits in the parent: pickled. As
+    objects, a state of 5,300 securities is about 250 MiB and its pickle 24 MiB; held
+    whole through a walk, the state a chunk starts from and the one it gathers would put
+    a year chunk near the cap (A6-4)."""
+    return pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def _unpack(blob: bytes) -> W.WalkForwardState:
+    state = pickle.loads(blob)  # noqa: S301 - the run's own state, from its own processes
+    assert isinstance(state, W.WalkForwardState)
+    return state
+
+
 @dataclass(frozen=True)
 class _Job:
     source: SourceFactory
@@ -298,7 +319,7 @@ class _Job:
     end: date
     ids: tuple[int, ...]
     config: WalkForwardConfig
-    state: W.WalkForwardState | None
+    state: bytes | None  # the batch's WalkForwardState, packed (_pack)
     anchors: dict[int, dict[date, Any]]
     series: tuple[A.SeriesMethod, ...]
     input_dq: pa.Table
@@ -306,8 +327,8 @@ class _Job:
 
 @dataclass(frozen=True)
 class _Done:
-    tables: dict[str, pa.Table]
-    state: W.WalkForwardState
+    tables: dict[str, pa.Table]  # without run_id (with_run_id adds it)
+    state: bytes  # the batch's WalkForwardState, packed (_pack)
     lineage: tuple[dict[str, Any], ...]
     absent: dict[str, int]
     type_unknown: int
@@ -316,9 +337,10 @@ class _Done:
 
 def _walk_batch(job: _Job) -> _Done:
     source = job.source()
-    inputs = W.read_inputs(source, job.start, job.end, job.ids, job.config, job.state)
+    given = None if job.state is None else _unpack(job.state)
+    inputs = W.read_inputs(source, job.start, job.end, job.ids, job.config, given)
     series = [replace(s, anchors=job.anchors.get(s.security_id, {})) for s in inputs.series]
-    result = W.walk_forward(inputs.calendar, series, job.start, job.end, job.config, job.state)
+    result = W.walk_forward(inputs.calendar, series, job.start, job.end, job.config, given)
     tables: dict[str, pa.Table] = {
         "security_state": A.security_state(result, job.series, job.input_dq, PENDING_RUN_ID)
     }
@@ -329,15 +351,16 @@ def _walk_batch(job: _Job) -> _Done:
             tables[name] = table
     # Sorted here, by batch: the batches are consecutive ranges of security ids and every
     # key starts with the id, so their tables joined in order are sorted, and the writer
-    # makes no sorted copy of the whole run (A6-4).
-    tables = {name: WR.sort_by_key(name, t) for name, t in tables.items()}
+    # makes no sorted copy of the whole run (A6-4). The placeholder run_id is dropped:
+    # on a year chunk it is 76 MiB of one string, held until the parent replaces it.
+    tables = {name: WR.sort_by_key(name, t).drop_columns(["run_id"]) for name, t in tables.items()}
     absent: dict[str, int] = {}
     for (_, reason), n in result.absent_counts().items():
         absent[reason] = absent.get(reason, 0) + n
     coverage = inputs.coverage
     return _Done(
         tables=tables,
-        state=result.state,
+        state=_pack(result.state),
         lineage=inputs.lineage,
         absent=absent,
         type_unknown=0 if coverage is None else coverage.totals().get(TYPE_UNKNOWN, 0),
@@ -494,6 +517,18 @@ def _model_run(
     if not ids:
         raise InputError(f"no security trades from {start} to {end}")
     reads: list[dict[str, Any]] = [calendar_lineage, universe.lineage]
+    # The starting state, packed by batch and freed as objects before anything else is
+    # read: a whole state as objects held through the walk is 250 MiB (A6-4).
+    given: list[bytes | None] = []
+    for batch in batches(ids, batch_size):
+        if loaded is None:
+            given.append(None)
+            continue
+        mine = set(batch)
+        part = {s: v for s, v in loaded.state.series.items() if s in mine}
+        given.append(_pack(W.WalkForwardState(loaded.state.as_of, part)))
+    del loaded
+    release()
 
     live = provenance(run_type) == "live"
     dq_from = sessions[max(0, bisect.bisect_left(sessions, origins[0]) - window + 1)]
@@ -510,13 +545,7 @@ def _model_run(
 
     series = tuple(A.SeriesMethod(s.code, _method(L.SERIES[s.code].method)) for s in model.series)
     jobs = []
-    for batch in batches(ids, batch_size):
-        given = None
-        if loaded is not None:
-            mine = set(batch)
-            given = W.WalkForwardState(
-                loaded.state.as_of, {s: v for s, v in loaded.state.series.items() if s in mine}
-            )
+    for batch, packed in zip(batches(ids, batch_size), given, strict=True):
         jobs.append(
             _Job(
                 factory,
@@ -524,13 +553,13 @@ def _model_run(
                 end,
                 tuple(batch),
                 config,
-                given,
+                packed,
                 {s: anchors[s] for s in batch if s in anchors},
                 series,
                 dq.for_batch(batch),
             )
         )
-    del anchors
+    del anchors, given
     if workers == 0:
         done = []
         for job in jobs:
@@ -547,17 +576,15 @@ def _model_run(
         parts = [d.tables[name] for d in done if name in d.tables]
         if parts:
             tables[name] = pa.concat_tables(parts)
-    states: dict[int, W.SeriesState] = {}
+    packed_states = [d.state for d in done]
     refused: dict[str, int] = {}
     for d in done:
-        states.update(d.state.series)
         for reason, n in d.absent.items():
             refused[reason] = refused.get(reason, 0) + n
         reads += d.lineage
     type_unknown = sum(d.type_unknown for d in done)
     if type_unknown:
         refused[TYPE_UNKNOWN] = refused.get(TYPE_UNKNOWN, 0) + type_unknown
-    leaves = W.WalkForwardState(origins[-1], dict(sorted(states.items())))
     limitations = _limitations(
         *(d.limitations for d in done),
         [LIMIT_DIAGNOSTICS],
@@ -575,9 +602,17 @@ def _model_run(
         diagnostics=NO_DIAGNOSTICS,
         inputs=inputs,
     )
+    # Staged before the artifact is written (ADR 0006 decision 12), from the state
+    # encoded and freed as objects first: the check reads the file back, and the state
+    # and its reading would otherwise be held at once beside the tables (A6-4).
+    data = _encoded_state(origins[-1], packed_states, model, run_id)
+    del packed_states
+    release()
+    staged = stage_encoded(state_dir, model, origins[-1], data, run_id)
+    del data
+    release()
     tables = {name: with_run_id(t, run_id) for name, t in tables.items()}
     counts = _counts(tables, origins, refused)
-    staged = stage_state(state_dir, model, leaves, run_id)
     made = _made_before(out, run_id)
     if made is not None:
         where = publish_state(staged)
@@ -617,6 +652,15 @@ def _model_run(
         tuple(origins),
         state_block,
     )
+
+
+def _encoded_state(as_of: date, packed: Sequence[bytes], model: ModelVersion, run_id: str) -> bytes:
+    """The state file's bytes for the batches' packed states; the objects are freed on
+    return."""
+    series: dict[int, W.SeriesState] = {}
+    for blob in packed:
+        series.update(_unpack(blob).series)
+    return encode_state(W.WalkForwardState(as_of, dict(sorted(series.items()))), model, run_id)
 
 
 def _realized_set(
