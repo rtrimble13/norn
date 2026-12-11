@@ -1203,7 +1203,13 @@ def generate(out: Path) -> None:
 
     (out / "README.md").write_text(readme(), encoding="utf-8")
     sums = []
-    for path in sorted(p for p in out.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
+    # expected/ is norn compute's, with its own checksums (make_golden_expected.py).
+    mine = (
+        p
+        for p in out.rglob("*")
+        if p.is_file() and p.name != "SHA256SUMS" and p.relative_to(out).parts[0] != "expected"
+    )
+    for path in sorted(mine):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         sums.append(f"{digest}  {path.relative_to(out).as_posix()}")
     (out / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
