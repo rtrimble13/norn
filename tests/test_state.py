@@ -83,9 +83,7 @@ def test_the_file_is_deterministic_and_says_what_wrote_it(
 
 
 @pytest.mark.parametrize("change", ["version", "config", "session", "garbage", "key"])
-def test_a_state_that_is_not_this_runs_is_refused(
-    walked: W.WalkForwardState, change: str
-) -> None:
+def test_a_state_that_is_not_this_runs_is_refused(walked: W.WalkForwardState, change: str) -> None:
     model = golden_model()
     data = S.encode(walked, model, RUN_A)
     session = walked.as_of

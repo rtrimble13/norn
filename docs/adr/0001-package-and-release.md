@@ -105,3 +105,14 @@ code.
   would put model code into every fafnir release.
 - **A shared release library for fu and norn.** Two consumers of about 160 lines do
   not justify a third repository.
+
+## Amendment (VM-A6, A6-3, 2026-12-11): installed editable from a checkout
+
+Decision 7's `scripts/install.sh` now installs norn **editable from the git checkout it
+is in**, into the checkout's `.venv` (or `PREFIX`). It refuses a directory that is not
+a checkout. This is how fu is deployed on the host, and it is the owner's decision of
+2026-12-11. Every manifest records the commit norn ran, and norn reads that commit
+from the checkout. The host keeps a checkout of the release tag, owned by the user that
+runs norn, and upgrades by checking out the next tag. Where there is no checkout (a
+`pip install`), `NORN_GIT_SHA` names the commit. A checkout with uncommitted changes is
+refused for a daily or backfill run (ADR 0006's amendment of the same date).

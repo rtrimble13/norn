@@ -5,6 +5,6 @@ prints it, every run manifest will record it, and ``scripts/release.py`` is the 
 thing that rewrites it.
 """
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 
 __all__ = ["__version__"]
