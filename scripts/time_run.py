@@ -37,9 +37,6 @@ machine they were measured on.
 from __future__ import annotations
 
 import argparse
-import ctypes
-import ctypes.util
-import gc
 import json
 import os
 import pickle
@@ -54,6 +51,7 @@ from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
@@ -67,10 +65,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nyse_sessions  # noqa: E402  (the calendar the fixtures use)
 from norn import aggregates as AG  # noqa: E402
 from norn import realized as R  # noqa: E402
+from norn import run as RUN  # noqa: E402
 from norn import universe as U  # noqa: E402
 from norn import walkforward as W  # noqa: E402
 from norn.data import CALENDAR_EXCHANGE, CONTRACT, READ_BATCH_SIZE, Read  # noqa: E402
-from norn.model import WALK_FORWARD_V1, AggregatesConfig, WalkForwardConfig  # noqa: E402
+from norn.model import (  # noqa: E402
+    US_VOL_V1_1,
+    WALK_FORWARD_V1,
+    AggregatesConfig,
+    ModelVersion,
+    WalkForwardConfig,
+)
 
 SEED = 20261209
 DATA_START = date(2012, 1, 3)
@@ -335,7 +340,8 @@ class SyntheticSource:
         return self._not_made("statements")
 
     def dq_flags(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read:
-        return self._not_made("dq_flags")
+        """No DQ flag: the synthetic data has no bad bar."""
+        return Read(_schema("dq_flags").empty_table(), self._lineage("dq_flags", start, end))
 
     def delisting_returns(
         self, security_ids: Sequence[int], start: date, end: date, model: str | None = None
@@ -454,18 +460,12 @@ def step(m: Measure, name: str) -> Iterator[None]:
         m.step_peak_mib[name] = _SAMPLER.mark()
 
 
-_LIBC = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6")
-
-
-def release() -> None:
-    """Hand the memory a finished step freed back to the system, as VM-A6's runner must
-    (norn#61). The step's tables are gone, but Arrow's pool (mimalloc) and the C heap
-    keep the pages, and the next step's peak would sit on top of them: on a year chunk
-    the parent held 1.4 GB after the realized estimators with 62 MiB of it in use, and
-    285 MiB after this."""
-    gc.collect()
-    pa.default_memory_pool().release_unused()
-    _LIBC.malloc_trim(0)
+#: Hand the memory a finished step freed back to the system, as the runner does
+#: (norn#61). The step's tables are gone, but Arrow's pool (mimalloc) and the C heap keep
+#: the pages, and the next step's peak would sit on top of them: on a year chunk the
+#: parent held 1.4 GB after the realized estimators with 62 MiB of it in use, and 285 MiB
+#: after this.
+release = RUN.release
 
 
 # ---------------------------------------------------------------------------------------
@@ -625,6 +625,52 @@ PHASES: dict[str, tuple[str, date, date, str | None, bool]] = {
 }
 
 
+def timing_model() -> ModelVersion:
+    """``us_vol_v1@1`` from the chunk's first origin, so the chunk is its first run."""
+    config = replace(US_VOL_V1_1.config, forecast_origin_start=CHUNK[0])
+    return replace(US_VOL_V1_1, name="timing_vol", config=config)
+
+
+def compute_phase(name: str, args: argparse.Namespace) -> dict[str, Any]:
+    """One phase as ``norn compute`` runs it (A6-3): the run itself, its state left in
+    ``--out``/state for the next phase, its artifact written. A research run, so a
+    working checkout may be timed."""
+    global _SAMPLER
+    label, start, end, _, _ = PHASES[name]
+    m = Measure(f"norn compute, {label}")
+    t0 = time.perf_counter()
+    with Sampler() as sampler:
+        _SAMPLER = sampler
+        with step(m, "compute"):
+            got = RUN.compute(
+                timing_model(),
+                start,
+                end,
+                partial(SyntheticSource, args.securities, args.batch_size),
+                args.out / name,
+                "research",
+                state_dir=args.out / "state",
+                allow_dirty=True,
+                workers=args.workers,
+                batch_size=args.batch_size,
+            )
+    _SAMPLER = None
+    m.seconds = round(time.perf_counter() - t0, 1)
+    m.peak_total_mib = round(sampler.peak_kib / 1024, 1)
+    m.peak_parent_mib = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+    children = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
+    m.peak_worker_mib = round(children, 1)
+    m.counts = {
+        "origins": len(got.origins),
+        "files": len(got.manifest["outputs"]),
+        "artifact_mib": round(
+            sum(p.stat().st_size for p in got.artifact.rglob("*") if p.is_file()) / 2**20, 1
+        ),
+        **got.manifest["counts"],
+    }
+    return m.__dict__
+
+
 def phase(name: str, args: argparse.Namespace) -> dict[str, Any]:
     """One phase in this process, from the state its predecessor left in ``--out``."""
     label, start, end, after, _ = PHASES[name]
@@ -648,10 +694,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE)
     ap.add_argument("--out", type=Path, required=True, help="tables, states and the report")
     ap.add_argument("--phase", choices=sorted(PHASES), help="run one phase (internal)")
+    ap.add_argument(
+        "--compute", action="store_true", help="time norn compute itself (A6-3), not the core"
+    )
     args = ap.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     if args.phase is not None:
-        print(json.dumps(phase(args.phase, args), default=str))
+        run_phase = compute_phase if args.compute else phase
+        print(json.dumps(run_phase(args.phase, args), default=str))
         return 0
     report: dict[str, Any] = {
         "machine": {
@@ -665,6 +715,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "securities": args.securities,
         "workers": args.workers,
         "batch_size": args.batch_size,
+        "through": "norn compute" if args.compute else "the estimation core",
         "runs": [],
     }
     # Each phase in a fresh process, as each night and chunk runs on the host: no phase's
@@ -672,6 +723,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name in ("chunk", "night", "between", "month_end"):
         common = ["--securities", str(args.securities), "--workers", str(args.workers)]
         common += ["--batch-size", str(args.batch_size), "--out", str(args.out)]
+        common += ["--compute"] if args.compute else []
         done = subprocess.run(
             [sys.executable, __file__, "--phase", name, *common],
             check=True,

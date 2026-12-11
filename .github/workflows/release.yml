@@ -109,7 +109,7 @@ jobs:
           set -euo pipefail
           {
             echo "Install or upgrade: \`pip install git+https://github.com/${GITHUB_REPOSITORY}@v${VERSION}\`,"
-            echo "or in a checkout \`git pull && scripts/install.sh\`."
+            echo "or in a checkout \`git fetch --tags && git checkout v${VERSION} && scripts/install.sh\`."
             echo
             python scripts/release.py notes "${VERSION}"
           } | tee notes.md

@@ -42,6 +42,8 @@ The hard cases (test strategy, test 9), by security:
 1012  a halt: no bars 2024-04-09..2024-04-11, a gap return over 4 sessions; an open
       warn-level ``gap`` flag (not error-level: not an input flag)
 1013  one one-trade bar (open = high = low = close) on 2024-05-20, used as printed
+1014  error-level ``outlier`` flags after the leakage test's t*: on the bar of
+      2024-06-20, detected 2024-07-02 and resolved 2024-07-10; on 2024-08-15, open
 1015  a secondary share class (its statements are 1035's): no market cap
 1016  preferred stock, 1017 an ADR: out of scope by type
 1020  a venue change recorded in the attribute snapshot (NASDAQ to NYSE, 2024-10-01)
@@ -1046,6 +1048,22 @@ def generate(out: Path) -> None:
             "resolved_at": None,
         }
     )
+    # 1014: flags dated after the leakage test's t* (2024-06-28). An error on a bar before
+    # it, detected after it and resolved since; an error on a later bar, still open.
+    for day, detected, resolved in (
+        (date(2024, 6, 20), date(2024, 7, 2), date(2024, 7, 10)),
+        (date(2024, 8, 15), date(2024, 8, 15), None),
+    ):
+        flags.append(
+            {
+                "security_id": 1014,
+                "trade_date": day,
+                "check_name": "outlier",
+                "severity": "error",
+                "detected_at": at(detected),
+                "resolved_at": None if resolved is None else at(resolved),
+            }
+        )
     for i, f in enumerate(flags, start=1):
         f["flag_id"] = i
         f["record_key"] = json.dumps({"trade_date": f["trade_date"].isoformat()})
