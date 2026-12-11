@@ -65,13 +65,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=EXPECTED_DIR)
     args = ap.parse_args(argv)
     out: Path = args.out
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    model_file = out / MODEL_FILE
-    model_file.write_text(model_file_text(golden_model()), encoding="utf-8")
+    # Everything is made in a scratch directory and moved into place at the end: the
+    # runs refuse a checkout with changes, and removing the old outputs first is one.
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        made = work / "expected"
+        made.mkdir()
+        model_file = made / MODEL_FILE
+        model_file.write_text(model_file_text(golden_model()), encoding="utf-8")
         runs = {
             "realized": _compute(["--realized"], work / "realized"),
             "golden_vol.1": _compute(
@@ -80,7 +81,10 @@ def main(argv: list[str] | None = None) -> int:
             ),
         }
         for name, result in runs.items():
-            shutil.move(str(result["artifact"]), out / name)
+            shutil.move(str(result["artifact"]), made / name)
+        if out.exists():
+            shutil.rmtree(out)
+        shutil.move(str(made), out)
     sums = sorted(
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(out).as_posix()}"
         for p in out.rglob("*")
