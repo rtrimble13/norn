@@ -31,6 +31,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from make_golden_expected import BATCH_SIZE, MODEL_FILE  # noqa: E402
 
 RTOL = 1e-9
+#: Two values both below this are both zero: a trailing return of a flat price is 0 on one
+#: path and 1e-17 on another, and a GARCH coefficient at its bound 1e-19, which no
+#: relative tolerance accepts. The smallest stored quantity that is not zero, ω, is about
+#: 1e-8, so nothing else is loosened.
+ZERO = 1e-15
 #: Fields that name the commit, the machine and the time a run was made.
 ASIDE = ("run_id", "code", "started_at", "finished_at", "host")
 REGENERATE = "regenerate with scripts/make_golden_expected.py, and say why in the commit"
@@ -72,8 +77,12 @@ def _same(name: str, want: pa.Table, got: pa.Table) -> list[str]:
                 continue
             x = a.drop_null().to_numpy().astype(np.float64)
             y = b.drop_null().to_numpy().astype(np.float64)
-            if not np.allclose(y, x, rtol=RTOL, atol=0.0):
-                bad.append(f"{name}.{column}: max relative {np.max(np.abs(y - x) / np.abs(x))}")
+            near = np.isclose(y, x, rtol=RTOL, atol=0.0)
+            zero = (np.abs(x) < ZERO) & (np.abs(y) < ZERO)
+            if not np.all(near | zero):
+                off = ~(near | zero)
+                worst = np.max(np.abs(y[off] - x[off]) / np.maximum(np.abs(x[off]), ZERO))
+                bad.append(f"{name}.{column}: {int(off.sum())} values, max relative {worst:.3g}")
         elif not a.equals(b):
             bad.append(f"{name}.{column}")
     return bad

@@ -56,6 +56,9 @@ from multiprocessing import get_context
 from pathlib import Path
 from typing import Any
 
+import norn  # noqa: F401  (first: it fixes NumPy's and Arrow's code paths)
+
+# isort: split
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
