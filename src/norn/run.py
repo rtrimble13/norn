@@ -46,6 +46,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from multiprocessing import get_context
+from multiprocessing.context import BaseContext
 from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -136,6 +137,18 @@ class SourceSpec:
 
 
 _LIBC: ctypes.CDLL | None = None
+
+
+def pool_context() -> BaseContext:
+    """The workers' context: forkserver, its server importing this module first. The CLI
+    imports ``norn.run`` only when a command runs, so a server that preloaded only
+    ``__main__`` (the default) would have each worker import NumPy, SciPy, arch and
+    pyarrow itself: 104 MiB of private memory a worker, 0.4 GB over 4 workers, that a
+    script importing ``norn.run`` at the top never shows (A6-4). Preloaded, they are the
+    server's pages, shared."""
+    context = get_context("forkserver")
+    context.set_forkserver_preload(["__main__", "norn.run"])
+    return context
 
 
 def release() -> None:
@@ -566,7 +579,7 @@ def _model_run(
             done.append(_walk_batch(job))
             release()
     else:
-        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("forkserver")) as pool:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=pool_context()) as pool:
             done = list(pool.map(_walk_batch, jobs))
     del jobs
     release()

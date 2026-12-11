@@ -343,3 +343,15 @@ def test_norn_compute_refuses_with_its_exit_code(
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "error" and "no run state" in payload["error"]["message"]
     assert main([*argv[:-2], "--run-type", "backfill", "--allow-dirty"]) == ExitCode.USAGE
+
+
+def test_the_workers_forkserver_preloads_the_run() -> None:
+    # The CLI imports norn.run only when a command runs: a forkserver preloading
+    # __main__ alone leaves every worker to import NumPy, SciPy, arch and pyarrow into
+    # its private memory, 104 MiB each, which a script importing norn.run never shows
+    # (A6-4).
+    from multiprocessing import forkserver
+
+    context = RUN.pool_context()
+    assert context.get_start_method() == "forkserver"
+    assert forkserver._forkserver._preload_modules == ["__main__", "norn.run"]

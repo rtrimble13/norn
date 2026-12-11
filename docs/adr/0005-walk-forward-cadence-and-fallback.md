@@ -262,3 +262,17 @@ window short of history is still `short_history`. The list is
      unfiltered.
 
    The bytes are unchanged; a test holds a chunked backfill to one run's rows.
+6. **A state waits pickled.** A state of 5,300 securities is about 250 MiB as Python
+   objects and 24 MiB pickled. Measuring A6-4 showed a chunk after the first, which
+   starts from a state, holding that state whole through its walk while it gathered the
+   new one as objects. It then staged the new state beside the copy it read back. Every
+   chunk of a backfill but the first would have sat near the cap, and a measurement of
+   a first chunk alone does not show it. Now:
+   - the starting state is split by batch and pickled as soon as it is read;
+   - each worker unpickles its batch's state and returns the state it leaves pickled;
+   - the parent encodes the state file from the pickles, frees the objects, and only
+     then stages it and reads it back (`norn.state.stage_encoded`).
+
+   The order is ADR 0006's: the state is staged and checked before the artifact is
+   written. The batches also no longer carry a placeholder `run_id` column, which on a
+   year chunk was 76 MiB of one string.
