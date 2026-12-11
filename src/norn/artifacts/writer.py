@@ -188,9 +188,14 @@ def _codes(column: pa.ChunkedArray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def sort_by_key(dataset: str, table: pa.Table) -> pa.Table:
-    """``table`` in its dataset's order: by its key, nulls last."""
+    """``table`` in its dataset's order: by its key, nulls last. A table already in that
+    order is returned as it is, not copied: a run's tables arrive sorted by batch, and
+    a year chunk's copy would be its largest allocation (A6-4)."""
     keys = [(k, "ascending") for k in D.SPECS[dataset].key]
-    return table.take(pc.sort_indices(table, sort_keys=keys))
+    order = pc.sort_indices(table, sort_keys=keys)
+    if np.array_equal(order.to_numpy(), np.arange(table.num_rows)):
+        return table
+    return table.take(order)
 
 
 def _check_unique(run: RunInfo, dataset: str, table: pa.Table) -> None:
@@ -398,9 +403,13 @@ def _write_dataset(
     parts: list[tuple[int | None, pa.Table]]
     if spec.security_level:
         years = pc.year(table[spec.date])
-        parts = [
-            (int(y), table.filter(pc.equal(years, y))) for y in sorted(pc.unique(years).to_pylist())
-        ]
+        found = sorted(pc.unique(years).to_pylist())
+        # One year (a year chunk, a night) is the table itself, not a filtered copy.
+        parts = (
+            [(int(found[0]), table)]
+            if len(found) == 1
+            else [(int(y), table.filter(pc.equal(years, y))) for y in found]
+        )
     else:
         parts = [(None, table)]
     entries = []

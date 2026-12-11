@@ -48,13 +48,6 @@ def test_every_planned_function_raises_naming_its_milestone(module_name: str) ->
         assert re.search(r"VM-[ABC]\d+, norn#\d+", fn.__doc__ or ""), name
 
 
-def test_the_backfill_is_planned_for_a6_4() -> None:
-    from norn.run import backfill
-
-    with pytest.raises(NotImplementedError, match=r"milestone VM-A6 \(norn#27"):
-        backfill()
-
-
 def test_generic_evaluation_layer_imports_nothing_from_norn() -> None:
     """ADR 0007: norn.evaluation.generic can be lifted out as its own package."""
     import norn.evaluation.generic as generic
