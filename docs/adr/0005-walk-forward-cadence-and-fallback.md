@@ -276,3 +276,13 @@ window short of history is still `short_history`. The list is
    The order is ADR 0006's: the state is staged and checked before the artifact is
    written. The batches also no longer carry a placeholder `run_id` column, which on a
    year chunk was 76 MiB of one string.
+7. **The workers share their imports, and walk 50 securities a batch.**
+   - `norn` imports `norn.run` only when a command runs. The forkserver preloaded
+     only the console script, so each worker imported NumPy, SciPy, arch and pyarrow
+     into its own memory, 104 MiB a worker. `scripts/time_run.py` imports `norn.run`
+     at its top, so it never showed this. The server now preloads `norn.run`
+     (`norn.run.pool_context`).
+   - A worker's batch is mostly its read. At 100 securities, four workers held
+     1.1 GB of a year chunk's 1.7 GB peak. `norn.data.READ_BATCH_SIZE` is now 50,
+     which changes no output (`tests/test_batching.py`) and costs 1.5% in time on
+     800 securities.
