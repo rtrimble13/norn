@@ -10,11 +10,16 @@
     "fallback_max_age_months": 3,
     "forecast_origin_start": "2024-01-02",
     "garch": {
+      "alpha_min_accept": 0.0001,
       "backcast_decay": 0.94,
       "backcast_tau": 75,
       "blend_delta": 0.998,
       "blend_start_h": 63,
+      "constraint_tol": 1e-06,
+      "fit_ftol": 1e-06,
+      "fit_grad_step": 1e-06,
       "fit_maxiter": 1000,
+      "fit_refine_ftol": 1e-09,
       "fit_scale": 100.0,
       "fit_window_max": 2520,
       "history_min_garch": 504,
@@ -131,7 +136,7 @@
       ]
     }
   },
-  "config_hash": "947fab4f05baa5dbc4070f7d83edc584e52c3dcd7ca88b4d600e64e947c406ea",
+  "config_hash": "46e71d582eac436f475a8970aaeda6690e91c59147ad539acf06ba514c16d04d",
   "model_family": "volatility",
   "model_file_version": 1,
   "name": "golden_vol",
