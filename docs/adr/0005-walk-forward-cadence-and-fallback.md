@@ -209,3 +209,80 @@ and HAR's regressions alike. It is checked after history and before the fit, so 
 window short of history is still `short_history`. The list is
 `norn.errors.FallbackReason`; HAR's own refusals carry it too
 (`norn.errors.HarRefusal`). No model version is published yet, so no version changes.
+
+## Amendment (VM-A6, A6-4, 2026-12-11): the backfill as built
+
+`norn backfill` is `norn.run.backfill`. These points record what building it decided.
+
+1. **A chunk is one `compute`**, a `backfill` run, over the sessions of one period of
+   `--chunk`:
+   - a calendar year by default, as fafnir ADR 0043 §6 sets it;
+   - or a quarter, or a month.
+
+   Each chunk ends on its period's last session, a month-end, except the last, which
+   ends at `--to`. So a chunked backfill refits on the sessions one run would (decision
+   9).
+
+   Each chunk reads its own lookback, as every run does, and starts from the state the
+   chunk before left (ADR 0006's A6-3 amendment). Chunks run one after another; the
+   parallelism is over securities within a chunk (decision 10).
+2. **It resumes where its outputs end, with no journal of its own.**
+   - **A model's backfill** resumes after the last session in its range that has a
+     state. A run starts only from the state of the session before it, so a state at a
+     session proves that every origin up to it was computed.
+   - That state's run must have its artifact under `--out`. Otherwise those origins
+     were computed into another directory, or their artifact was removed, and the
+     backfill refuses (exit 3) rather than skip them. It checks every state in the
+     range, so a range that daily runs covered is accepted only if their artifacts are
+     there too.
+   - **The realized set** keeps no state. Its backfill computes the sessions that no
+     backfilled realized-set artifact under `--out` holds, run by run of consecutive
+     sessions, so no chunk spans an origin already held.
+   - Nothing computed is computed again, so an interrupted backfill finishes what it
+     started, even with another `--chunk`. A chunk stopped part-way leaves no state, and
+     is computed again. With the same inputs it has the same run id: its staging is
+     replaced, and an artifact it already published is kept (ADR 0006's A6-3
+     amendment, point 4).
+3. **The output** is one JSON object, in order:
+   - every chunk: its dates, `computed` or `complete`, its run id, its artifact and its
+     origin count;
+   - the session it resumed after;
+   - the counts.
+
+   A line per chunk goes to stderr as it ends (ADR 0009 decision 2).
+4. **A backfill names its commit**: a dirty checkout is refused before any chunk runs
+   (ADR 0006's A6-3 amendment, point 11).
+5. **The parent holds one copy of a chunk's tables.** A6-3 measured a year chunk at
+   2,027 MiB, 1% under the cap. The parent held every batch's tables, then the copy
+   the writer made to sort them, then a filtered copy per calendar year. Now:
+   - each worker sorts its batch's tables;
+   - the batches are consecutive ranges of security ids, and every dataset's key
+     starts with the id, so the joined tables are already in order;
+   - the writer keeps a table already in key order as it is, and writes a single year
+     unfiltered.
+
+   The bytes are unchanged; a test holds a chunked backfill to one run's rows.
+6. **A state waits pickled.** A state of 5,300 securities is about 250 MiB as Python
+   objects and 24 MiB pickled. Measuring A6-4 showed a chunk after the first, which
+   starts from a state, holding that state whole through its walk while it gathered the
+   new one as objects. It then staged the new state beside the copy it read back. Every
+   chunk of a backfill but the first would have sat near the cap, and a measurement of
+   a first chunk alone does not show it. Now:
+   - the starting state is split by batch and pickled as soon as it is read;
+   - each worker unpickles its batch's state and returns the state it leaves pickled;
+   - the parent encodes the state file from the pickles, frees the objects, and only
+     then stages it and reads it back (`norn.state.stage_encoded`).
+
+   The order is ADR 0006's: the state is staged and checked before the artifact is
+   written. The batches also no longer carry a placeholder `run_id` column, which on a
+   year chunk was 76 MiB of one string.
+7. **The workers share their imports, and walk 50 securities a batch.**
+   - `norn` imports `norn.run` only when a command runs. The forkserver preloaded
+     only the console script, so each worker imported NumPy, SciPy, arch and pyarrow
+     into its own memory, 104 MiB a worker. `scripts/time_run.py` imports `norn.run`
+     at its top, so it never showed this. The server now preloads `norn.run`
+     (`norn.run.pool_context`).
+   - A worker's batch is mostly its read. At 100 securities, four workers held
+     1.1 GB of a year chunk's 1.7 GB peak. `norn.data.READ_BATCH_SIZE` is now 50,
+     which changes no output (`tests/test_batching.py`) and costs 1.5% in time on
+     800 securities.

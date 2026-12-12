@@ -98,11 +98,13 @@ history:
 - **Chunks aligned on month-ends, with a lookback buffer** (ADR 0005, ADR 0009): each
   reads its own origins plus the windows it needs (up to 1,260 sessions for the
   realized estimators, 2,520 for a refit).
-- **Read by security batch.** 100 securities at a time (`norn.data.READ_BATCH_SIZE`):
-  coverage, the realized estimators, the aggregates' coverage and the walk read a batch
-  and merge, so memory grows with the batch, not the universe (A4-17). 100 securities ×
-  2,520 sessions × 6 fields in float64 is about 12 MB; a whole 1,260-session panel of
-  every priced security would be about 0.9 GB for six fields, and is never held.
+- **Read by security batch.** 50 securities at a time (`norn.data.READ_BATCH_SIZE`;
+  100 until A6-4): coverage, the realized estimators, the aggregates' coverage and the
+  walk read a batch and merge, so memory grows with the batch, not the universe
+  (A4-17). 50 securities × 2,520 sessions × 6 fields in float64 is about 6 MB, though
+  a worker's read of a cold year held about 100 MiB at 100 securities (A6-4); a whole
+  1,260-session panel of every priced security would be about 0.9 GB for six fields,
+  and is never held.
 - **Freed memory goes back to the system between steps.** Arrow's pool and the C heap
   keep the pages a finished step freed, and the next step's peak sits on top of them;
   the runner hands them back after each step (A4-17).
@@ -110,6 +112,10 @@ history:
   than refitting or re-reading the window.
 - **Streaming writes**: a chunk writes its files and releases its panels before the
   next begins.
+- **The parent holds one copy of a chunk's tables, and states pickled** (A6-4): the
+  workers sort their batches, the writer copies nothing already in order, and a state
+  waits as its pickle (24 MiB for 5,300 securities) rather than as objects (250 MiB).
+- **The workers share their imports** (A6-4): their forkserver preloads `norn.run`.
 
 ## Disk
 
@@ -144,10 +150,91 @@ norn's night depends on these, set in the sizing report and measured in fafnir:
 | 2026-12-09 | A4-14 | one synthetic year, 5,300 securities, 4 workers, `scripts/time_run.py` | time within every budget but the widest backfill; **memory 2 to 2¾ times the 2 GB cap**; below |
 | 2026-12-09 | A4-17 | the same, reading by batches of 100 and handing freed memory back between steps | **every run under the 2 GB cap**: 1.47 GB on the chunk, 1.10 GB at most on a night; below |
 | 2026-12-11 | A6-3 | the same runs through `norn compute` itself, writing the artifact and the state (`--compute`) | time within every budget; **memory under the cap, the year chunk by 1%**: 1.98 GB on the chunk, 1.41 GB on the nights; below |
+| 2026-12-11 | A6-4 | the chunk through `norn backfill`, in one year chunk and in quarter chunks (`--backfill-chunk`), and the nights after it | time within every budget; **the year chunk 38% under the cap** (1,272 MiB), the quarter chunks 45 to 52%, the nights 53%; below |
 
 A6-2 ([norn#25](https://github.com/rtrimble13/norn/issues/25)) recorded bytes per
 security-date (below), and A6-4 ([norn#27](https://github.com/rtrimble13/norn/issues/27))
 records peak memory at two chunk sizes.
+
+### A6-4: `norn backfill`, a year chunk and quarter chunks (2026-12-11)
+
+`scripts/time_run.py --compute --backfill-chunk year|quarter` runs A6-3's chunk, the
+origins of 2023, through `norn.run.backfill`, then the nights from the state it left.
+The same machine and 5,300 synthetic securities, 4 workers, batches of 50 (the new
+default), the fixed code paths of A6-3's amendment. Memory is the proportional set
+size, summed over the processes and sampled every 0.2 s; "parent" and "largest worker"
+are each process's own peak, and "at the peak" splits the total's peak between the
+parent and the rest (the forkserver and the workers).
+
+| Run | Wall | Peak, all processes | At the peak: parent, the rest | Parent | Largest worker |
+|---|---|---|---|---|---|
+| The origins of 2023 as one year chunk, cold | **50.2 min** | **1,272 MiB** | 477, 795 | 1,222 | 210 |
+| The same origins as four quarter chunks, the first cold | **60.3 min** | **1,121 MiB** | 412, 709 | 850 | 188 |
+| — Q1, cold | | 993 MiB | | | |
+| — Q2, Q3, Q4, each from the state the one before left | | 1,082, 1,107, 1,121 MiB | | | |
+| Ordinary night, 2024-01-02, after the year chunk | **47 s** | **955 MiB** | 242, 712 | 601 | 162 |
+| Month-end refit night, 2024-01-31 | **5.6 min** | **954 MiB** | 262, 693 | 668 | 165 |
+
+| Budget | Measured | |
+|---|---|---|
+| Memory, 2 GB | 1,272 MiB on a year chunk, 1,121 on a quarter chunk, 955 on the nights | **within, the year chunk by 38%**: the box was 20% |
+| One backfill chunk, 2 hours | 50 min for a year | within |
+| The nightly step, 15 minutes | 47 s and 5.6 min | within |
+
+Peak memory depends on the chunk, because the parent gathers the chunk's tables: the
+first quarter chunk, which starts cold as the year chunk does, peaks 279 MiB below it. A year in quarters
+takes 20% longer, each chunk reading its own lookback and its own anchors.
+
+How the year chunk came down from A6-3's 2,027 MiB. Each step was measured on the same
+chunk, one at a time, so its effect is known:
+
+1. **The writer copies nothing already in order** (2,027 to 1,802 MiB). Each worker
+   sorts its batch's tables; the batches are consecutive ranges of security ids and
+   every key starts with the id, so the joined tables are in order. The writer keeps a
+   table already in key order as it is, and writes a single year unfiltered.
+2. **States wait pickled** (1,802 to 1,696 MiB). A state of 5,300 securities is
+   250 MiB as objects and 24 MiB pickled. The parent gathered each batch's new state as
+   objects, then staged it beside the copy it read back; a chunk that starts from a
+   state also held that state whole through its walk. **A6-3's measurement, a first
+   chunk, never showed the second cost**: on a quarter backfill before this change,
+   the parent's walk sat 220 MiB higher in the second chunk than in the first. Now
+   the starting state is split by batch and pickled as soon as it is read, the workers
+   return theirs pickled, and the state is encoded before its read-back check
+   (`norn.state.stage_encoded`), still before the artifact is written. The batches no
+   longer carry a placeholder `run_id` column, 76 MiB of one string on a year.
+3. **Batches of 50, not 100** (1,696 to 1,272 MiB). At the peak, the forkserver and
+   four workers held 1.1 GB, the largest worker 309 MiB. A worker's batch is mostly
+   its read: on a cold year, 100 MiB of read and 60 MiB of walk and assembly for 100
+   securities (in-process, by stage). On 800 securities, batches of 50 took 441.5 s
+   against 434.8 s (1.5%) and peaked at 1,017 MiB against 1,241.
+
+**A measurement error, and the gap it hid.** The workers are the forkserver's children,
+not the measured process's, so `RUSAGE_CHILDREN` never saw them: A6-3's "largest
+worker" (0.19 GB on the chunk, 0.44 GB on the nights) was the forkserver's resident set.
+And `scripts/time_run.py` imports `norn.run` at its top, so its forkserver preloaded
+NumPy, SciPy, arch and pyarrow for every worker to share. Under the `norn` command
+the forkserver preloaded only the console script, which imports `norn.run` only when a
+command runs: each worker imported them itself, **104 MiB of private memory a worker**
+(PSS 114 MiB against 32 preloaded, measured). Net of the one copy the processes
+share when preloaded, a production year chunk at A6-3's figures would have run about
+0.3 GB above them, over the cap. The forkserver now
+preloads `norn.run` (`norn.run.pool_context`), so the CLI's workers share them as
+the script's do; a test holds the preload.
+
+What this leaves open:
+
+- **A year chunk that starts from a state was not measured**; a first one was. On the
+  quarter backfill the chunks that started from a state peaked 89 to 128 MiB above the
+  first, so a year chunk would be near 1.4 GB, 32% under the cap. The pilot (VM-A11)
+  measures one on the host.
+- **The chunks of one backfill run in one process**, and the quarter chunks' peaks
+  rose 25 and then 14 MiB from one to the next. A backfill of 25 year chunks should be
+  watched for the same creep: the pilot's backfill reports a peak per chunk.
+- Through the three steps the year chunk took 64, 53 and 50 min. The steps change
+  little of the work, so the spread is more likely this machine's than theirs; the
+  pilot times the host. The fixed code paths cost nothing measurable: the year chunk
+  took 50.2 min against A6-3's 50.1, the nights 47 s and 5.6 min against 54 s and
+  5.7 min.
 
 ### A6-3: `norn compute` itself (2026-12-11)
 
@@ -157,7 +244,7 @@ artifact written and the state staged and published. The same machine (4 CPUs,
 15.7 GiB) and the same 5,300 synthetic securities; the nights start from the state the
 chunk before them left, as on the host.
 
-| Run | Wall | Peak, all processes | Parent | Largest worker | Artifact |
+| Run | Wall | Peak, all processes | Parent | Largest worker (the forkserver; A6-4) | Artifact |
 |---|---|---|---|---|---|
 | Backfill chunk: the origins of 2023, cold | **50.1 min** | **1.98 GB** (2,027 MiB) | 1.63 GB | 0.19 GB | 65 MiB, 3 files |
 | Ordinary night, 2024-01-02 | **54 s** | **1.40 GB** | 0.90 GB | 0.44 GB | 0.2 MiB |

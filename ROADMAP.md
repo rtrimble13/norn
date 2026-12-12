@@ -34,7 +34,7 @@ same pull request that settles it.
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); open: fragile GARCH fits on flat likelihoods (A4-18, norn#69), before `us_vol_v1@1` is published |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
-| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5); run state, the derived run id and `norn compute` (A6-3, 0.14.0) |
+| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
 | VM-A12 | Skills and runbooks (norn's part) | VM-A11's pilot | RV9, RV12 | not started |
@@ -552,11 +552,20 @@ tolerance and resumes after interruption; a published version cannot be edited.
 - Goal: long ranges in month-end-aligned chunks with a lookback buffer, resumable.
 - RV-IDs: RV9, RV16. ADRs: 0005, 0009. Blocked by: A6-3.
 - Acceptance:
-  - [ ] chunk boundaries on month-ends; each chunk reads its lookback buffer
-  - [ ] an interrupted backfill resumes from its last completed chunk
-  - [ ] chunked output equals one run within the reproduction tolerance
-  - [ ] peak memory depends on the chunk size, measured at two sizes
-  - [ ] a year chunk keeps at least 20% under the 2 GB cap: A6-3 measured 2,027 MiB, the parent holding every batch's tables and the sorted copy the writer makes (`docs/performance-budgets.md`, A6-3)
+  - [x] chunk boundaries on month-ends; each chunk reads its lookback buffer
+  - [x] an interrupted backfill resumes from its last completed chunk
+  - [x] chunked output equals one run within the reproduction tolerance (the tables and
+    the states are equal: `tests/test_backfill.py`)
+  - [x] peak memory depends on the chunk size, measured at two sizes (a year chunk
+    1,272 MiB; quarter chunks 993 to 1,121 MiB)
+  - [x] a year chunk keeps at least 20% under the 2 GB cap: A6-3 measured 2,027 MiB, the parent holding every batch's tables and the sorted copy the writer makes (`docs/performance-budgets.md`, A6-3); now 1,272 MiB, 38% under. A year chunk that starts from a state is estimated near 1.4 GB, 32% under, from the quarter chunks; the pilot measures one
+
+  (0.15.0: `norn.run.backfill` and `norn backfill`, as ADR 0005's amendment of
+  2026-12-11 records. Measuring it found that a chunk after a backfill's first held
+  its starting state whole, and that under the `norn` command each worker imported
+  the numerical libraries privately, 104 MiB a worker that the timing script never
+  showed; both are fixed, and the default batch is 50 securities
+  (`docs/performance-budgets.md`, A6-4))
 
 **A6-5 — `norn run reproduce`** ([norn#28](https://github.com/rtrimble13/norn/issues/28))
 - Labels: `op-forecasts`, `milestone:VM-A6`

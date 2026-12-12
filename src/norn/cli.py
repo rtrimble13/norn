@@ -6,8 +6,8 @@ command, a command prints exactly one JSON object to stdout: the envelope
 ``error`` object. Logs and human text for errors go to stderr. The exit status
 follows ``norn.errors.ExitCode``.
 
-Built: ``norn --version`` (VM-A1), ``norn registry export`` (A6-6) and ``norn
-compute`` (A6-3). Every other
+Built: ``norn --version`` (VM-A1), ``norn registry export`` (A6-6), ``norn
+compute`` (A6-3) and ``norn backfill`` (A6-4). Every other
 command of ADR 0009 exists so the interface is fixed for fafnir's
 ``scripts/forecast_update.sh``, and reports the milestone and issue that deliver it
 with exit status 1; none of them pretends to work. A command's flags are defined with
@@ -40,7 +40,6 @@ ENVELOPE = ("command", "norn_version", "status", "error")
 
 #: The commands of ADR 0009 not built yet: (path, milestone, issue, what it will do).
 PLANNED_COMMANDS: tuple[tuple[tuple[str, ...], str, int, str], ...] = (
-    (("backfill",), "VM-A6", 27, "Compute a long range in month-end-aligned, resumable chunks"),
     (("score",), "VM-A8", 34, "Build matured targets, apply the pending rule, write accuracy"),
     (("diagnose",), "VM-A8", 34, "Report a run's diagnostics (exit 5 on a breach)"),
     (("run", "reproduce"), "VM-A6", 28, "Re-run a manifest and compare (exit 6 on a mismatch)"),
@@ -125,6 +124,74 @@ def _compute(args: argparse.Namespace) -> Result:
     return result.summary()
 
 
+def _backfill(args: argparse.Namespace) -> Result:
+    from norn import run
+
+    def progress(c: run.ChunkResult) -> None:
+        # Progress goes to stderr (ADR 0009 decision 2); the result is the JSON at the end.
+        what = "computed" if c.status == "computed" else "complete before"
+        sys.stderr.write(
+            f"norn backfill: {c.date_from} to {c.date_to}: {what}, run {c.run_id}, "
+            f"{c.origins} origins\n"
+        )
+        sys.stderr.flush()
+
+    model = None if args.realized else _model(args)
+    result = run.backfill(
+        model,
+        args.date_from,
+        args.date_to,
+        run.SourceSpec(dsn=args.dsn, fixture=args.fixture),
+        args.out,
+        chunk=args.chunk,
+        state_dir=args.state_dir,
+        workers=args.workers,
+        batch_size=args.batch_size,
+        on_chunk=progress,
+    )
+    return result.summary()
+
+
+def _add_backfill(top: Any) -> None:
+    from norn.data import READ_BATCH_SIZE
+
+    sub = top.add_parser(
+        "backfill",
+        help="Compute a long range in month-end-aligned, resumable chunks of backfill runs",
+    )
+    which = sub.add_mutually_exclusive_group(required=True)
+    which.add_argument("--model", metavar="NAME@VERSION", help="a built-in model version")
+    which.add_argument("--model-file", type=Path, metavar="F", help="a model file")
+    which.add_argument("--realized", action="store_true", help="the model-independent realized set")
+    sub.add_argument("--from", dest="date_from", type=_date, required=True, metavar="D")
+    sub.add_argument("--to", dest="date_to", type=_date, required=True, metavar="D")
+    sub.add_argument(
+        "--chunk",
+        choices=("year", "quarter", "month"),
+        default="year",
+        help="the origins of one run: a calendar year (the default, fafnir ADR 0043), "
+        "a quarter or a month",
+    )
+    reads = sub.add_mutually_exclusive_group(required=True)
+    reads.add_argument("--dsn", help="the warehouse, read through duk")
+    reads.add_argument("--fixture", type=Path, metavar="DIR", help="a fixture's Parquet reads")
+    sub.add_argument(
+        "--state-dir",
+        type=Path,
+        metavar="DIR",
+        help="the run state: each chunk reads the one before's and leaves its own "
+        "(a model run; required)",
+    )
+    sub.add_argument(
+        "--out", type=Path, required=True, metavar="DIR", help="where the artifacts go"
+    )
+    sub.add_argument(
+        "--workers", type=int, default=0, help="worker processes; 0 walks in this process"
+    )
+    sub.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE, help="securities per batch")
+    sub.set_defaults(handler=_backfill, name="backfill", planned=False)
+
+
 def _add_compute(top: Any) -> None:
     from norn.data import READ_BATCH_SIZE
 
@@ -203,6 +270,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
 
     _add_compute(top)
+    _add_backfill(top)
     export = group("registry").add_parser(
         "export", help="Write the registry file fafnir's registry sync reads"
     )

@@ -26,7 +26,9 @@ session before left under ``state_dir``, and refuses (exit 3) without it: a run 
 starts cold where its model has history. A first origin before the model's first is a
 usage error.
 
-The backfill in chunks is :func:`backfill` (A6-4, norn#27).
+The backfill in chunks is :func:`backfill` (A6-4): one :func:`compute` per chunk of a
+year, a quarter or a month, each from the state the one before left, resuming where its
+outputs end.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ import ctypes
 import ctypes.util
 import gc
 import json
+import pickle
 import socket
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -43,8 +46,9 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from multiprocessing import get_context
+from multiprocessing.context import BaseContext
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import pyarrow as pa
@@ -53,7 +57,6 @@ import pyarrow.compute as pc
 from norn import library as L
 from norn import realized as R
 from norn import walkforward as W
-from norn._planned import planned
 from norn.artifacts import assemble as A
 from norn.artifacts import writer as WR
 from norn.artifacts.manifest import (
@@ -71,7 +74,15 @@ from norn.artifacts.registry import canonical_json
 from norn.data import READ_BATCH_SIZE, DukSource, FixtureSource, Source, batches
 from norn.errors import InputError, UsageError
 from norn.model import REALIZED_V1, UNIVERSE_V1, ModelVersion, WalkForwardConfig
-from norn.state import discard_state, load_state, publish_state, stage_state
+from norn.state import FILE_NAME as STATE_FILE
+from norn.state import (
+    discard_state,
+    load_state,
+    publish_state,
+    stage_encoded,
+    state_path,
+)
+from norn.state import encode as encode_state
 from norn.universe import TYPE_UNKNOWN
 
 #: The namespace of run ids (uuid5): a fixed, arbitrary UUID. Never changed: it is
@@ -80,6 +91,8 @@ RUN_NAMESPACE = uuid.UUID("8f1d2c64-5a7e-4b39-9e0b-3c6a1f2d7e58")
 #: The run id the batches assemble their tables under, replaced once the run id is
 #: derived (the run id depends on every read, so it is known only at the end).
 PENDING_RUN_ID = "00000000-0000-0000-0000-000000000000"
+#: Every dataset's last column (``norn.artifacts.datasets``).
+RUN_ID_FIELD = pa.field("run_id", pa.string())
 #: The diagnostics configuration until VM-A8 (norn#34) builds the diagnostics.
 NO_DIAGNOSTICS: Mapping[str, Any] = {}
 #: Error-level flags only make a row ``input_dq`` (fafnir ADR 0042 §1).
@@ -124,6 +137,18 @@ class SourceSpec:
 
 
 _LIBC: ctypes.CDLL | None = None
+
+
+def pool_context() -> BaseContext:
+    """The workers' context: forkserver, its server importing this module first. The CLI
+    imports ``norn.run`` only when a command runs, so a server that preloaded only
+    ``__main__`` (the default) would have each worker import NumPy, SciPy, arch and
+    pyarrow itself: 104 MiB of private memory a worker, about 0.3 GB more over 4 workers
+    than one shared copy, that a script importing ``norn.run`` at the top never shows
+    (A6-4). Preloaded, they are the server's pages, shared."""
+    context = get_context("forkserver")
+    context.set_forkserver_preload(["__main__", "norn.run"])
+    return context
 
 
 def release() -> None:
@@ -201,8 +226,11 @@ def derive_run_id(
 
 
 def with_run_id(table: pa.Table, run_id: str) -> pa.Table:
-    """``table`` with its ``run_id`` column set to ``run_id``."""
+    """``table`` with its ``run_id`` column set to ``run_id``; a table without one (a
+    batch's, A6-4) gains it as its last column, where every dataset has it."""
     i = table.schema.get_field_index("run_id")
+    if i < 0:
+        return table.append_column(RUN_ID_FIELD, pa.array([run_id] * table.num_rows, pa.string()))
     column = pa.array([run_id] * table.num_rows, table.schema.field(i).type)
     return table.set_column(i, table.schema.field(i), column)
 
@@ -283,6 +311,20 @@ def input_dq(
 # ---------------------------------------------------------------------------------------
 
 
+def _pack(state: W.WalkForwardState) -> bytes:
+    """A state as it crosses between processes and waits in the parent: pickled. As
+    objects, a state of 5,300 securities is about 250 MiB and its pickle 24 MiB; held
+    whole through a walk, the state a chunk starts from and the one it gathers would put
+    a year chunk near the cap (A6-4)."""
+    return pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def _unpack(blob: bytes) -> W.WalkForwardState:
+    state = pickle.loads(blob)  # noqa: S301 - the run's own state, from its own processes
+    assert isinstance(state, W.WalkForwardState)
+    return state
+
+
 @dataclass(frozen=True)
 class _Job:
     source: SourceFactory
@@ -290,7 +332,7 @@ class _Job:
     end: date
     ids: tuple[int, ...]
     config: WalkForwardConfig
-    state: W.WalkForwardState | None
+    state: bytes | None  # the batch's WalkForwardState, packed (_pack)
     anchors: dict[int, dict[date, Any]]
     series: tuple[A.SeriesMethod, ...]
     input_dq: pa.Table
@@ -298,8 +340,8 @@ class _Job:
 
 @dataclass(frozen=True)
 class _Done:
-    tables: dict[str, pa.Table]
-    state: W.WalkForwardState
+    tables: dict[str, pa.Table]  # without run_id (with_run_id adds it)
+    state: bytes  # the batch's WalkForwardState, packed (_pack)
     lineage: tuple[dict[str, Any], ...]
     absent: dict[str, int]
     type_unknown: int
@@ -308,9 +350,10 @@ class _Done:
 
 def _walk_batch(job: _Job) -> _Done:
     source = job.source()
-    inputs = W.read_inputs(source, job.start, job.end, job.ids, job.config, job.state)
+    given = None if job.state is None else _unpack(job.state)
+    inputs = W.read_inputs(source, job.start, job.end, job.ids, job.config, given)
     series = [replace(s, anchors=job.anchors.get(s.security_id, {})) for s in inputs.series]
-    result = W.walk_forward(inputs.calendar, series, job.start, job.end, job.config, job.state)
+    result = W.walk_forward(inputs.calendar, series, job.start, job.end, job.config, given)
     tables: dict[str, pa.Table] = {
         "security_state": A.security_state(result, job.series, job.input_dq, PENDING_RUN_ID)
     }
@@ -319,13 +362,18 @@ def _walk_batch(job: _Job) -> _Done:
     for name, table in (("security_monthend", monthend), ("security_param", param)):
         if table is not None:
             tables[name] = table
+    # Sorted here, by batch: the batches are consecutive ranges of security ids and every
+    # key starts with the id, so their tables joined in order are sorted, and the writer
+    # makes no sorted copy of the whole run (A6-4). The placeholder run_id is dropped:
+    # on a year chunk it is 76 MiB of one string, held until the parent replaces it.
+    tables = {name: WR.sort_by_key(name, t).drop_columns(["run_id"]) for name, t in tables.items()}
     absent: dict[str, int] = {}
     for (_, reason), n in result.absent_counts().items():
         absent[reason] = absent.get(reason, 0) + n
     coverage = inputs.coverage
     return _Done(
         tables=tables,
-        state=result.state,
+        state=_pack(result.state),
         lineage=inputs.lineage,
         absent=absent,
         type_unknown=0 if coverage is None else coverage.totals().get(TYPE_UNKNOWN, 0),
@@ -482,6 +530,18 @@ def _model_run(
     if not ids:
         raise InputError(f"no security trades from {start} to {end}")
     reads: list[dict[str, Any]] = [calendar_lineage, universe.lineage]
+    # The starting state, packed by batch and freed as objects before anything else is
+    # read: a whole state as objects held through the walk is 250 MiB (A6-4).
+    given: list[bytes | None] = []
+    for batch in batches(ids, batch_size):
+        if loaded is None:
+            given.append(None)
+            continue
+        mine = set(batch)
+        part = {s: v for s, v in loaded.state.series.items() if s in mine}
+        given.append(_pack(W.WalkForwardState(loaded.state.as_of, part)))
+    del loaded
+    release()
 
     live = provenance(run_type) == "live"
     dq_from = sessions[max(0, bisect.bisect_left(sessions, origins[0]) - window + 1)]
@@ -498,13 +558,7 @@ def _model_run(
 
     series = tuple(A.SeriesMethod(s.code, _method(L.SERIES[s.code].method)) for s in model.series)
     jobs = []
-    for batch in batches(ids, batch_size):
-        given = None
-        if loaded is not None:
-            mine = set(batch)
-            given = W.WalkForwardState(
-                loaded.state.as_of, {s: v for s, v in loaded.state.series.items() if s in mine}
-            )
+    for batch, packed in zip(batches(ids, batch_size), given, strict=True):
         jobs.append(
             _Job(
                 factory,
@@ -512,20 +566,20 @@ def _model_run(
                 end,
                 tuple(batch),
                 config,
-                given,
+                packed,
                 {s: anchors[s] for s in batch if s in anchors},
                 series,
                 dq.for_batch(batch),
             )
         )
-    del anchors
+    del anchors, given
     if workers == 0:
         done = []
         for job in jobs:
             done.append(_walk_batch(job))
             release()
     else:
-        with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("forkserver")) as pool:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=pool_context()) as pool:
             done = list(pool.map(_walk_batch, jobs))
     del jobs
     release()
@@ -535,17 +589,15 @@ def _model_run(
         parts = [d.tables[name] for d in done if name in d.tables]
         if parts:
             tables[name] = pa.concat_tables(parts)
-    states: dict[int, W.SeriesState] = {}
+    packed_states = [d.state for d in done]
     refused: dict[str, int] = {}
     for d in done:
-        states.update(d.state.series)
         for reason, n in d.absent.items():
             refused[reason] = refused.get(reason, 0) + n
         reads += d.lineage
     type_unknown = sum(d.type_unknown for d in done)
     if type_unknown:
         refused[TYPE_UNKNOWN] = refused.get(TYPE_UNKNOWN, 0) + type_unknown
-    leaves = W.WalkForwardState(origins[-1], dict(sorted(states.items())))
     limitations = _limitations(
         *(d.limitations for d in done),
         [LIMIT_DIAGNOSTICS],
@@ -563,9 +615,17 @@ def _model_run(
         diagnostics=NO_DIAGNOSTICS,
         inputs=inputs,
     )
+    # Staged before the artifact is written (ADR 0006 decision 12), from the state
+    # encoded and freed as objects first: the check reads the file back, and the state
+    # and its reading would otherwise be held at once beside the tables (A6-4).
+    data = _encoded_state(origins[-1], packed_states, model, run_id)
+    del packed_states
+    release()
+    staged = stage_encoded(state_dir, model, origins[-1], data, run_id)
+    del data
+    release()
     tables = {name: with_run_id(t, run_id) for name, t in tables.items()}
     counts = _counts(tables, origins, refused)
-    staged = stage_state(state_dir, model, leaves, run_id)
     made = _made_before(out, run_id)
     if made is not None:
         where = publish_state(staged)
@@ -605,6 +665,15 @@ def _model_run(
         tuple(origins),
         state_block,
     )
+
+
+def _encoded_state(as_of: date, packed: Sequence[bytes], model: ModelVersion, run_id: str) -> bytes:
+    """The state file's bytes for the batches' packed states; the objects are freed on
+    return."""
+    series: dict[int, W.SeriesState] = {}
+    for blob in packed:
+        series.update(_unpack(blob).series)
+    return encode_state(W.WalkForwardState(as_of, dict(sorted(series.items()))), model, run_id)
 
 
 def _realized_set(
@@ -705,6 +774,235 @@ def _counts(
     )
 
 
-def backfill() -> NoReturn:
-    """Planned: the chunked backfill (VM-A6, norn#27)."""
-    planned("VM-A6", "The chunked backfill", 27)
+# ---------------------------------------------------------------------------------------
+# The backfill (A6-4)
+# ---------------------------------------------------------------------------------------
+
+#: The chunk sizes: a calendar year (fafnir ADR 0043 §6), a quarter or a month. Each
+#: ends on the last session of its period, a month-end, so a chunked backfill refits on
+#: the sessions one run would (ADR 0005 decision 9).
+CHUNKS = ("year", "quarter", "month")
+Chunk = Literal["year", "quarter", "month"]
+
+
+def _period(day: date, chunk: Chunk) -> tuple[int, int]:
+    if chunk == "year":
+        return (day.year, 0)
+    if chunk == "quarter":
+        return (day.year, (day.month - 1) // 3)
+    return (day.year, day.month)
+
+
+def chunk_bounds(sessions: Sequence[date], chunk: Chunk) -> list[tuple[date, date]]:
+    """``sessions`` cut into chunks: the first and last session of each period of
+    ``chunk`` they touch, in order. Every chunk but the last ends on a period's last
+    session; the last ends where ``sessions`` do."""
+    if chunk not in CHUNKS:
+        raise UsageError(f"--chunk is one of {', '.join(CHUNKS)}: {chunk!r}")
+    out: list[tuple[date, date]] = []
+    for day in sorted(sessions):
+        if out and _period(out[-1][0], chunk) == _period(day, chunk):
+            out[-1] = (out[-1][0], day)
+        else:
+            out.append((day, day))
+    return out
+
+
+@dataclass(frozen=True)
+class ChunkResult:
+    """One chunk of a backfill: computed now, or found complete."""
+
+    date_from: date
+    date_to: date
+    status: Literal["computed", "complete"]
+    run_id: str | None
+    artifact: Path | None
+    origins: int
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "date_from": self.date_from.isoformat(),
+            "date_to": self.date_to.isoformat(),
+            "status": self.status,
+            "run_id": self.run_id,
+            "artifact": None if self.artifact is None else str(self.artifact),
+            "origins": self.origins,
+        }
+
+
+@dataclass(frozen=True)
+class BackfillResult:
+    """What a backfill did: every chunk, in order, and where it resumed."""
+
+    model: str | None
+    date_from: date
+    date_to: date
+    chunk: Chunk
+    chunks: tuple[ChunkResult, ...]
+    resumed_after: date | None
+
+    def summary(self) -> dict[str, Any]:
+        """The command's JSON fields (ADR 0009)."""
+        return {
+            "model": self.model,
+            "date_from": self.date_from.isoformat(),
+            "date_to": self.date_to.isoformat(),
+            "chunk": self.chunk,
+            "resumed_after": None if self.resumed_after is None else self.resumed_after.isoformat(),
+            "computed": sum(c.status == "computed" for c in self.chunks),
+            "complete_before": sum(c.status == "complete" for c in self.chunks),
+            "origins": sum(c.origins for c in self.chunks),
+            "chunks": [c.summary() for c in self.chunks],
+        }
+
+
+def _manifests(out: Path) -> list[tuple[Path, dict[str, Any]]]:
+    if not out.is_dir():
+        return []
+    return [(p.parent, _read_manifest(p.parent)) for p in sorted(out.glob("*/manifest.json"))]
+
+
+def _model_done(
+    model: ModelVersion, sessions: Sequence[date], out: Path, state_dir: Path
+) -> tuple[date, list[ChunkResult]] | None:
+    """The last of ``sessions`` a state exists for, and the artifacts that left the
+    states in ``sessions`` up to it; None if there is none.
+
+    A run starts only from the state of the session before it, so a state at a session
+    proves every origin up to it was computed. The state must name a run whose artifact
+    is under ``out``; otherwise this backfill cannot account for those origins and
+    refuses (exit 3) rather than skip them."""
+    found = [d for d in sessions if (state_path(state_dir, model, d) / STATE_FILE).is_file()]
+    if not found:
+        return None
+    done: list[ChunkResult] = []
+    for day in found:
+        loaded = load_state(state_dir, model, day)
+        artifact = out / loaded.run_id
+        if not (artifact / "manifest.json").is_file():
+            raise InputError(
+                f"{model.spec} has a state as of {day}, left by run {loaded.run_id}, whose "
+                f"artifact is not under {out}: those origins were computed into another "
+                "directory, or the artifact was removed. Backfill into the directory that "
+                "holds it, or start after it.",
+                session=day.isoformat(),
+                run_id=loaded.run_id,
+            )
+        m = _read_manifest(artifact)
+        lo = date.fromisoformat(m["origins"]["date_from"])
+        done.append(
+            ChunkResult(lo, day, "complete", loaded.run_id, artifact, len(m["origins"]["dates"]))
+        )
+    return found[-1], done
+
+
+def _realized_done(sessions: Sequence[date], out: Path) -> tuple[set[date], list[ChunkResult]]:
+    """The origins of ``sessions`` an artifact of the realized set under ``out`` already
+    holds, and those artifacts. The realized set keeps no state: each chunk stands alone,
+    and a session another backfill computed is not computed again."""
+    wanted = set(sessions)
+    covered: set[date] = set()
+    done: list[ChunkResult] = []
+    for artifact, m in _manifests(out):
+        if m["model"] is not None or m["provenance"] != "backfilled":
+            continue
+        days = {date.fromisoformat(d) for d in m["origins"]["dates"]} & wanted
+        if days:
+            covered |= days
+            done.append(
+                ChunkResult(min(days), max(days), "complete", m["run_id"], artifact, len(days))
+            )
+    return covered, sorted(done, key=lambda c: c.date_from)
+
+
+def backfill(
+    model: ModelVersion | None,
+    start: date,
+    end: date,
+    source: SourceFactory,
+    out: Path,
+    *,
+    chunk: Chunk = "year",
+    state_dir: Path | None = None,
+    workers: int = 0,
+    batch_size: int = READ_BATCH_SIZE,
+    on_chunk: Callable[[ChunkResult], None] | None = None,
+) -> BackfillResult:
+    """The sessions from ``start`` to ``end`` computed in chunks of ``chunk``, each a
+    ``backfill`` run of :func:`compute` from the state the one before left (ADR 0005
+    decisions 8-10; ADR 0009 decision 4).
+
+    It resumes where its outputs end: a model's backfill after the last session in the
+    range with a state (:func:`_model_done`), the realized set at the sessions no
+    backfilled artifact under ``out`` holds. Nothing computed is computed again, so an
+    interrupted backfill, run again with the same arguments, finishes what it started,
+    whatever chunk size either used. ``on_chunk`` is told of each chunk as it ends."""
+    _check_args("backfill", False, workers, batch_size)
+    if end < start:
+        raise UsageError(f"--to {end} precedes --from {start}")
+    if model is None and state_dir is not None:
+        raise UsageError("the realized set keeps no state: --state-dir is for a model run")
+    if model is not None and state_dir is None:
+        raise UsageError("a model run reads and leaves its state: --state-dir is required")
+    git_commit(False)  # a dirty checkout refuses before any chunk is computed
+    sessions, _ = _sessions(source(), start, end, 0)
+    sessions = [d for d in sessions if start <= d <= end]
+    if not sessions:
+        raise InputError(f"no XNYS session from {start} to {end}")
+    done: list[ChunkResult] = []
+    resumed_after: date | None = None
+    if model is not None:
+        assert state_dir is not None
+        found = _model_done(model, sessions, out, state_dir)
+        todo = sessions
+        if found is not None:
+            resumed_after, done = found
+            todo = [d for d in sessions if d > resumed_after]
+    else:
+        covered, done = _realized_done(sessions, out)
+        todo = [d for d in sessions if d not in covered]
+        resumed_after = max(covered) if covered else None
+    for c in done:
+        if on_chunk is not None:
+            on_chunk(c)
+    results = list(done)
+    # A gap in the realized set's coverage is computed run by run of consecutive
+    # sessions, so no chunk spans an origin that is already held.
+    for first, last in _runs(sessions, todo):
+        for lo, hi in chunk_bounds([d for d in todo if first <= d <= last], chunk):
+            got = compute(
+                model,
+                lo,
+                hi,
+                source,
+                out,
+                "backfill",
+                state_dir=state_dir,
+                workers=workers,
+                batch_size=batch_size,
+            )
+            c = ChunkResult(lo, hi, "computed", got.run_id, got.artifact, len(got.origins))
+            results.append(c)
+            if on_chunk is not None:
+                on_chunk(c)
+            release()
+    return BackfillResult(
+        None if model is None else model.spec,
+        start,
+        end,
+        chunk,
+        tuple(sorted(results, key=lambda c: c.date_from)),
+        resumed_after,
+    )
+
+
+def _runs(sessions: Sequence[date], todo: Sequence[date]) -> list[tuple[date, date]]:
+    """``todo``'s runs of sessions consecutive in ``sessions``, first and last."""
+    index = {d: i for i, d in enumerate(sessions)}
+    out: list[tuple[date, date]] = []
+    for day in todo:
+        if out and index[day] == index[out[-1][1]] + 1:
+            out[-1] = (out[-1][0], day)
+        else:
+            out.append((day, day))
+    return out

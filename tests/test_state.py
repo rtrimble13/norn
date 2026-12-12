@@ -141,3 +141,18 @@ def test_a_discarded_staging_leaves_nothing(tmp_path: Path, walked: W.WalkForwar
     assert list((tmp_path / "golden_vol.1").iterdir()) == []
     with pytest.raises(NornError):
         S.load_state(tmp_path, model, walked.as_of)
+
+
+def test_an_encoding_staged_under_another_run_id_is_refused(
+    tmp_path: Path, walked: W.WalkForwardState
+) -> None:
+    # stage_encoded takes the bytes and the run id apart (A6-4): bytes that name another
+    # run would publish a state whose run_id is not the run that left it.
+    model = golden_model()
+    data = S.encode(walked, model, RUN_B)
+    with pytest.raises(OutputInvariantError, match="does not read back") as caught:
+        S.stage_encoded(tmp_path, model, walked.as_of, data, RUN_A)
+    assert caught.value.exit_code == ExitCode.OUTPUT_INVALID
+    assert not (tmp_path / "golden_vol.1" / walked.as_of.isoformat()).exists()
+    staged = S.stage_encoded(tmp_path, model, walked.as_of, S.encode(walked, model, RUN_A), RUN_A)
+    assert staged.sha256 == S.stage_state(tmp_path, model, walked, RUN_A).sha256

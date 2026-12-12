@@ -405,6 +405,12 @@ class Sampler:
     def __init__(self) -> None:
         self.peak_kib = 0
         self.since_kib = 0
+        # A6-4: the parent's own peak, the largest other process's, and the split at the
+        # total's peak. The workers are the forkserver's children, not this process's, so
+        # RUSAGE_CHILDREN never sees them: A6-3's "largest worker" was the forkserver.
+        self.parent_kib = 0
+        self.child_kib = 0
+        self.at_peak_kib = (0, 0)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -416,8 +422,13 @@ class Sampler:
                 pid = todo.pop()
                 pids.append(pid)
                 todo.extend(_children(pid))
-            now = sum(_pss_kib(p) for p in pids)
+            each = [_pss_kib(p) for p in pids]
+            now = sum(each)
+            if now > self.peak_kib:
+                self.at_peak_kib = (each[0], now - each[0])
             self.peak_kib = max(self.peak_kib, now)
+            self.parent_kib = max(self.parent_kib, each[0])
+            self.child_kib = max([self.child_kib, *each[1:]])
             self.since_kib = max(self.since_kib, now)
             self._stop.wait(0.2)
 
@@ -442,6 +453,7 @@ class Measure:
     peak_total_mib: float = 0.0
     peak_parent_mib: float = 0.0
     peak_worker_mib: float = 0.0
+    at_peak_mib: dict[str, float] = field(default_factory=dict)
     steps: dict[str, float] = field(default_factory=dict)
     step_peak_mib: dict[str, float] = field(default_factory=dict)
     counts: dict[str, Any] = field(default_factory=dict)
@@ -640,29 +652,75 @@ def compute_phase(name: str, args: argparse.Namespace) -> dict[str, Any]:
     working checkout may be timed."""
     global _SAMPLER
     label, start, end, _, _ = PHASES[name]
-    m = Measure(f"norn compute, {label}")
+    chunked = name == "chunk" and args.backfill_chunk is not None
+    m = Measure(
+        f"norn backfill --chunk {args.backfill_chunk}, {label}"
+        if chunked
+        else f"norn compute, {label}"
+    )
+    source = partial(SyntheticSource, args.securities, args.batch_size)
     t0 = time.perf_counter()
     with Sampler() as sampler:
         _SAMPLER = sampler
-        with step(m, "compute"):
-            got = RUN.compute(
-                timing_model(),
-                start,
-                end,
-                partial(SyntheticSource, args.securities, args.batch_size),
-                args.out / name,
-                "research",
-                state_dir=args.out / "state",
-                allow_dirty=True,
-                workers=args.workers,
-                batch_size=args.batch_size,
-            )
+        with step(m, "backfill" if chunked else "compute"):
+            if chunked:
+                # A6-4: the chunk through `norn backfill`, a chunk run after another in
+                # this process; a backfill names its commit, so commit before timing it.
+                def chunk_done(c: RUN.ChunkResult) -> None:
+                    m.step_peak_mib[f"{c.date_from}..{c.date_to}"] = sampler.mark()
+
+                done = RUN.backfill(
+                    timing_model(),
+                    start,
+                    end,
+                    source,
+                    args.out / name,
+                    chunk=args.backfill_chunk,
+                    state_dir=args.out / "state",
+                    workers=args.workers,
+                    batch_size=args.batch_size,
+                    on_chunk=chunk_done,
+                )
+                runs = [c.artifact for c in done.chunks if c.artifact is not None]
+                manifests = [json.loads((a / "manifest.json").read_text()) for a in runs]
+                m.counts = {
+                    "chunks": len(done.chunks),
+                    "origins": sum(c.origins for c in done.chunks),
+                    "files": sum(len(x["outputs"]) for x in manifests),
+                    "artifact_mib": round(
+                        sum(p.stat().st_size for a in runs for p in a.rglob("*") if p.is_file())
+                        / 2**20,
+                        1,
+                    ),
+                }
+            else:
+                got = RUN.compute(
+                    timing_model(),
+                    start,
+                    end,
+                    source,
+                    args.out / name,
+                    "research",
+                    state_dir=args.out / "state",
+                    allow_dirty=True,
+                    workers=args.workers,
+                    batch_size=args.batch_size,
+                )
     _SAMPLER = None
     m.seconds = round(time.perf_counter() - t0, 1)
     m.peak_total_mib = round(sampler.peak_kib / 1024, 1)
-    m.peak_parent_mib = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
-    children = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024
-    m.peak_worker_mib = round(children, 1)
+    # Proportional set sizes, as the total is (A6-4); A6-3 reported the parent's
+    # resident set and the forkserver's as the largest worker.
+    m.peak_parent_mib = round(sampler.parent_kib / 1024, 1)
+    m.peak_worker_mib = round(sampler.child_kib / 1024, 1)
+    m.at_peak_mib = {
+        "parent": round(sampler.at_peak_kib[0] / 1024, 1),
+        "others": round(sampler.at_peak_kib[1] / 1024, 1),
+    }
+    if chunked:
+        # The step's own mark saw only what followed the last chunk's.
+        m.step_peak_mib["backfill"] = m.peak_total_mib
+        return m.__dict__
     m.counts = {
         "origins": len(got.origins),
         "files": len(got.manifest["outputs"]),
@@ -700,7 +758,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument(
         "--compute", action="store_true", help="time norn compute itself (A6-3), not the core"
     )
+    ap.add_argument(
+        "--backfill-chunk",
+        choices=("year", "quarter", "month"),
+        help="with --compute: the chunk phase through norn backfill in chunks of this (A6-4)",
+    )
+    ap.add_argument(
+        "--phases",
+        default="chunk,night,between,month_end",
+        help="the phases to run, in order (the nights need the chunk's state)",
+    )
     args = ap.parse_args(argv)
+    if args.backfill_chunk is not None and not args.compute:
+        ap.error("--backfill-chunk times norn backfill: it needs --compute")
     args.out.mkdir(parents=True, exist_ok=True)
     if args.phase is not None:
         run_phase = compute_phase if args.compute else phase
@@ -719,14 +789,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         "workers": args.workers,
         "batch_size": args.batch_size,
         "through": "norn compute" if args.compute else "the estimation core",
+        "backfill_chunk": args.backfill_chunk,
         "runs": [],
     }
     # Each phase in a fresh process, as each night and chunk runs on the host: no phase's
     # memory is counted in another's.
-    for name in ("chunk", "night", "between", "month_end"):
+    for name in args.phases.split(","):
         common = ["--securities", str(args.securities), "--workers", str(args.workers)]
         common += ["--batch-size", str(args.batch_size), "--out", str(args.out)]
         common += ["--compute"] if args.compute else []
+        if args.backfill_chunk is not None:
+            common += ["--backfill-chunk", args.backfill_chunk]
         done = subprocess.run(
             [sys.executable, __file__, "--phase", name, *common],
             check=True,

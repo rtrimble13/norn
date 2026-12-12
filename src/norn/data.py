@@ -59,8 +59,10 @@ CALENDAR_EXCHANGE = "NYSE"
 #: Securities per read when a pass covers the whole universe: coverage, the realized
 #: estimators and the walk-forward read this many at a time and merge, so memory grows
 #: with the batch, never with the universe (performance budgets; A4-17, norn#61). It
-#: changes no output, so it is not part of a model's configuration.
-READ_BATCH_SIZE = 100
+#: changes no output, so it is not part of a model's configuration. 50 since A6-4: a
+#: worker's batch is mostly its read, and at 100 four workers held 1.1 GB of a year
+#: chunk's 1.7 GB peak; at 50 the peak falls by about a fifth, at 1.5% in time.
+READ_BATCH_SIZE = 50
 
 
 def batches(ids: Sequence[int], size: int) -> list[list[int]]:

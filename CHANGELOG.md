@@ -7,6 +7,42 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
+- `norn backfill` (roadmap milestone VM-A6, issue A6-4, norn#27), as ADR 0005's
+  amendment of 2026-12-11 records.
+  - `norn backfill --model M|--model-file F|--realized --from D --to D --chunk
+    year|quarter|month` computes the range as one `norn compute` per chunk: a
+    calendar year by default (fafnir ADR 0043 §6), each chunk ending on its period's
+    last session, a month-end, and reading its own lookback. A chunk starts from the
+    state the one before left, so a chunked backfill equals one run: a test holds the
+    tables and the states to it.
+  - It resumes where its outputs end, with no journal: after the last session in
+    range with a state whose artifact is under `--out`, or, for the realized set,
+    with the sessions no backfilled artifact holds. A state whose artifact is not
+    under `--out` is refused (exit 3). A dirty checkout is refused before any chunk.
+  - `--format json` prints every chunk (its dates, `computed` or `complete`, its run
+    id, artifact and origins), the session it resumed after and the counts; a line
+    per chunk goes to stderr as it ends.
+- Memory, measured on 5,300 synthetic securities with 4 workers
+  (`docs/performance-budgets.md`, A6-4): a year chunk peaks at 1,272 MiB, 38% under
+  the 2 GB cap, against 2,027 MiB at 0.14.0; quarter chunks at 993 to 1,121 MiB; the
+  nights at 955 and 954 MiB, against 1,433 and 1,439.
+  - Each worker sorts its batch, and the writer keeps a table already in key order and
+    writes a single year unfiltered: the parent holds one copy of a chunk's tables.
+  - States cross processes, and wait in the parent, pickled (24 MiB against 250 MiB
+    as objects for 5,300 securities), and a state is encoded before its read-back
+    check (`norn.state.stage_encoded`). The order is unchanged: the state is staged
+    and checked before the artifact is written.
+  - The workers' forkserver preloads `norn.run`. Under the `norn` command each worker
+    had imported NumPy, SciPy, arch and pyarrow into its own memory, 104 MiB a worker
+    that the timing script never showed.
+  - `norn.data.READ_BATCH_SIZE`, the default `--batch-size`, is 50, not 100: a
+    worker's batch is mostly its read. No output changes.
+- `scripts/time_run.py --backfill-chunk year|quarter|month` times the chunk through
+  `norn backfill`, with a peak per chunk, and reports each process's proportional set
+  size. Its "largest worker" under `--compute` had been the forkserver's resident set.
+
 ## [0.14.0] - 2026-12-11
 
 - Run state, the derived run id and `norn compute` (roadmap milestone VM-A6, issue
