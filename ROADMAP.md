@@ -392,7 +392,7 @@ nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
 - Acceptance:
   - [x] a diagnostic perturbing each fixture fit at the rounding level, reporting the move in ν, persistence and the one-day forecast and any change of outcome (`scripts/fit_stability.py`)
   - [x] the cause stated: the optimizer's gradient step and stopping, and the acceptance checks at a cliff (ADR 0002, A4-18 amendment)
-  - [x] a change after which no fit's outcome changes and no forecast moves past a stated tolerance: 10⁻³ relative, the largest 3.3·10⁻⁴ over four seeds
+  - [x] a change after which no fit's outcome changes and no forecast moves past a stated tolerance: 10⁻³ relative, the largest 3.3·10⁻⁴ over five seeds (0 to 4)
   - [x] the cross-check passes; the golden expected outputs made again; methodology §6.3 and §6.7 state the rule
   (built in 0.18.0: `fit_grad_step`, `fit_ftol` and a refining fit at `fit_refine_ftol`;
   arch's constraints held to `constraint_tol`; a fit with no ARCH response is `bound`;

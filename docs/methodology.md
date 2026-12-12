@@ -551,7 +551,7 @@ pile up turns a rounding error into an outcome. Three did:
 **Fit stability**, the rule held by `scripts/fit_stability.py`: each golden fixture
 fit's window refitted with every return multiplied by 1 + 2⁻⁵⁰u, u uniform on (−1, 1),
 changes no fit's outcome and moves no forecast, σ_{t+1|t}, √V_t(21) or the one-session
-1% VaR and ES, by more than **10⁻³ relative**. At A4-18, over four seeds: no outcome
+1% VaR and ES, by more than **10⁻³ relative**. At A4-18, over five seeds (0 to 4): no outcome
 changed, and the largest move was 3.3·10⁻⁴ (GJR-skew-t) and 1.2·10⁻⁴ (GARCH-t); before,
 20 outcomes changed and the one-day variance forecast moved by up to 0.3%. ν̂ itself still moves by up to 3% where the likelihood is flat in it:
 the data barely identify ν there, and what is served moves by little. ν, φ and the

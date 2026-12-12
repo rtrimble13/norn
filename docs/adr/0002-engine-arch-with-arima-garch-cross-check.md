@@ -300,7 +300,7 @@ causes, found by profiling the likelihood of the worst fits:
    and takes them without a new version. Its pinned draft hash moves.
 5. The rule (methodology §6.7): on the golden fixture, a rounding-level perturbation
    changes no fit's outcome and moves no served forecast — σ_{t+1|t}, √V_t(21), the
-   one-session 1% VaR and ES — by more than 10⁻³ relative. Over four seeds: no outcome
+   one-session 1% VaR and ES — by more than 10⁻³ relative. Over five seeds (0 to 4): no outcome
    changed; the largest move was 3.3·10⁻⁴. ν̂ still moves by up to 3% where the data
    barely identify it. The script is run by hand, not in `make check` (about two
    minutes), and again whenever `arch`, NumPy, SciPy or these numbers change.

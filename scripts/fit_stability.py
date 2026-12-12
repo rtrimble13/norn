@@ -41,9 +41,10 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
-import numpy as np
+import norn  # noqa: F401  (first: it fixes NumPy's and Arrow's code paths)
 
-import norn  # noqa: F401  (norn._numerics before NumPy)
+# isort: split
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
