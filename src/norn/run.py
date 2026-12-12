@@ -173,7 +173,7 @@ def fingerprint(block: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in block.items() if k != "read_at"}
 
 
-def _identity(block: Mapping[str, Any]) -> dict[str, Any]:
+def identity(block: Mapping[str, Any]) -> dict[str, Any]:
     """What a read says about the data it read: its lineage without the time it was
     read and the arguments it was called with."""
     return {k: v for k, v in block.items() if k not in ("read_at", "args")}
@@ -220,7 +220,7 @@ def derive_run_id(
         "code": dict(code),
         "state": None if state is None else dict(state),
         "diagnostics": diagnostics_block(diagnostics)["config_hash"],
-        "inputs": sorted({canonical_json(_identity(b)) for b in inputs}),
+        "inputs": sorted({canonical_json(identity(b)) for b in inputs}),
     }
     return str(uuid.uuid5(RUN_NAMESPACE, canonical_json(parts)))
 
@@ -471,23 +471,37 @@ def compute(
     allow_dirty: bool = False,
     workers: int = 0,
     batch_size: int = READ_BATCH_SIZE,
+    state_out: Path | None = None,
 ) -> RunResult:
     """One run over the sessions from ``start`` to ``end``: ``model``'s, or with
     ``model`` None the realized set. ``workers`` 0 walks the batches in this process.
-    See the module for the steps and refusals."""
+    A model run reads its starting state from ``state_dir`` and leaves its state there,
+    or in ``state_out`` (a reproduction's scratch, A6-5). See the module for the steps
+    and refusals."""
     _check_args(run_type, allow_dirty, workers, batch_size)
     if end < start:
         raise UsageError(f"--to {end} precedes --from {start}")
     git_sha = git_commit(allow_dirty)
     started = datetime.now(UTC)
     if model is None:
-        if state_dir is not None:
+        if state_dir is not None or state_out is not None:
             raise UsageError("the realized set keeps no state: --state-dir is for a model run")
         return _realized_set(start, end, source(), out, run_type, git_sha, started, batch_size)
     if state_dir is None:
         raise UsageError("a model run reads and leaves its state: --state-dir is required")
     return _model_run(
-        model, start, end, source, out, run_type, state_dir, git_sha, started, workers, batch_size
+        model,
+        start,
+        end,
+        source,
+        out,
+        run_type,
+        state_dir,
+        state_dir if state_out is None else state_out,
+        git_sha,
+        started,
+        workers,
+        batch_size,
     )
 
 
@@ -499,6 +513,7 @@ def _model_run(
     out: Path,
     run_type: RunType,
     state_dir: Path,
+    state_out: Path,
     git_sha: str,
     started: datetime,
     workers: int,
@@ -621,7 +636,7 @@ def _model_run(
     data = _encoded_state(origins[-1], packed_states, model, run_id)
     del packed_states
     release()
-    staged = stage_encoded(state_dir, model, origins[-1], data, run_id)
+    staged = stage_encoded(state_out, model, origins[-1], data, run_id)
     del data
     release()
     tables = {name: with_run_id(t, run_id) for name, t in tables.items()}

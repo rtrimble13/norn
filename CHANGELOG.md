@@ -7,6 +7,31 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-12
+
+- `norn run reproduce MANIFEST` (roadmap milestone VM-A6, issue A6-5, norn#28), as ADR
+  0006's amendment of 2026-12-12 records.
+  - It computes the manifest's run again (its model version, run type and origins,
+    from `--dsn` or `--fixture` and the starting state under `--state-dir`) in a
+    scratch directory, `--work-dir` or the system's, and removes it: nothing is
+    published, neither an artifact nor a state.
+  - Every file is compared with the original's: flags, codes, identifiers and dates
+    identical, missing values where they were, floats within 1e-9 relative (two
+    values both below 1e-15 are both zero); and so are the manifest's counts, origins,
+    flag bits and limitations, and the state the run leaves when the original's is
+    still held. Any difference exits 6, naming the file, the column and the first row
+    by its key.
+  - A model or diagnostics configuration other than the original's is refused before
+    computing (exit 6); an original whose files are not the ones its manifest
+    describes is refused (exit 3).
+  - A changed input marker, starting state or code is reported by name under
+    `differences` and is not a mismatch by itself: fafnir's markers move with every
+    load, even where the rows read are the same.
+  - The model is found by the manifest's name and version, or given with
+    `--model-file`.
+- `norn.run.compute` takes `state_out`, where a model run leaves its state when it is
+  not `state_dir` (a reproduction's scratch).
+
 ## [0.15.0] - 2026-12-11
 
 - `norn backfill` (roadmap milestone VM-A6, issue A6-4, norn#27), as ADR 0005's

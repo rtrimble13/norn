@@ -296,3 +296,65 @@ what was decided in building them.
     forecast` reads, with their horizons derived on read, moved to A6-8
     ([norn#67](https://github.com/rtrimble13/norn/issues/67)): the derivation is
     scoring's copy (VM-A8), and the reads' columns are fafnir's VM-A9.
+
+## Amendment (VM-A6, A6-5, 2026-12-12): reproduction as built
+
+`norn run reproduce` is `norn.reproduce.reproduce`. These points record what was
+decided in building it, against decision 13.
+
+1. **What is run again.** The manifest's model version, run type and origins, from
+   `--dsn` or `--fixture`, and, for a model run, from the starting state under
+   `--state-dir`: the one the original read, found by the session before its first
+   origin, as `norn compute` finds it. The model is found by the manifest's name and
+   version, or given with `--model-file` for a version `norn model new` made. The
+   diagnostics configuration is the one this version applies (decision 7 of ADR 0007).
+2. **Nothing is published.** The run is made in a scratch directory, under
+   `--work-dir` or the system's temporary directory, and removed afterwards. Its state
+   is written there too (`norn.run.compute`'s `state_out`), never under `--state-dir`,
+   which a reproduction only reads. `--allow-dirty` follows `norn compute`'s rule: a
+   research run alone.
+3. **The original is checked first.** Its manifest must validate against the vendored
+   contract and every file it lists must be present with its sha256. Otherwise the
+   reproduction is refused (exit 3): a comparison is only as good as its original.
+4. **Refused before computing (exit 6).** A model configuration that does not hash to
+   the manifest's `config_hash`, or a diagnostics configuration other than the
+   original's. Either would make every row differ for a reason already known. A model
+   of another name or version, or one given for the realized set, is a usage error
+   (exit 2).
+5. **What must match (exit 6 otherwise).**
+   - **Every file**, matched by its path with the run id taken out: the same columns,
+     the same rows in the same order, missing values where they were, every column
+     but a float's identical (flags, codes, identifiers, dates), and floats within
+     1e-9 relative. Two floats both below 1e-15 in magnitude are both zero, the
+     golden fixture's rule (ADR 0002's amendment, point 3). The `run_id` column is left
+     out.
+   - **The manifest's description of the outputs**: `contract_version`, `run_type`,
+     `provenance`, `model`, `origins`, `counts`, `flag_bits` and `limitations`.
+   - **The state the run leaves**, when the original's is still under `--state-dir`
+     (the state as of its last origin, naming its run id): its values by the same
+     rule, its `run_id` aside. Otherwise it is reported as not compared, and why.
+
+   Each difference names its file and column, how many values differ, and the first
+   by its key (`security_id=…, origin_date=…`); twenty are listed of each file, and
+   the rest counted.
+6. **Reported by name, and not a mismatch by itself.** What the run read and ran:
+   - **`differences.inputs`**: every read whose lineage markers differ, by the read's
+     name, with the fields that changed. The starting state is the read `norn_state`.
+     A marker names the state of fafnir's tables behind a read (fafnir ADR 0025 §3):
+     the highest ingestion run and load time of each source, the table-wide state of
+     a read that depends on the whole table, and fafnir's version. A run reproduced
+     after fafnir has loaded anything names other markers even where the rows it read
+     are the same, so a changed marker says why outputs might differ, and the
+     comparison says whether they do.
+   - **`differences.code`**: the code block's fields that differ (the version, the
+     commit, the pinned libraries).
+   - **`same_run_id`**: the run id is derived from the inputs' markers, the starting
+     state, the code and the diagnostics configuration (the A6-3 amendment), so it is
+     the same only when all of them are.
+
+   Decision 13's "on the same library versions" is then reported, not enforced: a
+   reproduction on other pinned versions is allowed, names them, and must still match.
+7. **The report.** `--format json` gives the original's run id and the reproduction's,
+   the files and rows compared, the tolerance, the differences above and the verdict
+   on the leaving state (`identical`, `within tolerance`, or `not compared: …`). On a
+   mismatch the error carries the same fields and the list of `problems`.

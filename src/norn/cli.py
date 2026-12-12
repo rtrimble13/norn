@@ -7,7 +7,7 @@ command, a command prints exactly one JSON object to stdout: the envelope
 follows ``norn.errors.ExitCode``.
 
 Built: ``norn --version`` (VM-A1), ``norn registry export`` (A6-6), ``norn
-compute`` (A6-3) and ``norn backfill`` (A6-4). Every other
+compute`` (A6-3), ``norn backfill`` (A6-4) and ``norn run reproduce`` (A6-5). Every other
 command of ADR 0009 exists so the interface is fixed for fafnir's
 ``scripts/forecast_update.sh``, and reports the milestone and issue that deliver it
 with exit status 1; none of them pretends to work. A command's flags are defined with
@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from norn import __version__
 from norn._planned import planned
-from norn.errors import ExitCode, NornError
+from norn.errors import ExitCode, InputError, NornError
 
 if TYPE_CHECKING:
     from norn.model import ModelVersion
@@ -42,7 +42,6 @@ ENVELOPE = ("command", "norn_version", "status", "error")
 PLANNED_COMMANDS: tuple[tuple[tuple[str, ...], str, int, str], ...] = (
     (("score",), "VM-A8", 34, "Build matured targets, apply the pending rule, write accuracy"),
     (("diagnose",), "VM-A8", 34, "Report a run's diagnostics (exit 5 on a breach)"),
-    (("run", "reproduce"), "VM-A6", 28, "Re-run a manifest and compare (exit 6 on a mismatch)"),
     (("series", "add"), "VM-A6", 30, "Define a research series and its registry file"),
     (("series", "retire"), "VM-A6", 30, "The registry change for retiring a series"),
     (("model", "new"), "VM-A6", 30, "Make a draft model version and its registry file"),
@@ -150,6 +149,83 @@ def _backfill(args: argparse.Namespace) -> Result:
         on_chunk=progress,
     )
     return result.summary()
+
+
+def _reproduce(args: argparse.Namespace) -> Result:
+    import json as _json
+
+    from norn import reproduce, run
+    from norn.library import load_model_file
+    from norn.model import resolve_model
+
+    try:
+        named = _json.loads(args.manifest.read_text(encoding="utf-8")).get("model")
+    except (OSError, ValueError, AttributeError) as exc:
+        raise InputError(f"{args.manifest}: not a readable manifest ({exc})") from exc
+    model = None
+    if args.model_file is not None:
+        model = load_model_file(args.model_file)
+    elif named is not None:
+        spec = f"{named['name']}@{named['version']}"
+        try:
+            model = resolve_model(spec)
+        except InputError as exc:
+            raise InputError(
+                f"{exc.message}: a version norn model new made is given with --model-file",
+                **exc.context,
+            ) from exc
+    result = reproduce.reproduce(
+        args.manifest,
+        run.SourceSpec(dsn=args.dsn, fixture=args.fixture),
+        model=model,
+        state_dir=args.state_dir,
+        allow_dirty=args.allow_dirty,
+        workers=args.workers,
+        batch_size=args.batch_size,
+        work_dir=args.work_dir,
+    )
+    return result.summary()
+
+
+def _add_reproduce(run_group: Any) -> None:
+    from norn.data import READ_BATCH_SIZE
+
+    sub = run_group.add_parser(
+        "reproduce", help="Re-run a manifest and compare (exit 6 on a mismatch)"
+    )
+    sub.add_argument("manifest", type=Path, help="the original run's manifest.json")
+    sub.add_argument(
+        "--model-file",
+        type=Path,
+        metavar="F",
+        help="the model file of a version norn model new made (a built-in version is "
+        "found by the manifest's name)",
+    )
+    reads = sub.add_mutually_exclusive_group(required=True)
+    reads.add_argument("--dsn", help="the warehouse, read through duk")
+    reads.add_argument("--fixture", type=Path, metavar="DIR", help="a fixture's Parquet reads")
+    sub.add_argument(
+        "--state-dir",
+        type=Path,
+        metavar="DIR",
+        help="the state the run started from, and the one it left (a model run; required)",
+    )
+    sub.add_argument(
+        "--work-dir",
+        type=Path,
+        metavar="DIR",
+        help="where the reproduction is computed and then removed (default: TMPDIR)",
+    )
+    sub.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="reproduce a research run from a checkout with uncommitted changes",
+    )
+    sub.add_argument(
+        "--workers", type=int, default=0, help="worker processes; 0 walks in this process"
+    )
+    sub.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE, help="securities per batch")
+    sub.set_defaults(handler=_reproduce, name="run reproduce", planned=False)
 
 
 def _add_backfill(top: Any) -> None:
@@ -271,6 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     _add_compute(top)
     _add_backfill(top)
+    _add_reproduce(group("run"))
     export = group("registry").add_parser(
         "export", help="Write the registry file fafnir's registry sync reads"
     )
