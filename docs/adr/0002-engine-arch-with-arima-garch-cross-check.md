@@ -296,6 +296,7 @@ causes, found by profiling the likelihood of the worst fits:
    is `nonstationary`.
 3. max(α̂, α̂ + γ̂) < `alpha_min_accept` 10⁻⁴ is `bound` (ADR 0005's code: a parameter at
    its bound). On the fixture such fits are 0 to rounding, and none lies in (10⁻⁴, 10⁻³).
+   The owner chose this refusal over accepting such fits' fragility (2026-12-12).
 4. The five numbers are in `GarchConfig`, so in the model hash; `us_vol_v1@1` is a draft
    and takes them without a new version. Its pinned draft hash moves.
 5. The rule (methodology §6.7): on the golden fixture, a rounding-level perturbation
