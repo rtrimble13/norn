@@ -546,7 +546,8 @@ pile up turns a rounding error into an outcome. Three did:
   and arch's variance bounds put a kink in the likelihood, so where SLSQP stops is
   arbitrary: on the golden fixture such a fit's 1% ES moved 0.8% under a rounding-level
   change. Such fits are α̂ = 0 or nearly; none on the fixture lies between 10⁻⁴ and
-  10⁻³, so the threshold is not a new cliff.
+  10⁻³, so the threshold is not a new cliff. The owner chose this refusal over
+  accepting those fits with their VaR and ES fragile to about 1% (2026-12-12).
 
 **Fit stability**, the rule held by `scripts/fit_stability.py`: each golden fixture
 fit's window refitted with every return multiplied by 1 + 2⁻⁵⁰u, u uniform on (−1, 1),
@@ -1252,7 +1253,7 @@ recommendation and is never published as one.
 | `fit_refine_ftol` | 10⁻⁹ | vol | §6.3 | the refining fit's: on to the maximum where the first stopped on a ridge (A4-18) |
 | `fit_grad_step` | 10⁻⁶ | vol | §6.3 | the gradient's forward-difference step; SciPy's √eps is below the likelihood's rounding noise (A4-18) |
 | `constraint_tol` | 10⁻⁶ | vol | §6.7 | SLSQP holds arch's constraints to about 10⁻⁷ (A4-18) |
-| `alpha_min_accept` | 10⁻⁴ | vol | §6.7 | below it no shock moves the variance and β is not identified (A4-18) |
+| `alpha_min_accept` | 10⁻⁴ | vol | §6.7 | below it no shock moves the variance and β is not identified (A4-18); confirmed by the owner, 2026-12-12 |
 | `kappa_tol` | 10⁻¹⁰ absolute | vol | §6.5, §6.11 | far below float32 storage precision |
 | `nu_min_accept` | 2.10 | vol | §6.7 | within 0.05 of arch's 2.05 bound is a boundary solution |
 | `zeta_max_accept` | 0.99 | vol | §6.7 | arch's bound is ±1 |
