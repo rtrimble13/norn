@@ -99,7 +99,8 @@ def test_the_committed_model_run_reproduces(tmp_path: Path) -> None:
     ).summary()
     assert report["files_compared"] == 6 and report["rows_compared"] > 0
     assert report["differences"]["inputs"] == {}
-    assert set(report["differences"]["code"]) >= {"norn_git_sha", "norn_version"}
+    # The tests' commit is NORN_GIT_SHA's zeros; the version may be the same as the run's.
+    assert "norn_git_sha" in report["differences"]["code"]
     assert report["same_run_id"] is False  # the code is part of the run id
     assert report["leaving_state"].startswith("not compared: no state")
     assert list(state_dir.iterdir()) == [] and list(work.iterdir()) == []

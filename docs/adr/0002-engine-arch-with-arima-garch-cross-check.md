@@ -256,3 +256,66 @@ change without a new version.
 
 **Cost.** The golden run took 23.7 s against 24.1 s before. The production timing run
 is measured again with A6-4's chunk measurement.
+
+## Amendment (VM-A4, A4-18, 2026-12-12): fits that do not turn on the optimizer's arithmetic
+
+**Context.** A6-3 made the outputs the same on every machine; the fits stayed fragile
+([norn#69](https://github.com/rtrimble13/norn/issues/69)). `scripts/fit_stability.py`
+refits each of the golden fixture's 1,572 GARCH fits with its returns multiplied by
+1 + 2⁻⁵⁰u (about four units in the last place). On arch 9.0.0 with SciPy's defaults,
+20 fits changed outcome, ν̂ moved by up to 39% and the one-day variance forecast by up
+to 0.3%. A tighter `tol` alone, or restarting from the solution, changed nothing. The
+causes, found by profiling the likelihood of the worst fits:
+
+1. **The gradient.** SLSQP's forward differences step √eps ≈ 1.5·10⁻⁸; the likelihood's
+   rounding error over two thousand terms, divided by that step, exceeds its slope in ν
+   above about 50, or along φ near 1. SLSQP sees a zero gradient and stops: on one fit
+   at ν̂ = 77 where the maximum is at 120, 0.011 higher in LL.
+2. **The stopping rule.** At `ftol` 10⁻⁶ SLSQP can stop on such a ridge; at 10⁻⁹ from
+   arch's starting values it can cycle on a constraint's boundary until the iteration
+   limit, `not_converged` on one side of a rounding error and accepted on the other.
+3. **Checks at the boundary.** SLSQP returns a boundary solution up to about 10⁻⁷ either
+   side of it. norn held arch's sign constraints, and φ < 1, exactly, so every fit on
+   α + γ = 0 (all 26 of `bound`'s rejections) and GARCH-t's on α + β = 1 fell either way.
+4. **No ARCH response.** With α̂ = 0 (GARCH-t) or α̂ = α̂ + γ̂ = 0 (GJR) the variance is the
+   backcast's deterministic decay, β is not identified, and arch's variance bounds put a
+   kink in the likelihood: the forward and central differences in β differ in sign.
+   Where SLSQP stops is arbitrary; one such fit's 1% ES moved 0.8%.
+
+**Decision.**
+
+1. arch is given `options={"maxiter", "ftol", "eps"}` from the configuration:
+   `fit_ftol` 10⁻⁶, `fit_grad_step` 10⁻⁶. After a converged fit, a **refining fit**
+   starts from its solution at `fit_refine_ftol` 10⁻⁹ and replaces it only if it
+   converged with a likelihood no lower. Its start is the solution put back inside
+   arch's constraints and bounds; if arch still refuses it (a `StartingValueWarning`,
+   after which arch would silently start from its own values) the fit is an error.
+2. arch's sign constraints are held to `constraint_tol` 10⁻⁶; a fit within it is put on
+   the boundary (α, β at 0, γ at −α) before norn filters it. norn's filter is checked
+   against arch's variances at arch's own, unprojected point. φ ≥ 1 − `constraint_tol`
+   is `nonstationary`.
+3. max(α̂, α̂ + γ̂) < `alpha_min_accept` 10⁻⁴ is `bound` (ADR 0005's code: a parameter at
+   its bound). On the fixture such fits are 0 to rounding, and none lies in (10⁻⁴, 10⁻³).
+4. The five numbers are in `GarchConfig`, so in the model hash; `us_vol_v1@1` is a draft
+   and takes them without a new version. Its pinned draft hash moves.
+5. The rule (methodology §6.7): on the golden fixture, a rounding-level perturbation
+   changes no fit's outcome and moves no served forecast — σ_{t+1|t}, √V_t(21), the
+   one-session 1% VaR and ES — by more than 10⁻³ relative. Over four seeds: no outcome
+   changed; the largest move was 3.3·10⁻⁴. ν̂ still moves by up to 3% where the data
+   barely identify it. The script is run by hand, not in `make check` (about two
+   minutes), and again whenever `arch`, NumPy, SciPy or these numbers change.
+
+**Consequences.** On the golden fixture 27 GARCH-t and 5 GJR-skew-t fits are now `bound`
+for no ARCH response, and the 26 sign-constraint rejections are accepted: the fallback
+rows of `bound` go from 504 to 668, nothing else moves. The cross-check passes as
+before. A fit costs about 38% more (463 of the fixture's fits: 21.7 s against 15.7 s),
+about 30% more compute overall since refits are about three quarters of it: within every
+budget on A6-4's measurement (the year chunk about 65 min of 120, a refit night about
+7.3 min of 15), and about 19 h of the full backfill's 24, which the pilot measures.
+
+**Alternatives considered.** Multiple starting points: three to five times the cost,
+and the cliffs remain. A custom distribution with ν reparameterized (1/ν): arch's
+`StudentsT` and `SkewStudent` are what layer 2 of the cross-check compares, so a
+reparameterization changes what is checked. Accepting the fragility with a wider
+tolerance: 20 outcomes, each of which decides between a fit and a fallback, are not
+a tolerance.

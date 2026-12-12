@@ -70,6 +70,14 @@ security-year**, up to **about 1.05 s** at production windows of 2,520 sessions 
 were at most about 1,000). Reading and loading are not in these figures.
 Non-convergence was 0.2% (GARCH-t) and 0.4% (GJR-skew-t).
 
+**A4-18's refining fit.** From 0.18.0 every converged GARCH fit is refined from its
+solution at a tighter tolerance, with a larger gradient step (methodology §6.3): 38%
+more per fit on 463 of the golden fixture's fits (21.7 s against 15.7 s, one process).
+At three quarters of compute, about 30% more overall: on A6-4's measurement the year
+chunk about 65 min of its 2 hours, a refit night about 7.3 min of 15, and the coverage
+universe's backfill at A4-14's 1.4 s per security-year about 19 h of 24. The pilot
+measures it on the host.
+
 **The backfill**, compute only, at 0.80 s:
 
 | Scope | Security-years | 4 cores | 4 cores, at up to 1.05 s |

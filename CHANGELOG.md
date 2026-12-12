@@ -7,6 +7,29 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-12
+
+- GARCH fits that a rounding error does not move (roadmap milestone VM-A4, issue
+  A4-18, norn#69; ADR 0002's amendment of 2026-12-12; methodology §6.3, §6.7). A
+  rounding-level change to a fit's returns changed 20 of the golden fixture's 1,572
+  fits' outcomes and moved ν̂ by up to 39%. **Computed values change**; `us_vol_v1@1` is a
+  draft and takes the change without a new version, and its draft hash moves.
+  - arch is given a gradient step of 10⁻⁶ (`fit_grad_step`; SciPy's √eps is below the
+    likelihood's rounding noise where it is flat) and `ftol` 10⁻⁶ (`fit_ftol`), and a
+    converged fit is refined from its solution at `fit_refine_ftol` 10⁻⁹, kept if it
+    converged no lower. The refining fit starts inside arch's constraints, or the fit is
+    an error: arch would otherwise start from its own values, silently.
+  - arch's sign constraints are held to `constraint_tol` 10⁻⁶, a fit within it put on
+    the boundary; φ ≥ 1 − `constraint_tol` is `nonstationary`.
+  - A fit with no ARCH response, max(α̂, α̂ + γ̂) < `alpha_min_accept` 10⁻⁴, is `bound`:
+    β is not identified.
+  - `scripts/fit_stability.py` refits every golden fixture fit with its returns
+    perturbed at the rounding level: no outcome changes and no forecast (σ, √V(21), 1%
+    VaR and ES) moves by more than 10⁻³ relative; the largest is 3.3·10⁻⁴ over four
+    seeds. On the fixture `bound` fallback rows go from 504 to 668. A fit costs about
+    38% more.
+  - The arima-garch cross-check passes; the golden expected outputs are made again.
+
 ## [0.17.0] - 2026-12-12
 
 - The lifecycle commands (roadmap milestone VM-A6, issue A6-7, norn#30), as ADR 0008's
