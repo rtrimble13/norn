@@ -35,7 +35,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 #: us_vol_v1@1's hash while it is a draft. A draft may still change, so this pin moves
 #: with any change to its configuration or series: update it deliberately, in the same
 #: commit, and say why. Once published it never moves again (ADR 0008 decision 5).
-US_VOL_V1_1_DRAFT_HASH = "db8ade104df9c8373c5cc55005f46fab58c7f9abf97d9bb10712f3286369f131"
+US_VOL_V1_1_DRAFT_HASH = "2c5694cd1f4863d3a7cde583b920558796b712b77d20097263a7c8dfb25ce035"
 
 
 def _leaves(obj: Any) -> int:

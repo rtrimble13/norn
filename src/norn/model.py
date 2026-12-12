@@ -184,12 +184,17 @@ class GarchConfig:
     history_min_garch: int  # `history_min_garch`: valid one-session returns a fit needs
     fit_scale: float  # `fit_scale`: the optimizer sees y = fit_scale·x (§6.3)
     fit_maxiter: int  # `fit_maxiter`: the optimizer's iteration limit (§6.3)
+    fit_ftol: float  # `fit_ftol`: SLSQP's stopping tolerance on −LL₁₀₀ (§6.3, A4-18)
+    fit_refine_ftol: float  # `fit_refine_ftol`: the refining fit's (§6.3, A4-18)
+    fit_grad_step: float  # `fit_grad_step`: the gradient's finite-difference step (§6.3)
+    constraint_tol: float  # `constraint_tol`: arch's constraints as held by SLSQP (§6.7)
     param_cov_type: Literal["robust", "classic"]  # arch's covariance (§6.7)
     backcast_tau: int  # `backcast`: residuals in arch's backcast (§6.3)
     backcast_decay: float  # `backcast`: their weights' decay (§6.3)
     kappa_tol: float  # `kappa_tol`: absolute quadrature tolerance for κ and ES (§6.5, §6.11)
     nu_min_accept: float  # `nu_min_accept`: ν̂ at or below is a boundary solution (§6.7)
     zeta_max_accept: float  # `zeta_max_accept`: |ζ̂| at or above is refused (§6.7)
+    alpha_min_accept: float  # `alpha_min_accept`: max(α̂, α̂ + γ̂) below is no ARCH response
     omega_min: float  # `omega_min`: ω̂ at or below, in decimal units, is refused (§6.7)
     phi_cap: float  # `phi_cap`: the persistence cap above blend_start_h (§6.6)
     blend_start_h: int  # `blend_start_h`: the last session the fitted model is untouched
@@ -206,6 +211,14 @@ class GarchConfig:
             problems.append("fit_scale must be positive and finite")
         if self.fit_maxiter <= 0:
             problems.append("fit_maxiter must be positive")
+        if not 0 < self.fit_ftol < 1e-4:
+            problems.append("fit_ftol must be in (0, 1e-4)")
+        if not 0 < self.fit_refine_ftol <= self.fit_ftol:
+            problems.append("fit_refine_ftol must be in (0, fit_ftol]")
+        if not 0 < self.fit_grad_step < 1e-3:
+            problems.append("fit_grad_step must be in (0, 1e-3)")
+        if not 0 < self.constraint_tol <= 1e-5:
+            problems.append("constraint_tol must be in (0, 1e-5]")
         if self.param_cov_type not in ("robust", "classic"):
             problems.append("param_cov_type must be 'robust' or 'classic' (arch's names)")
         if (self.backcast_tau, self.backcast_decay) != (ARCH_BACKCAST_TAU, ARCH_BACKCAST_DECAY):
@@ -219,6 +232,8 @@ class GarchConfig:
             problems.append("nu_min_accept must exceed 2 (a finite variance)")
         if not 0 < self.zeta_max_accept < 1:
             problems.append("zeta_max_accept must be in (0, 1)")
+        if not 0 < self.alpha_min_accept < 0.01:
+            problems.append("alpha_min_accept must be in (0, 0.01)")
         if not self.omega_min >= 0:
             problems.append("omega_min must be non-negative")
         if not 0 < self.phi_cap < 1:
@@ -243,12 +258,17 @@ GARCH_V1 = GarchConfig(
     history_min_garch=HISTORY_MIN_GARCH,
     fit_scale=100.0,
     fit_maxiter=1000,
+    fit_ftol=1e-6,
+    fit_refine_ftol=1e-9,  # A4-18 (methodology §6.3): SciPy's default is 1e-6
+    fit_grad_step=1e-6,  # A4-18 (§6.3): SciPy's default, √eps ≈ 1.5e-8, differences noise
+    constraint_tol=1e-6,  # A4-18 (§6.7): SLSQP holds arch's constraints to about 1e-7
     param_cov_type="robust",  # arch's default, the covariance §6.7 and §10 read
     backcast_tau=ARCH_BACKCAST_TAU,
     backcast_decay=ARCH_BACKCAST_DECAY,
     kappa_tol=1e-10,
     nu_min_accept=2.10,
     zeta_max_accept=0.99,
+    alpha_min_accept=1e-4,  # A4-18 (methodology §6.7)
     omega_min=1e-12,
     phi_cap=0.995,
     blend_start_h=63,

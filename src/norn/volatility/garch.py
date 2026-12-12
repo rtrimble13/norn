@@ -22,13 +22,14 @@ from __future__ import annotations
 import math
 import warnings
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
 from typing import Any
 
 import numpy as np
 from arch.univariate import GARCH, ConstantMean, SkewStudent, StudentsT
+from arch.utility.exceptions import StartingValueWarning
 from numpy.typing import NDArray
 from scipy import integrate, special, stats
 
@@ -512,19 +513,44 @@ def _decimal_params(family: Family, raw: FloatArray, scale: float, kappa: float)
 
 
 def _bound_violation(params: GarchParams, config: GarchConfig) -> str | None:
-    """The configured bounds of §6.7, and arch's sign constraints (§6.3) as returned."""
+    """The configured bounds of §6.7, and arch's sign constraints (§6.3) beyond
+    ``constraint_tol``: a value inside the tolerance is on the boundary (:func:`_project`)."""
     if params.nu <= config.nu_min_accept:
         return f"nu {params.nu!r} <= nu_min_accept {config.nu_min_accept!r}"
     if params.skew_lambda is not None and abs(params.skew_lambda) >= config.zeta_max_accept:
         return f"|zeta| {abs(params.skew_lambda)!r} >= zeta_max_accept {config.zeta_max_accept!r}"
     if params.omega <= config.omega_min:
         return f"omega {params.omega!r} <= omega_min {config.omega_min!r}"
-    if params.alpha < 0.0 or params.beta < 0.0 or params.alpha + params.gamma < 0.0:
+    tol = -config.constraint_tol
+    if params.alpha < tol or params.beta < tol or params.alpha + params.gamma < tol:
         return (
-            f"outside arch's constraints alpha >= 0, beta >= 0, alpha + gamma >= 0: "
+            f"outside arch's constraints alpha >= 0, beta >= 0, alpha + gamma >= 0 "
+            f"by more than constraint_tol {config.constraint_tol!r}: "
             f"{params.alpha!r}, {params.beta!r}, {params.gamma!r}"
         )
+    response = max(params.alpha, params.alpha + params.gamma)
+    if response < config.alpha_min_accept:
+        return (
+            f"no ARCH response: max(alpha, alpha + gamma) {response!r} < alpha_min_accept "
+            f"{config.alpha_min_accept!r}; beta is not identified"
+        )
     return None
+
+
+def _project(params: GarchParams) -> GarchParams:
+    """``params`` with arch's sign constraints exact (§6.7, A4-18).
+
+    SLSQP returns a solution on a constraint's boundary a rounding error either side of
+    it; :func:`_bound_violation` has refused anything further out. On the boundary is
+    where the fit is, so a value just outside is put on it: α and β at 0, and γ at −α
+    where α + γ < 0. The filter then never sees a negative ARCH coefficient.
+    """
+    alpha = max(params.alpha, 0.0)
+    beta = max(params.beta, 0.0)
+    gamma = params.gamma if alpha + params.gamma >= 0.0 else -alpha
+    if (alpha, beta, gamma) == (params.alpha, params.beta, params.gamma):
+        return params
+    return replace(params, alpha=alpha, beta=beta, gamma=gamma)
 
 
 def _hessian_problem(result: Any) -> str | None:
@@ -539,6 +565,65 @@ def _hessian_problem(result: Any) -> str | None:
     except np.linalg.LinAlgError:
         return "not positive definite"
     return None
+
+
+def _arch_fit(
+    model: ConstantMean, start: FloatArray | None, ftol: float, config: GarchConfig
+) -> Any:
+    """One SLSQP fit by arch from ``start`` (arch's own starting values if None)."""
+    with warnings.catch_warnings(record=True) as caught:
+        # The convergence flag is read by the caller, never assumed (ADR 0002 decision 5).
+        warnings.simplefilter("always")
+        result = model.fit(
+            update_freq=0,
+            disp="off",
+            show_warning=False,
+            starting_values=start,
+            cov_type=config.param_cov_type,
+            options={
+                "maxiter": config.fit_maxiter,
+                "ftol": ftol,
+                "eps": config.fit_grad_step,
+            },
+        )
+    if start is not None and any(issubclass(w.category, StartingValueWarning) for w in caught):
+        # arch would have started from its own values instead, silently: not a restart.
+        raise UnknownFitFailure(f"arch refused the restart's starting values {start!r}")
+    return result
+
+
+def _feasible_start(result: Any) -> FloatArray:
+    """The solution, as a start arch accepts: SLSQP returns a point on a boundary a
+    rounding error either side of it, and arch refuses a start outside its constraints
+    and bounds by any amount. Put back on them: the parameter bounds clipped, α, β and
+    α + γ at least 0, and α + ½γ + β at most 1 (ADR 0002, A4-18 amendment)."""
+    start = np.asarray(result.params, dtype=np.float64).copy()
+    model = result.model
+    bounds = [
+        *model.bounds(),
+        *model.volatility.bounds(result.resid),
+        *model.distribution.bounds(result.std_resid),
+    ]
+    for i, (lo, hi) in enumerate(bounds):
+        start[i] = min(max(start[i], lo), hi)
+    vol = start[1:-1] if model.distribution.num_params == 1 else start[1:-2]
+    # (omega, alpha, [gamma,] beta): arch's order
+    if vol.size == 3:
+        omega, alpha, beta = vol
+        gamma = 0.0
+    else:
+        omega, alpha, gamma, beta = vol
+    alpha = max(alpha, 0.0)
+    beta = max(beta, 0.0)
+    gamma = max(gamma, -alpha)
+    excess = alpha + 0.5 * gamma + beta - 1.0
+    if excess > 0.0:
+        beta = max(beta - excess, 0.0)
+    if vol.size == 3:
+        start[1:4] = (omega, alpha, beta)
+    else:
+        start[1:5] = (omega, alpha, gamma, beta)
+    return start
 
 
 def fit(
@@ -559,8 +644,10 @@ def fit(
 
     Checks, in this order; the first that fails names the reason: history
     (``short_history``); convergence (``not_converged``); finite likelihood and
-    parameters (``non_finite``); bounds (``bound``); κ finite (``non_finite``);
-    stationarity under κ (``nonstationary``); arch's parameter covariance
+    parameters (``non_finite``); bounds (``bound``): ν, ζ, ω, arch's sign constraints
+    beyond ``constraint_tol`` (a fit within it is put on the boundary) and an ARCH
+    response of at least ``alpha_min_accept``; κ finite (``non_finite``); stationarity
+    under κ, φ < 1 − ``constraint_tol`` (``nonstationary``); arch's parameter covariance
     (``hessian``); the state finite (``non_finite``). Anything else raises.
     """
     x, s = _window(returns, sessions, config)
@@ -607,16 +694,15 @@ def fit(
     scale = config.fit_scale
     model = _arch_model(family, scale * xv)
     try:
-        with warnings.catch_warnings():
-            # The convergence flag is read below, never assumed (ADR 0002 decision 5).
-            warnings.simplefilter("ignore")
-            result = model.fit(
-                update_freq=0,
-                disp="off",
-                show_warning=False,
-                cov_type=config.param_cov_type,
-                options={"maxiter": config.fit_maxiter},
-            )
+        result = _arch_fit(model, None, config.fit_ftol, config)
+        if int(result.convergence_flag) == 0:
+            # A4-18: refine from the solution at a tighter tolerance. At fit_ftol SLSQP can
+            # stop on a flat ridge (ν large, φ near 1, a parameter at a bound) short of the
+            # maximum; a tighter one alone can cycle on a constraint's boundary until the
+            # iteration limit. The refined fit is kept if it converged no lower.
+            refined = _arch_fit(model, _feasible_start(result), config.fit_refine_ftol, config)
+            if int(refined.convergence_flag) == 0 and refined.loglikelihood >= result.loglikelihood:
+                result = refined
     except Exception as exc:  # anything arch raises is a failure no code names
         raise UnknownFitFailure(f"arch raised fitting {family}: {exc!r}") from exc
 
@@ -651,13 +737,18 @@ def fit(
         kappa = skewt_kappa(provisional.nu, provisional.skew_lambda, config.kappa_tol)
     else:
         kappa = 0.5  # a symmetric law; GARCH-t has gamma = 0
-    params = _decimal_params(family, raw, scale, kappa)
+    fitted = _decimal_params(family, raw, scale, kappa)
+    params = _project(fitted)
     if not math.isfinite(kappa):
         return rejected(FallbackReason.NON_FINITE, "non-finite kappa", params, loglik, True)
     phi = params.persistence
-    if not phi < 1.0:
+    if not phi < 1.0 - config.constraint_tol:
         return rejected(
-            FallbackReason.NONSTATIONARY, f"persistence {phi!r} >= 1", params, loglik, True
+            FallbackReason.NONSTATIONARY,
+            f"persistence {phi!r} >= 1 - constraint_tol {config.constraint_tol!r}",
+            params,
+            loglik,
+            True,
         )
     problem = _hessian_problem(result)
     if problem is not None:
@@ -666,7 +757,7 @@ def fit(
         )
 
     initial = arch_backcast(xv, config)
-    _check_against_arch(params, xv, initial, result, scale)
+    _check_against_arch(fitted, xv, initial, result, scale)  # arch's own point, unprojected
     path = filter_variance(params, x, initial)
     if not (math.isfinite(path.next_variance) and path.next_variance > 0.0):
         return rejected(

@@ -32,7 +32,7 @@ same pull request that settles it.
 | ID | Milestone | Depends on | RV-IDs | Status |
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
-| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); open: fragile GARCH fits on flat likelihoods (A4-18, norn#69), before `us_vol_v1@1` is published |
+| VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); fits that a rounding error does not move (0.18.0, A4-18, norn#69) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0); `norn run reproduce` (A6-5, 0.16.0); the lifecycle commands (A6-7, 0.17.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
@@ -390,10 +390,13 @@ nats; the tolerance, 1e-4 nats absolute, is ADR 0002's A4-13 amendment.
 - Goal: a GARCH fit, and its accept or reject, that a rounding-level change in arithmetic does not move.
 - RV-IDs: RV3, RV5. ADRs: 0002, 0005. Blocks: publishing `us_vol_v1@1`. Found at A6-3.
 - Acceptance:
-  - [ ] a diagnostic perturbing each fixture fit at the rounding level, reporting the move in ν, persistence and the one-day forecast and any change of outcome
-  - [ ] the cause stated: the optimizer's tolerance and stopping, starting values, ν's scale, or the acceptance thresholds at a cliff
-  - [ ] a change after which no fit's outcome changes and no forecast moves past a stated tolerance, or the owner's recorded acceptance of the fragility with that tolerance
-  - [ ] the cross-check passes; the golden expected outputs made again; methodology §6 states the rule
+  - [x] a diagnostic perturbing each fixture fit at the rounding level, reporting the move in ν, persistence and the one-day forecast and any change of outcome (`scripts/fit_stability.py`)
+  - [x] the cause stated: the optimizer's gradient step and stopping, and the acceptance checks at a cliff (ADR 0002, A4-18 amendment)
+  - [x] a change after which no fit's outcome changes and no forecast moves past a stated tolerance: 10⁻³ relative, the largest 3.3·10⁻⁴ over five seeds (0 to 4)
+  - [x] the cross-check passes; the golden expected outputs made again; methodology §6.3 and §6.7 state the rule
+  (built in 0.18.0: `fit_grad_step`, `fit_ftol` and a refining fit at `fit_refine_ftol`;
+  arch's constraints held to `constraint_tol`; a fit with no ARCH response is `bound`;
+  about 38% more per fit)
   (A6-3, ADR 0002's amendment of 2026-12-11: NumPy's AVX-512 against AVX2 paths changed
   18 of the golden fixture's 4,816 fits and moved 3.5% of GJR-skew-t's one-day
   forecasts by more than 1%. A6-3 fixed the code paths, so the outputs are the same on

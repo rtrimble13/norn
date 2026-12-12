@@ -1,13 +1,13 @@
 {
   "contract_version": 1,
-  "run_id": "f72940f4-4001-55e1-8f3d-c565050ea09c",
+  "run_id": "134d562e-a247-5af1-9f0d-ca4efa48ffe4",
   "run_type": "backfill",
   "provenance": "backfilled",
   "model": {
     "name": "golden_vol",
     "version": "1",
     "model_family": "volatility",
-    "config_hash": "947fab4f05baa5dbc4070f7d83edc584e52c3dcd7ca88b4d600e64e947c406ea"
+    "config_hash": "46e71d582eac436f475a8970aaeda6690e91c59147ad539acf06ba514c16d04d"
   },
   "origins": {
     "date_from": "2024-01-02",
@@ -288,8 +288,8 @@
     ]
   },
   "code": {
-    "norn_version": "0.14.0",
-    "norn_git_sha": "1d19a59eeccf42547f1fa24f071d77d2e642e3e9",
+    "norn_version": "0.18.0",
+    "norn_git_sha": "663bc9755c771a0e97da4c3759f53737f2449822",
     "arch_version": "9.0.0",
     "numpy_version": "2.5.5",
     "scipy_version": "1.18.1"
@@ -298,8 +298,8 @@
     "config": {},
     "config_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
   },
-  "started_at": "2026-12-11T17:20:52Z",
-  "finished_at": "2026-12-11T17:21:10Z",
+  "started_at": "2026-12-12T13:26:25Z",
+  "finished_at": "2026-12-12T13:26:47Z",
   "host": "vm",
   "inputs": [
     {
@@ -1334,9 +1334,9 @@
   ],
   "outputs": [
     {
-      "path": "security_monthend/model=golden_vol.1/year=2024/f72940f4-4001-55e1-8f3d-c565050ea09c.parquet",
+      "path": "security_monthend/model=golden_vol.1/year=2024/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
       "dataset": "security_monthend",
-      "sha256": "178281d7942cf9557bf417146741c834c4317268c4ecca9d8f34eef05e05d3a3",
+      "sha256": "7b11b2fb91e8e3493d7da553c5cba3573be84a16f88a44f3a2214467f89a1527",
       "row_count": 1596,
       "year": 2024,
       "date_from": "2024-01-31",
@@ -1410,9 +1410,9 @@
       ]
     },
     {
-      "path": "security_monthend/model=golden_vol.1/year=2025/f72940f4-4001-55e1-8f3d-c565050ea09c.parquet",
+      "path": "security_monthend/model=golden_vol.1/year=2025/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
       "dataset": "security_monthend",
-      "sha256": "e7aeec943a935d9eb01249be685272cf80baed46ff1c358eca8e3850848a52e2",
+      "sha256": "4c8a0cde6fea4c12d84fb238939fa29db22d1af3bcc7355428daeaa1e4354e2d",
       "row_count": 129,
       "year": 2025,
       "date_from": "2025-01-31",
@@ -1486,9 +1486,9 @@
       ]
     },
     {
-      "path": "security_param/model=golden_vol.1/year=2024/f72940f4-4001-55e1-8f3d-c565050ea09c.parquet",
+      "path": "security_param/model=golden_vol.1/year=2024/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
       "dataset": "security_param",
-      "sha256": "86a47df085f1e4e82f5440a54120871671b9e8d1e833a5fbf8d2e79b7ce17483",
+      "sha256": "c521e18ca42e5d8f16e9d3760b05c5ff4f636b354d742a39454d41e4d35ffa92",
       "row_count": 4440,
       "year": 2024,
       "date_from": "2024-01-31",
@@ -1642,9 +1642,9 @@
       ]
     },
     {
-      "path": "security_param/model=golden_vol.1/year=2025/f72940f4-4001-55e1-8f3d-c565050ea09c.parquet",
+      "path": "security_param/model=golden_vol.1/year=2025/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
       "dataset": "security_param",
-      "sha256": "1830eb23023b8b3b37cf558b128103330e46120c079a15ae2bc647b6a853c668",
+      "sha256": "c6b75639bb8982acf717a3842f26b283904efbdd0f127e9d666b7722553e8458",
       "row_count": 376,
       "year": 2025,
       "date_from": "2025-01-31",
@@ -1798,9 +1798,9 @@
       ]
     },
     {
-      "path": "security_state/model=golden_vol.1/year=2024/f72940f4-4001-55e1-8f3d-c565050ea09c.parquet",
+      "path": "security_state/model=golden_vol.1/year=2024/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
       "dataset": "security_state",
-      "sha256": "41aeffd0d14bdd573ccd8ebc80fd0c4a2dab888ae4bef8131276d07930ff3855",
+      "sha256": "f68dd72ede1d6e7fc5a8c7dcb82dc4c62fabbf674a1569feb2e319ad0bd78124",
       "row_count": 11368,
       "year": 2024,
       "date_from": "2024-01-02",
@@ -1939,9 +1939,9 @@
       ]
     },
     {
-      "path": "security_state/model=golden_vol.1/year=2025/f72940f4-4001-55e1-8f3d-c565050ea09c.parquet",
+      "path": "security_state/model=golden_vol.1/year=2025/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
       "dataset": "security_state",
-      "sha256": "ce7ce081f72ad5f286d051d1fd10a1b34292b897069a65083dd6d34c6a9da4b7",
+      "sha256": "a657b406c66dfe0f0fe2c589ad6fbaa5cfe67be07c8af6364c7e38f33b48285a",
       "row_count": 880,
       "year": 2025,
       "date_from": "2025-01-02",
@@ -2091,7 +2091,7 @@
       "type_unknown": 272
     },
     "fallback": {
-      "bound": 504,
+      "bound": 668,
       "nonstationary": 316,
       "short_history": 2382
     },

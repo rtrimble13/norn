@@ -398,6 +398,26 @@ or blended: it is the square-root-of-time rule the challengers must beat.
   skew-t; ζ ∈ (−1, 1).
 - **Determinism:** arch's own starting values, no warm start (a fit depends only on its
   window), at most `fit_maxiter` (1,000) iterations; byte-identical across runs (S2).
+- **The optimizer** *(A4-18, norn#69)*: arch fits by SciPy's SLSQP on −LL₁₀₀ with
+  forward-difference gradients. Two of SciPy's defaults made a fit one arbitrary point
+  on a flat likelihood, so a rounding-level change to the returns moved ν̂ by up to 39%
+  and changed 20 of the golden fixture's 1,572 fits' outcomes:
+  - the gradient's step, √eps ≈ 1.5·10⁻⁸, is so small that the likelihood's rounding
+    error swamps the difference in a direction the likelihood is flat in (ν above about
+    50, φ near 1): SLSQP saw a zero gradient and stopped short of the maximum, by up to
+    0.03 in LL. norn sets the step, `fit_grad_step`, to 10⁻⁶;
+  - SLSQP stops when one step lowers −LL₁₀₀ by less than `ftol`. At SciPy's 10⁻⁶ it can
+    stop early on a ridge; at 10⁻⁹ from arch's starting values it can instead cycle on a
+    constraint's boundary to the iteration limit. So norn fits at `fit_ftol` (10⁻⁶) and
+    then **refines**: a second fit from the first's solution at `fit_refine_ftol`
+    (10⁻⁹), kept if it converged and its likelihood is no lower, else the first is
+    kept. The refining fit starts from the solution put back inside arch's constraints
+    and bounds (α, β, α + γ ≥ 0 and α + ½γ + β ≤ 1; it may lie a rounding error outside
+    them), because arch would otherwise start from its own values, silently; a start
+    arch still refuses is an error, not a fallback. The refinement costs about 38% more
+    per fit (A4-18's measurement; `docs/performance-budgets.md`).
+
+  `scripts/fit_stability.py` measures this on the golden fixture (§6.7).
 
 ### 6.4 The daily filter and the stored state
 
@@ -491,8 +511,9 @@ VM-A4, since an unknown condition is never mapped to the nearest code. `hessian`
 the list at VM-A4 (ADR 0005, amendment); `singular_design` and `nonpositive_forecast`
 joined it with HAR at A4-8 (ADR 0005, second amendment). The GARCH checks run in this order and the first that fails names the
 reason: history; convergence; a finite likelihood and parameters; the bounds (ν, ζ, ω,
-and arch's sign constraints α ≥ 0, β ≥ 0, α + γ ≥ 0 as returned); κ finite;
-stationarity under κ; the Hessian; the state finite. Anything else is an error.
+arch's sign constraints α ≥ 0, β ≥ 0, α + γ ≥ 0 within `constraint_tol`, and the ARCH
+response); κ finite; stationarity under κ; the Hessian; the state finite. Anything else
+is an error.
 
 | Check | Fails when | Reason |
 |---|---|---|
@@ -500,11 +521,41 @@ stationarity under κ; the Hessian; the state finite. Anything else is an error.
 | Stale prices | §3.4 | `stale_input` |
 | Convergence | arch's `convergence_flag` ≠ 0 | `not_converged` |
 | Finite | a non-finite log-likelihood, parameter, κ or state | `non_finite` |
-| Stationarity | φ = α + β + γκ ≥ 1 (κ = ½ for t) | `nonstationary` |
+| Stationarity | φ = α + β + γκ ≥ 1 − `constraint_tol` (κ = ½ for t) | `nonstationary` |
 | Degrees of freedom | ν̂ ≤ `nu_min_accept` = 2.10: within 0.05 of arch's bound 2.05, a boundary solution with barely a finite variance | `bound` |
 | Skewness | \|ζ̂\| ≥ `zeta_max_accept` = 0.99 | `bound` |
 | Intercept | ω̂ ≤ `omega_min` = 10⁻¹² (decimal units) | `bound` |
+| Sign constraints | α̂ < 0, β̂ < 0 or α̂ + γ̂ < 0 by more than `constraint_tol` = 10⁻⁶ | `bound` |
+| ARCH response | max(α̂, α̂ + γ̂) < `alpha_min_accept` = 10⁻⁴: no shock moves the variance | `bound` |
 | Hessian | arch's parameter covariance (`robust`, arch's default) non-finite, not positive definite or not computable | `hessian` |
+
+**Boundaries and cliffs** *(A4-18, norn#69)*. A check whose threshold sits where fits
+pile up turns a rounding error into an outcome. Three did:
+
+- SLSQP returns a solution on a constraint's boundary up to about 10⁻⁷ either side of
+  it; arch's sign constraints were held exactly, so α̂ + γ̂ = −10⁻¹⁷ was `bound` and
+  +10⁻¹⁷ accepted. They are held to `constraint_tol` (10⁻⁶): a fit outside by no more
+  is on the boundary, and its parameters are put there (α and β at 0, γ at −α) before
+  anything is filtered; norn's filter is checked against arch's variances at arch's own
+  point.
+- arch's α + ½γ + β ≤ 1 is held to the same precision, and for GARCH-t it is φ < 1, so
+  φ = 1 ± 10⁻¹⁴ fell either side. φ within `constraint_tol` of 1 is on that boundary,
+  an integrated model: `nonstationary`.
+- A fit with **no ARCH response**, max(α̂, α̂ + γ̂) below `alpha_min_accept` (10⁻⁴), is
+  `bound`. Its variance is the backcast's deterministic decay, β is not identified,
+  and arch's variance bounds put a kink in the likelihood, so where SLSQP stops is
+  arbitrary: on the golden fixture such a fit's 1% ES moved 0.8% under a rounding-level
+  change. Such fits are α̂ = 0 or nearly; none on the fixture lies between 10⁻⁴ and
+  10⁻³, so the threshold is not a new cliff.
+
+**Fit stability**, the rule held by `scripts/fit_stability.py`: each golden fixture
+fit's window refitted with every return multiplied by 1 + 2⁻⁵⁰u, u uniform on (−1, 1),
+changes no fit's outcome and moves no forecast, σ_{t+1|t}, √V_t(21) or the one-session
+1% VaR and ES, by more than **10⁻³ relative**. At A4-18, over five seeds (0 to 4): no outcome
+changed, and the largest move was 3.3·10⁻⁴ (GJR-skew-t) and 1.2·10⁻⁴ (GARCH-t); before,
+20 outcomes changed and the one-day variance forecast moved by up to 0.3%. ν̂ itself still moves by up to 3% where the likelihood is flat in it:
+the data barely identify ν there, and what is served moves by little. ν, φ and the
+log-likelihood are reported by the script, not held.
 
 φ in (`phi_cap`, 1) is accepted and flagged (§6.6). An unaccepted refit follows ADR 0005:
 (1) the previous accepted parameters, if at most `fallback_max_age_months` (3) old, are
@@ -1197,6 +1248,11 @@ recommendation and is never published as one.
 | `fit_scale` | 100 | vol | §6.3 | optimizer conditioning; converted back exactly |
 | `backcast` | arch's: 75 residuals about the sample mean, weights 0.94^j | vol | §6.3 | as used in the likelihood; confirmed against arch 9.0.0 at VM-A4 |
 | `fit_maxiter` | 1,000 | vol | §6.3 | ample against S4's 0.2–0.4% non-convergence; confirmed at VM-A4 |
+| `fit_ftol` | 10⁻⁶ | vol | §6.3 | SLSQP's stopping tolerance on −LL₁₀₀, SciPy's default; robust from arch's starting values (A4-18) |
+| `fit_refine_ftol` | 10⁻⁹ | vol | §6.3 | the refining fit's: on to the maximum where the first stopped on a ridge (A4-18) |
+| `fit_grad_step` | 10⁻⁶ | vol | §6.3 | the gradient's forward-difference step; SciPy's √eps is below the likelihood's rounding noise (A4-18) |
+| `constraint_tol` | 10⁻⁶ | vol | §6.7 | SLSQP holds arch's constraints to about 10⁻⁷ (A4-18) |
+| `alpha_min_accept` | 10⁻⁴ | vol | §6.7 | below it no shock moves the variance and β is not identified (A4-18) |
 | `kappa_tol` | 10⁻¹⁰ absolute | vol | §6.5, §6.11 | far below float32 storage precision |
 | `nu_min_accept` | 2.10 | vol | §6.7 | within 0.05 of arch's 2.05 bound is a boundary solution |
 | `zeta_max_accept` | 0.99 | vol | §6.7 | arch's bound is ±1 |

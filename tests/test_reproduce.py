@@ -99,7 +99,8 @@ def test_the_committed_model_run_reproduces(tmp_path: Path) -> None:
     ).summary()
     assert report["files_compared"] == 6 and report["rows_compared"] > 0
     assert report["differences"]["inputs"] == {}
-    assert set(report["differences"]["code"]) >= {"norn_git_sha", "norn_version"}
+    # The tests' commit is NORN_GIT_SHA's zeros; the version may be the same as the run's.
+    assert "norn_git_sha" in report["differences"]["code"]
     assert report["same_run_id"] is False  # the code is part of the run id
     assert report["leaving_state"].startswith("not compared: no state")
     assert list(state_dir.iterdir()) == [] and list(work.iterdir()) == []
@@ -328,7 +329,7 @@ def test_the_command_reports_a_match(capsys: pytest.CaptureFixture[str]) -> None
     assert main([*argv, "--batch-size", str(BATCH_SIZE)]) == ExitCode.OK
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "ok" and out["command"] == "run reproduce"
-    assert out["run_id"] == "544a1ec1-f690-5a3f-9669-344c431eadb5"
+    assert out["run_id"] == "4b498fb8-de19-5b8f-a2f7-9f6faa3e5c12"
     assert out["differences"]["inputs"] == {}
 
 
