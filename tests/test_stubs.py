@@ -135,15 +135,6 @@ def test_unbuilt_artifact_functions_still_raise() -> None:
         fixed_schema("asset_class_covariance")
 
 
-def test_unbuilt_lifecycle_commands_still_raise() -> None:
-    """The series library and model files are built (A6-6); the lifecycle is A6-7's."""
-    from norn import library
-
-    for fn in (library.add_series, library.retire_series, library.new_model, library.publish_model):
-        with pytest.raises(NotImplementedError, match=r"milestone VM-A6 \(norn#30"):
-            fn()
-
-
 @pytest.mark.parametrize(("spec", "issue"), [("us_ret_v1@1", 19), ("us_cma_v1@1", 21)])
 def test_unbuilt_model_names_still_raise(spec: str, issue: int) -> None:
     """ADR 0008's return and CMA models wait on VM-A5: no stand-in configuration."""

@@ -7,7 +7,8 @@ command, a command prints exactly one JSON object to stdout: the envelope
 follows ``norn.errors.ExitCode``.
 
 Built: ``norn --version`` (VM-A1), ``norn registry export`` (A6-6), ``norn
-compute`` (A6-3), ``norn backfill`` (A6-4) and ``norn run reproduce`` (A6-5). Every other
+compute`` (A6-3), ``norn backfill`` (A6-4), ``norn run reproduce`` (A6-5) and the
+lifecycle commands ``norn series add|retire`` and ``norn model new|publish`` (A6-7). Every other
 command of ADR 0009 exists so the interface is fixed for fafnir's
 ``scripts/forecast_update.sh``, and reports the milestone and issue that deliver it
 with exit status 1; none of them pretends to work. A command's flags are defined with
@@ -42,10 +43,6 @@ ENVELOPE = ("command", "norn_version", "status", "error")
 PLANNED_COMMANDS: tuple[tuple[tuple[str, ...], str, int, str], ...] = (
     (("score",), "VM-A8", 34, "Build matured targets, apply the pending rule, write accuracy"),
     (("diagnose",), "VM-A8", 34, "Report a run's diagnostics (exit 5 on a breach)"),
-    (("series", "add"), "VM-A6", 30, "Define a research series and its registry file"),
-    (("series", "retire"), "VM-A6", 30, "The registry change for retiring a series"),
-    (("model", "new"), "VM-A6", 30, "Make a draft model version and its registry file"),
-    (("model", "publish"), "VM-A6", 30, "Mark a draft model version published"),
 )
 
 GROUP_HELP = {
@@ -78,6 +75,184 @@ def _add_model_args(sub: argparse.ArgumentParser) -> None:
     which = sub.add_mutually_exclusive_group(required=True)
     which.add_argument("--model", metavar="NAME@VERSION", help="a built-in model version")
     which.add_argument("--model-file", type=Path, metavar="F", help="a model file")
+
+
+def _model_ref(text: str) -> ModelVersion:
+    """``NAME@VERSION`` (built in) or the path of a model file."""
+    from norn.library import load_model_file
+    from norn.model import resolve_model
+
+    path = Path(text)
+    if path.suffix == ".json" or path.exists():
+        return load_model_file(path)
+    return resolve_model(text)
+
+
+def _sha() -> str:
+    from norn.artifacts.manifest import git_commit
+
+    return git_commit(allow_dirty=True)
+
+
+def _horizons(text: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(h) for h in text.split(","))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a list of sessions, 1,5,21") from exc
+
+
+def _series_add(args: argparse.Namespace) -> Result:
+    from norn.library import add_series
+
+    return add_series(
+        args.code,
+        method=args.method,
+        horizons=args.horizons,
+        name=args.series_name,
+        description=args.description,
+        benchmark=args.benchmark,
+        out_dir=args.out,
+        git_sha=_sha(),
+        target=args.target,
+        level=args.level,
+        dry_run=args.dry_run,
+    )
+
+
+def _series_retire(args: argparse.Namespace) -> Result:
+    from norn.errors import UsageError
+    from norn.library import PURGE_REFUSAL, retire_series, write_text
+
+    if args.purge:
+        raise UsageError(PURGE_REFUSAL)
+    result = retire_series(
+        args.code,
+        registry_path=args.registry,
+        status=args.status,
+        production=_model_ref(args.production_model),
+        git_sha=_sha(),
+        replacement=None if args.replacement_model is None else _model_ref(args.replacement_model),
+    )
+    doc = result.pop("registry")
+    if args.out is not None and not args.dry_run:
+        write_text(args.out, json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    return {
+        **result,
+        "out": None if args.out is None else str(args.out),
+        "dry_run": args.dry_run,
+        **({} if args.out is not None else {"registry": doc}),
+    }
+
+
+def _model_new(args: argparse.Namespace) -> Result:
+    from norn.library import new_model, registry_document, write_model
+
+    made, result = new_model(
+        _model_ref(args.source),
+        version=args.model_version,
+        out=args.out,
+        name=args.model_name,
+        add=args.add,
+        remove=args.remove,
+        sets=args.set,
+    )
+    registry_out = args.registry_out or args.out.with_suffix(".registry.json")
+    sha = _sha()
+    if args.dry_run:
+        registry_document(made, sha)  # checked as it would be written
+    else:
+        write_model(made, args.out, registry_out, sha)
+    return {**result, "registry": str(registry_out), "dry_run": args.dry_run}
+
+
+def _model_publish(args: argparse.Namespace) -> Result:
+    from norn.errors import UsageError
+    from norn.library import publish_model
+
+    if not args.dry_run and not args.yes:
+        raise UsageError(
+            "publishing a model version is the owner's decision (ADR 0008): run with "
+            "--dry-run, then with --yes once the owner has approved"
+        )
+    return publish_model(args.file, dry_run=args.dry_run)
+
+
+def _add_lifecycle(series: Any, models: Any) -> None:
+    add = series.add_parser(
+        "add", help="Define a research series and its registry file (no model changes)"
+    )
+    add.add_argument("code", help="the new series' code; a code is never reused")
+    add.add_argument("--method", required=True, help="ewma, garch_t, gjr_skewt or har_rv")
+    add.add_argument(
+        "--horizons", required=True, type=_horizons, help="the sessions it serves: 1,5,21"
+    )
+    add.add_argument("--name", dest="series_name", required=True, help="its registry name")
+    add.add_argument("--description", required=True, help="what it is, for the registry")
+    add.add_argument(
+        "--benchmark", help="the library benchmark it is scored against (none for a benchmark)"
+    )
+    add.add_argument("--target", default="variance", help="variance (return: VM-A5)")
+    add.add_argument("--level", default="security", help="security (others later)")
+    add.add_argument("--out", type=Path, required=True, metavar="DIR", help="where to write")
+    add.add_argument("--dry-run", action="store_true", help="check; write nothing")
+    add.set_defaults(handler=_series_add, name="series add", planned=False)
+
+    retire = series.add_parser("retire", help="The registry change that soft-retires a series")
+    retire.add_argument("code")
+    retire.add_argument(
+        "--registry", type=Path, required=True, metavar="F", help="a registry file with its row"
+    )
+    retire.add_argument("--status", required=True, choices=("deprecated", "retired"))
+    retire.add_argument(
+        "--production-model",
+        required=True,
+        metavar="M",
+        help="the production version: NAME@VERSION or a model file",
+    )
+    retire.add_argument(
+        "--replacement-model",
+        metavar="F",
+        help="the version made from production without the series (a model file)",
+    )
+    retire.add_argument(
+        "--out", type=Path, metavar="F", help="the registry file to write; else printed"
+    )
+    retire.add_argument("--purge", action="store_true", help="refused: says how a purge is done")
+    retire.add_argument("--dry-run", action="store_true", help="check; write nothing")
+    retire.set_defaults(handler=_series_retire, name="series retire", planned=False)
+
+    new = models.add_parser("new", help="Make a draft model version and its registry file")
+    new.add_argument("--from", dest="source", required=True, help="NAME@VERSION or a model file")
+    new.add_argument("--version", dest="model_version", required=True, help="the new version")
+    new.add_argument("--name", dest="model_name", help="the new name (default: the source's)")
+    new.add_argument(
+        "--add",
+        action="append",
+        default=[],
+        metavar="DIR|CODE",
+        help="a series norn series add wrote (its directory or series.json), or a library "
+        "code; repeated",
+    )
+    new.add_argument("--remove", action="append", default=[], metavar="CODE", help="repeated")
+    new.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="P=V",
+        help="a setting, SECTION.PARAM=VALUE (garch.phi_cap=0.995); repeated",
+    )
+    new.add_argument("--out", type=Path, required=True, metavar="F", help="the model file")
+    new.add_argument(
+        "--registry-out", type=Path, metavar="F", help="its registry file (default F.registry.json)"
+    )
+    new.add_argument("--dry-run", action="store_true", help="check and hash; write nothing")
+    new.set_defaults(handler=_model_new, name="model new", planned=False)
+
+    pub = models.add_parser("publish", help="Mark a draft model file published (the owner's)")
+    pub.add_argument("file", type=Path, help="the draft model file")
+    pub.add_argument("--yes", action="store_true", help="publish it: the owner has approved")
+    pub.add_argument("--dry-run", action="store_true", help="check; write nothing")
+    pub.set_defaults(handler=_model_publish, name="model publish", planned=False)
 
 
 def _registry_export(args: argparse.Namespace) -> Result:
@@ -348,6 +523,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_compute(top)
     _add_backfill(top)
     _add_reproduce(group("run"))
+    _add_lifecycle(group("series"), group("model"))
     export = group("registry").add_parser(
         "export", help="Write the registry file fafnir's registry sync reads"
     )

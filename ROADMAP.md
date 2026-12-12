@@ -34,7 +34,7 @@ same pull request that settles it.
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); open: fragile GARCH fits on flat likelihoods (A4-18, norn#69), before `us_vol_v1@1` is published |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
-| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0); `norn run reproduce` (A6-5, 0.16.0) |
+| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0); `norn run reproduce` (A6-5, 0.16.0); the lifecycle commands (A6-7, 0.17.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
 | VM-A12 | Skills and runbooks (norn's part) | VM-A11's pilot | RV9, RV12 | not started |
@@ -604,12 +604,20 @@ tolerance and resumes after interruption; a published version cannot be edited.
 - Goal: series and model versions added and retired without a schema change.
 - RV-IDs: RV7, RV9. ADRs: 0008, 0009. Blocked by: A6-6.
 - Acceptance:
-  - [ ] `norn series add` writes a definition and a series-only registry file at `research`; the production hash does not move
-  - [ ] `norn model new --add/--remove/--set` writes a draft and its registry file; the predecessor is byte-for-byte unchanged
-  - [ ] removing a benchmark that a remaining challenger is scored against is refused
-  - [ ] `norn model publish` requires `--yes` or `--dry-run`; a published file is never rewritten
-  - [ ] `norn series retire` refuses a production series without a replacement, allows only `deprecated` with one; `--purge` exits 2 naming `fafnir forecast purge`
-  - [ ] every writing command has `--dry-run`
+  - [x] `norn series add` writes a definition and a series-only registry file at `research`; the production hash does not move
+  - [x] `norn model new --add/--remove/--set` writes a draft and its registry file; the predecessor is byte-for-byte unchanged
+  - [x] removing a benchmark that a remaining challenger is scored against is refused
+  - [x] `norn model publish` requires `--yes` or `--dry-run`; a published file is never rewritten
+  - [x] `norn series retire` refuses a production series without a replacement, allows only `deprecated` with one; `--purge` exits 2 naming `fafnir forecast purge`
+  - [x] every writing command has `--dry-run`
+
+  (0.17.0: as ADR 0008's amendment of 2026-12-12 records. A series is one of the
+  walk-forward's methods with its own code, horizons and benchmark; a draft holds a
+  research series' definition in its configuration, so in its hash, and a version
+  with one is not published until the definition is the library's. The walk-forward
+  computes each method once in a version, so a second definition of a method replaces
+  the first. A draft made from a published version keeps the statuses its series
+  reached, since fafnir's sync refuses one moved back)
 
 **A6-8 — The golden fixture's expected `duk forecast` reads** ([norn#67](https://github.com/rtrimble13/norn/issues/67))
 - Labels: `op-forecasts`, `milestone:VM-A6`

@@ -17,9 +17,15 @@ writes and ``fafnir forecast registry sync`` loads: the model's series, every re
 definition and the model row, checked against fafnir's schema and the rules the schema
 cannot state.
 
-Built at A6-6 (norn#29). Not built yet: ``norn series add``, ``series retire``, ``model
-new`` and ``model publish`` (A6-7, norn#30), which raise ``NotImplementedError`` naming
-their milestone and issue.
+**The lifecycle** (A6-7, norn#30; ADR 0008's amendment of 2026-12-12): ``norn series
+add`` (:func:`add_series`) defines a research series of one of the walk-forward's
+methods; ``norn model new`` (:func:`new_model`) makes a draft, holding a research
+series' definition in its configuration and the statuses its source reached;
+``norn model publish`` (:func:`publish_model`) marks a draft published, the owner's
+decision; ``norn series retire`` (:func:`retire_series`) writes a series' row at a
+later status. Each writes files fafnir's registry sync applies; none purges.
+
+Built at A6-6 (norn#29) and A6-7 (norn#30).
 """
 
 from __future__ import annotations
@@ -28,72 +34,34 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal, NoReturn
+from typing import Any
 
 from norn import __version__
 from norn import realized as R
 from norn._planned import planned
 from norn.artifacts.registry import registry_rule_errors, validate_registry
-from norn.errors import InputError, OutputInvariantError
+from norn.errors import InputError, OutputInvariantError, UsageError
 from norn.model import (
+    REALIZED_FLOOR,
     REALIZED_V1,
+    RESEARCH_SERIES,
+    STATUSES,
     WALK_FORWARD_V1,
+    Level,
     ModelVersion,
+    Predecessor,
     RealizedConfig,
+    SeriesDefinition,
     SeriesRef,
+    Status,
+    Target,
+    Unit,
     config_from_dict,
+    config_to_dict,
+    definition_from_dict,
 )
-
-Target = Literal["variance", "return", "realized"]
-Level = Literal["security", "aggregate", "asset_class"]
-Unit = Literal["log_return", "variance_per_session"]
-Status = Literal["research", "candidate", "active", "deprecated", "retired"]
-
-
-@dataclass(frozen=True)
-class SeriesDefinition:
-    """One series as fafnir's registry holds it (its ``series`` row)."""
-
-    code: str
-    name: str
-    description: str
-    target: Target
-    level: Level
-    method: str
-    unit: Unit
-    horizons: tuple[int, ...]
-    stored_horizons: tuple[int, ...]
-    cadence: Literal["daily", "month_end"]
-    definition_ref: str
-    definition_version: str
-    reads: tuple[str, ...]
-    min_history_sessions: int | None
-    benchmark: str | None
-
-    def row(self, status: Status) -> dict[str, Any]:
-        return {
-            "code": self.code,
-            "name": self.name,
-            "description": self.description,
-            "target": self.target,
-            "level": self.level,
-            "method": self.method,
-            "unit": self.unit,
-            "horizons": list(self.horizons),
-            "stored_horizons": list(self.stored_horizons),
-            "cadence": self.cadence,
-            "definition_ref": self.definition_ref,
-            "definition_version": self.definition_version,
-            "inputs": {"reads": list(self.reads)},
-            "min_history_sessions": self.min_history_sessions,
-            "benchmark": self.benchmark,
-            "fu_model_ref": None,
-            "first_origin": None,
-            "status": status,
-        }
-
 
 #: The horizons ``duk forecast`` serves a security volatility series (fafnir ADR 0044),
 #: with 10 for VaR and ES (methodology §6.11); every one derived on read from the state
@@ -275,14 +243,41 @@ def realized_series(config: RealizedConfig = REALIZED_V1) -> tuple[SeriesDefinit
 SERIES: dict[str, SeriesDefinition] = {s.code: s for s in (*VOLATILITY_SERIES, *realized_series())}
 
 
+def definition_of(model: ModelVersion, code: str) -> SeriesDefinition:
+    """The definition of a series ``model`` names: its research definition, or the
+    library's."""
+    for d in model.research:
+        if d.code == code:
+            return d
+    return SERIES[code]
+
+
+def _rank(status: Status) -> int:
+    return STATUSES.index(status)
+
+
+def _floored(model: ModelVersion, key: str, status: Status) -> Status:
+    floor = dict(model.status_floor).get(key)
+    return status if floor is None or _rank(floor) <= _rank(status) else floor
+
+
 def series_status(model: ModelVersion, ref: SeriesRef) -> Status:
     """A model series' status as a registry export states it (ADR 0008 decisions 6-7):
     in a draft, ``candidate``; in a published version the benchmark is ``active`` and a
     challenger ``candidate`` until a later version, published on the evidence that it beat
-    the benchmark, makes it active."""
+    the benchmark, makes it active. Never below the status the versions before reached
+    (the version's status floor, A6-7): fafnir's sync refuses a status that moves back."""
+    status: Status = "candidate"
     if model.status == "published" and ref.role == "benchmark":
-        return "active"
-    return "candidate"
+        status = "active"
+    return _floored(model, ref.code, status)
+
+
+def realized_status(model: ModelVersion) -> Status:
+    """The realized definitions' status beside ``model``: ``research`` beside a draft and
+    ``active`` beside a published version, never below the floor."""
+    status: Status = "active" if model.status == "published" else "research"
+    return _floored(model, REALIZED_FLOOR, status)
 
 
 # ---------------------------------------------------------------------------------------
@@ -308,9 +303,14 @@ def model_row(model: ModelVersion) -> dict[str, Any]:
 
 
 def model_file_text(model: ModelVersion) -> str:
-    """A model file's text: the model row under ``model_file_version``."""
-    body = {"model_file_version": MODEL_FILE_VERSION, **model_row(model)}
-    return json.dumps(body, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    """A model file's text: the model row under ``model_file_version``, and, for a
+    version ``norn model new`` made, its predecessor and status floor (A6-7)."""
+    body: dict[str, Any] = {"model_file_version": MODEL_FILE_VERSION, **model_row(model)}
+    if model.predecessor is not None:
+        body["predecessor"] = model.predecessor.as_dict()
+    if model.status_floor:
+        body["status_floor"] = dict(model.status_floor)
+    return _json(body)
 
 
 _MODEL_KEYS = {
@@ -324,6 +324,9 @@ _MODEL_KEYS = {
     "config_hash",
     "series",
 }
+#: Keys a version ``norn model new`` made adds (A6-7). Neither is in the hash: they
+#: say where the version came from and what its registry file must not move back.
+_OPTIONAL_KEYS = {"predecessor", "status_floor"}
 
 
 def load_model_file(path: str | Path) -> ModelVersion:
@@ -336,14 +339,19 @@ def load_model_file(path: str | Path) -> ModelVersion:
         raise InputError(f"cannot read the model file {p}: {exc}", path=str(p)) from exc
     if not isinstance(data, dict) or data.get("model_file_version") != MODEL_FILE_VERSION:
         raise InputError(f"{p}: not a model file (model_file_version {MODEL_FILE_VERSION})")
-    if set(data) != _MODEL_KEYS:
-        extra, missing = sorted(set(data) - _MODEL_KEYS), sorted(_MODEL_KEYS - set(data))
+    if not _MODEL_KEYS <= set(data) <= _MODEL_KEYS | _OPTIONAL_KEYS:
+        extra = sorted(set(data) - _MODEL_KEYS - _OPTIONAL_KEYS)
+        missing = sorted(_MODEL_KEYS - set(data))
         raise InputError(f"{p}: unknown keys {extra} or missing {missing}", path=str(p))
     if data["status"] not in ("draft", "published"):
         raise InputError(f"{p}: status must be draft or published", path=str(p))
     if data["model_family"] != "volatility":
         raise InputError(f"{p}: only volatility models are built (VM-A5 builds the others)")
-    config = config_from_dict(data["config"])
+    if not isinstance(data["config"], dict):
+        raise InputError(f"{p}: config must be an object", path=str(p))
+    engine = dict(data["config"])
+    research = _research(engine.pop(RESEARCH_SERIES, None), p)
+    config = config_from_dict(engine)
     if data["start_date"] != config.forecast_origin_start.isoformat():
         raise InputError(
             f"{p}: start_date {data['start_date']} is not the configuration's "
@@ -353,17 +361,22 @@ def load_model_file(path: str | Path) -> ModelVersion:
     if not isinstance(series, list) or not all(isinstance(s, dict) for s in series):
         raise InputError(f"{p}: series must be a list of objects", path=str(p))
     refs = []
+    defined = {**SERIES, **{d.code: d for d in research}}
     for s in series:
         if set(s) != {"code", "role", "position", "definition_version"}:
             raise InputError(f"{p}: a series names code, role, position and definition_version")
-        if s["code"] not in SERIES:
-            raise InputError(f"{p}: norn defines no series {s['code']!r}", series=s["code"])
+        if s["code"] not in defined:
+            raise InputError(
+                f"{p}: norn defines no series {s['code']!r}, and the file has no research "
+                "definition of it",
+                series=s["code"],
+            )
         if s["role"] not in ("benchmark", "challenger"):
             raise InputError(f"{p}: {s['code']}: role must be benchmark or challenger")
-        if s["definition_version"] != SERIES[s["code"]].definition_version:
+        if s["definition_version"] != defined[s["code"]].definition_version:
             raise InputError(
-                f"{p}: {s['code']} definition_version {s['definition_version']!r} is not the "
-                f"library's {SERIES[s['code']].definition_version!r}"
+                f"{p}: {s['code']} definition_version {s['definition_version']!r} is not its "
+                f"definition's {defined[s['code']].definition_version!r}"
             )
         refs.append(SeriesRef(s["code"], s["role"], s["position"], s["definition_version"]))
     recorded = data["config_hash"]
@@ -375,6 +388,9 @@ def load_model_file(path: str | Path) -> ModelVersion:
         config=config,
         series=tuple(refs),
         published_hash=recorded if data["status"] == "published" else None,
+        research=research,
+        predecessor=_predecessor(data.get("predecessor"), p),
+        status_floor=_status_floor(data.get("status_floor"), p),
     )
     found = model.computed_hash()
     if found != recorded:
@@ -397,9 +413,9 @@ def load_model_file(path: str | Path) -> ModelVersion:
 def registry_document(model: ModelVersion, git_sha: str) -> dict[str, Any]:
     """The registry file for ``model``: its series, every realized definition, and its
     model row; refused (exit 4) if fafnir's schema or its stated rules reject it."""
-    series = [SERIES[s.code].row(series_status(model, s)) for s in model.series]
-    realized_status: Status = "active" if model.status == "published" else "research"
-    series += [d.row(realized_status) for d in realized_series(model.config.realized)]
+    series = [definition_of(model, s.code).row(series_status(model, s)) for s in model.series]
+    realized = realized_status(model)
+    series += [d.row(realized) for d in realized_series(model.config.realized)]
     doc = {
         "registry_version": 1,
         "generated_by": {"tool": "norn", "version": __version__, "git_sha": git_sha},
@@ -420,7 +436,16 @@ def registry_document(model: ModelVersion, git_sha: str) -> dict[str, Any]:
 def write_registry(model: ModelVersion, out: Path, git_sha: str) -> dict[str, Any]:
     """Write the registry file, whole or not at all (a temporary file renamed)."""
     doc = registry_document(model, git_sha)
-    text = json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    write_text(out, _json(doc))
+    return doc
+
+
+def _json(body: Any) -> str:
+    return json.dumps(body, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def write_text(out: Path, text: str) -> None:
+    """Write a file whole or not at all: a temporary file beside it, renamed."""
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=f".{out.name}.", suffix=".partial")
     try:
@@ -430,24 +455,527 @@ def write_registry(model: ModelVersion, out: Path, git_sha: str) -> dict[str, An
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+def _research(value: Any, p: Path) -> tuple[SeriesDefinition, ...]:
+    """The research definitions a model file's configuration holds, each checked as
+    ``norn series add`` checks one; none when the key is absent."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not value:
+        raise InputError(f"{p}: {RESEARCH_SERIES} is a non-empty list when present")
+    found = tuple(definition_from_dict(v, f"{p}: {RESEARCH_SERIES}") for v in value)
+    for d in found:
+        check_series(d, str(p))
+    return found
+
+
+def _predecessor(value: Any, p: Path) -> Predecessor | None:
+    if value is None:
+        return None
+    keys = {"name", "version", "config_hash"}
+    if (
+        not isinstance(value, dict)
+        or set(value) != keys
+        or not all(isinstance(v, str) for v in value.values())
+    ):
+        raise InputError(
+            f"{p}: predecessor names the name, version and config_hash it was made from"
+        )
+    return Predecessor(value["name"], value["version"], value["config_hash"])
+
+
+def _status_floor(value: Any, p: Path) -> tuple[tuple[str, Status], ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, dict) or not value:
+        raise InputError(f"{p}: status_floor is a non-empty object of code to status")
+    out: list[tuple[str, Status]] = []
+    for code, status in sorted(value.items()):
+        if status not in STATUSES:
+            raise InputError(f"{p}: status_floor {code}: {status!r} is not a status")
+        out.append((code, status))
+    return tuple(out)
+
+
+# ---------------------------------------------------------------------------------------
+# norn series add (A6-7)
+# ---------------------------------------------------------------------------------------
+
+#: A series code: lower case, digits and underscores, as fafnir's registry takes them.
+CODE = re.compile(r"[a-z][a-z0-9_]{0,62}")
+#: The methods the walk-forward computes, each by the library series that defines how:
+#: what a series ``norn series add`` defines can name (A6-7). A new method is code in
+#: ``norn.volatility`` and the walk-forward, in a release, first.
+METHODS: dict[str, SeriesDefinition] = {d.method: d for d in VOLATILITY_SERIES}
+SERIES_FILE = "series.json"
+SERIES_FILE_VERSION = 1
+
+
+def check_series(d: SeriesDefinition, where: str) -> None:
+    """Refuse (exit 3) a definition the engine cannot compute as it says.
+
+    Only what a run computes is definable: a security-level variance series of one of
+    the walk-forward's methods, with what that method reads and stores. Its horizons are
+    the ones it serves, ascending: any up to the longest derived horizon for EWMA and
+    the GARCH families (derived on read, fafnir ADR 0044), and among HAR's stored ones,
+    its month-end horizons included, for HAR. Its benchmark is a benchmark of the
+    library's, of the same target and level, or none if it is one.
+    """
+
+    def bad(why: str) -> InputError:
+        return InputError(f"{where}: {d.code}: {why}", series=d.code)
+
+    if not CODE.fullmatch(d.code):
+        raise bad("a series code is lower case, digits and _, 63 characters at most")
+    if d.target == "return":
+        planned("VM-A5", "A return series (us_ret_v1)", 19)
+    if d.target != "variance":
+        raise bad(
+            "a realized definition is norn.realized's code and the library's, not a series "
+            "norn series add defines (ADR 0008 decision 3)"
+        )
+    if d.level == "asset_class":
+        planned("VM-A5", "An asset-class series (us_cma_v1)", 21)
+    if d.level != "security":
+        raise bad(
+            "a run walks security-level series only: aggregate series join when it walks "
+            "the aggregates (ADR 0008's amendment of 2026-12-10, point 3)"
+        )
+    template = METHODS.get(d.method)
+    if template is None:
+        raise bad(f"method {d.method!r} is not one the walk-forward computes: {sorted(METHODS)}")
+    engine = (
+        "unit",
+        "cadence",
+        "definition_ref",
+        "reads",
+        "min_history_sessions",
+        "stored_horizons",
+    )
+    for key in engine:
+        if getattr(d, key) != getattr(template, key):
+            raise bad(f"{key} {getattr(d, key)!r} is not what method {d.method} computes")
+    horizons = list(d.horizons)
+    if not horizons or horizons != sorted(set(horizons)):
+        raise bad("horizons are ascending and distinct, one at least")
+    if d.method == "har_rv":
+        if not set(d.horizons) <= set(template.horizons) or not set(
+            template.stored_horizons
+        ) <= set(d.horizons):
+            raise bad(
+                f"HAR serves horizons among {list(template.horizons)}, its stored month-end "
+                f"ones {list(template.stored_horizons)} included"
+            )
+    elif horizons[-1] > WALK_FORWARD_V1.garch.max_derived_horizon:
+        raise bad(f"horizons are derived up to {WALK_FORWARD_V1.garch.max_derived_horizon}")
+    if d.benchmark is not None:
+        bench = SERIES.get(d.benchmark)
+        if (
+            bench is None
+            or bench.benchmark is not None
+            or (bench.target, bench.level) != (d.target, d.level)
+        ):
+            raise bad(
+                f"benchmark {d.benchmark!r} is not a benchmark of the library's of the same "
+                "target and level"
+            )
+
+
+def series_registry(
+    rows: list[dict[str, Any]], git_sha: str, stored: frozenset[str] | set[str] = frozenset()
+) -> dict[str, Any]:
+    """A registry file that names series and no model: syncing it adds or moves only the
+    series it names (fafnir's ``forecast registry sync``). A benchmark may be one of
+    ``stored``, a series fafnir already holds. Refused (exit 4) if fafnir's schema or
+    its stated rules reject it."""
+    doc = {
+        "registry_version": 1,
+        "generated_by": {"tool": "norn", "version": __version__, "git_sha": git_sha},
+        "series": rows,
+        "models": [],
+    }
+    validate_registry(doc)
+    problems = registry_rule_errors(doc, stored)
+    if problems:
+        raise OutputInvariantError(
+            "the registry file breaks rules fafnir's registry sync enforces: "
+            + "; ".join(problems[:5]),
+            errors=problems,
+        )
     return doc
 
 
-def add_series() -> NoReturn:
-    """Planned: norn series add (VM-A6, norn#30)."""
-    planned("VM-A6", "norn series add", 30)
+def add_series(
+    code: str,
+    *,
+    method: str,
+    horizons: tuple[int, ...],
+    name: str,
+    description: str,
+    benchmark: str | None,
+    out_dir: Path,
+    git_sha: str,
+    target: Target = "variance",
+    level: Level = "security",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Define a research series (ADR 0008 decision 8): ``series.json``, its definition,
+    and ``registry.json``, a series-only registry file at ``research``. No model
+    version changes: the series joins one only through ``norn model new --add``."""
+    if code in SERIES:
+        raise InputError(f"{code} is a series the library defines: a code is never reused")
+    template = METHODS.get(method)
+    unit: Unit = "variance_per_session"
+    definition = SeriesDefinition(
+        code=code,
+        name=name,
+        description=description,
+        target=target,
+        level=level,
+        method=method,
+        unit=unit if template is None else template.unit,
+        horizons=tuple(horizons),
+        stored_horizons=() if template is None else template.stored_horizons,
+        cadence="daily",
+        definition_ref="" if template is None else template.definition_ref,
+        definition_version="1",
+        reads=() if template is None else template.reads,
+        min_history_sessions=None if template is None else template.min_history_sessions,
+        benchmark=benchmark,
+    )
+    check_series(definition, "norn series add")
+    doc = series_registry([definition.row("research")], git_sha, set(SERIES))
+    held = out_dir / SERIES_FILE
+    if held.is_file():
+        other = load_series_file(held)
+        if other.code != code:
+            raise InputError(f"{out_dir} holds the definition of {other.code}: give another --out")
+    if not dry_run:
+        body = {"series_file_version": SERIES_FILE_VERSION, **definition.definition()}
+        write_text(held, _json(body))
+        write_text(out_dir / "registry.json", _json(doc))
+    return {
+        "series": code,
+        "series_status": "research",
+        "definition": definition.definition(),
+        "out_dir": str(out_dir),
+        "files": [] if dry_run else [SERIES_FILE, "registry.json"],
+        "dry_run": dry_run,
+    }
 
 
-def retire_series() -> NoReturn:
-    """Planned: norn series retire (VM-A6, norn#30)."""
-    planned("VM-A6", "norn series retire", 30)
+def load_series_file(path: Path) -> SeriesDefinition:
+    """A definition ``norn series add`` wrote (``path`` or ``path/series.json``), checked
+    as it was when written (exit 3 otherwise)."""
+    p = path / SERIES_FILE if path.is_dir() else path
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InputError(f"cannot read the series file {p}: {exc}", path=str(p)) from exc
+    if not isinstance(data, dict) or data.pop("series_file_version", None) != SERIES_FILE_VERSION:
+        raise InputError(f"{p}: not a series file (series_file_version {SERIES_FILE_VERSION})")
+    definition = definition_from_dict(data, str(p))
+    if definition.code in SERIES:
+        if definition != SERIES[definition.code]:
+            raise InputError(f"{p}: {definition.code} is the library's, defined otherwise there")
+    else:
+        check_series(definition, str(p))
+    return definition
 
 
-def new_model() -> NoReturn:
-    """Planned: norn model new (VM-A6, norn#30)."""
-    planned("VM-A6", "norn model new", 30)
+# ---------------------------------------------------------------------------------------
+# norn model new / norn model publish (A6-7)
+# ---------------------------------------------------------------------------------------
 
 
-def publish_model() -> NoReturn:
-    """Planned: norn model publish (VM-A6, norn#30)."""
-    planned("VM-A6", "norn model publish", 30)
+def _parse_set(raw: str, current: Any, key: str) -> Any:
+    """``raw`` as a value of ``current``'s type: a boolean, an integer, a number, a text
+    (a date included), or a list of them, comma-separated."""
+    try:
+        if isinstance(current, bool):
+            return {"true": True, "false": False}[raw.lower()]
+        if isinstance(current, int):
+            return int(raw)
+        if isinstance(current, float):
+            return float(raw)
+        if isinstance(current, str):
+            return raw
+        if isinstance(current, list):
+            if not current:
+                raise UsageError(f"--set {key}: an empty list's element type is not known")
+            parts = [x.strip() for x in raw.split(",")] if raw.strip() else []
+            return [_parse_set(x, current[0], key) for x in parts]
+        if current is None:
+            return json.loads(raw)
+    except (KeyError, ValueError) as exc:
+        raise UsageError(f"--set {key}={raw}: not a {type(current).__name__}") from exc
+    raise UsageError(f"--set {key}: not a setting a value can be given for")
+
+
+def apply_sets(model: ModelVersion, sets: Sequence[str]) -> tuple[Any, dict[str, Any]]:
+    """The configuration with ``SECTION.PARAM=VALUE`` (or a top-level ``PARAM=VALUE``)
+    applied, read back by the configuration's own checks; and what was set."""
+    doc = config_to_dict(model.config)
+    applied: dict[str, Any] = {}
+    for item in sets:
+        key, sep, raw = item.partition("=")
+        if not sep or not key:
+            raise UsageError(f"--set {item!r}: expected PARAM=VALUE")
+        *path, leaf = key.split(".")
+        target: Any = doc
+        for part in path:
+            if not isinstance(target, dict) or not isinstance(target.get(part), dict):
+                raise UsageError(f"--set {key}: {part!r} is not a section of the configuration")
+            target = target[part]
+        if leaf not in target or isinstance(target[leaf], dict):
+            raise UsageError(f"--set {key}: not a setting of the configuration")
+        target[leaf] = _parse_set(raw, target[leaf], key)
+        applied[key] = target[leaf]
+    try:
+        config = config_from_dict(doc)
+    except InputError as exc:
+        raise UsageError(f"--set: {exc.message}", **exc.context) from exc
+    return config, applied
+
+
+def new_model(
+    source: ModelVersion,
+    *,
+    version: str,
+    out: Path,
+    name: str | None = None,
+    add: Sequence[str] = (),
+    remove: Sequence[str] = (),
+    sets: Sequence[str] = (),
+) -> tuple[ModelVersion, dict[str, Any]]:
+    """A new draft version from ``source`` (ADR 0008 decisions 5 and 8), not written.
+
+    ``add`` names series files ``norn series add`` wrote, or library codes; ``remove``
+    codes. Refused: the source's name and version (a version is never edited), an
+    output file holding a published version or another version, a series named twice
+    or not in the source, removing a benchmark a remaining series is scored against,
+    an added series whose benchmark is not in the version or whose method another
+    series computes (the walk-forward computes each method once), and a configuration
+    identical to the source's (the same model document is the same version)."""
+    new_name = name or source.name
+    if (new_name, version) == (source.name, source.version):
+        raise InputError(
+            f"{source.spec} is the version this is made from: a model version is never "
+            "edited; give a new --version"
+        )
+    if out.exists():
+        held = load_model_file(out)
+        if held.status != "draft":
+            raise InputError(f"{out} holds a published model version: it is never rewritten")
+        if (held.name, held.version) != (new_name, version):
+            raise InputError(f"{out} holds {held.spec}, not {new_name}@{version}")
+    codes = [s.code for s in source.series]
+    for code in remove:
+        if code not in codes:
+            raise InputError(f"--remove {code}: not a series of {source.spec}")
+    if len(set(remove)) != len(remove):
+        raise UsageError("--remove names a series twice")
+    kept = [s for s in source.series if s.code not in remove]
+    definitions = {s.code: definition_of(source, s.code) for s in kept}
+    for s in kept:
+        bench = definitions[s.code].benchmark
+        if bench in remove:
+            raise InputError(
+                f"--remove {bench}: {s.code} is scored against it (ADR 0003 decision 5); "
+                f"remove {s.code} too, or keep its benchmark"
+            )
+    added: list[SeriesDefinition] = []
+    for item in add:
+        d = SERIES[item] if item in SERIES else load_series_file(Path(item))
+        if d.code in definitions:
+            raise InputError(f"--add {item}: {d.code} is already in the version")
+        definitions[d.code] = d
+        added.append(d)
+    methods: dict[str, str] = {}
+    for code, d in definitions.items():
+        if d.method in methods:
+            raise InputError(
+                f"{code} and {methods[d.method]} are both method {d.method}: the walk-forward "
+                "computes each method once in a version; --remove one"
+            )
+        methods[d.method] = code
+        if d.benchmark is not None and d.benchmark not in definitions:
+            raise InputError(f"{code} is scored against {d.benchmark}, which the version lacks")
+    config, applied = apply_sets(source, sets)
+    roles = [(s.code, s.role, s.definition_version) for s in kept]
+    roles += [
+        (d.code, "challenger" if d.benchmark else "benchmark", d.definition_version) for d in added
+    ]
+    refs = [SeriesRef(c, r, i, v) for i, (c, r, v) in enumerate(roles)]
+    research = tuple(d for c, d in sorted(definitions.items()) if c not in SERIES)
+    floor: dict[str, Status] = {}
+    for ref in source.series:
+        if ref.code in definitions:
+            status = series_status(source, ref)
+            if _rank(status) > _rank("candidate"):
+                floor[ref.code] = status
+    if _rank(realized_status(source)) > _rank("research"):
+        floor[REALIZED_FLOOR] = realized_status(source)
+    made = ModelVersion(
+        name=new_name,
+        version=version,
+        model_family=source.model_family,
+        status="draft",
+        config=config,
+        series=tuple(refs),
+        research=research,
+        predecessor=Predecessor(source.name, source.version, source.checked()),
+        status_floor=tuple(sorted(floor.items())),
+    )
+    if made.computed_hash() == source.computed_hash():
+        raise InputError(
+            f"{made.spec}'s model document is {source.spec}'s with another name or version "
+            "only: the same configuration and series are the same model version"
+            if new_name == source.name
+            else f"{made.spec} changes nothing of {source.spec} but its name"
+        )
+    return made, {
+        "model": made.spec,
+        "model_status": "draft",
+        "config_hash": made.computed_hash(),
+        "predecessor": made.predecessor.as_dict() if made.predecessor else None,
+        "added": [d.code for d in added],
+        "removed": list(remove),
+        "set": applied,
+        "series": [r.code for r in made.series],
+        "research_series": [d.code for d in made.research],
+        "out": str(out),
+    }
+
+
+def write_model(model: ModelVersion, out: Path, registry_out: Path, git_sha: str) -> dict[str, Any]:
+    """Write a model file and its registry file; the registry file is built and checked
+    first, so neither is written unless both can be."""
+    doc = registry_document(model, git_sha)
+    write_text(out, model_file_text(model))
+    write_text(registry_out, _json(doc))
+    return doc
+
+
+def publish_model(path: Path, *, dry_run: bool) -> dict[str, Any]:
+    """Mark a draft model file ``published`` (ADR 0008 decision 5): the owner's decision.
+
+    Only its status changes, and it carries its hash from then on; a published file is
+    never rewritten. Refused: a version already published, and a version with research
+    series. A published version runs nightly from the released norn, so every series it
+    names is the library's, reviewed and released, first: the definition moves into
+    ``norn.library`` and the version is made again from it."""
+    model = load_model_file(path)
+    if model.status == "published":
+        raise InputError(f"{path} is published: a published model file is never rewritten")
+    if model.research:
+        names = ", ".join(d.code for d in model.research)
+        raise InputError(
+            f"{model.spec} names research series ({names}): move each definition into "
+            "norn.library in a release, then make the version again (norn model new) "
+            "naming the library's series"
+        )
+    published = ModelVersion(
+        name=model.name,
+        version=model.version,
+        model_family=model.model_family,
+        status="published",
+        config=model.config,
+        series=model.series,
+        published_hash=model.computed_hash(),
+        predecessor=model.predecessor,
+        status_floor=model.status_floor,
+    )
+    if not dry_run:
+        write_text(path, model_file_text(published))
+    return {
+        "model": published.spec,
+        "model_status": "published",
+        "config_hash": published.computed_hash(),
+        "out": str(path),
+        "dry_run": dry_run,
+    }
+
+
+# ---------------------------------------------------------------------------------------
+# norn series retire (A6-7)
+# ---------------------------------------------------------------------------------------
+
+#: What a purge is, for ``norn series retire --purge`` (ADR 0008 decision 10).
+PURGE_REFUSAL = (
+    "norn never purges (ADR 0008 decision 10): retirement keeps the row, its history and "
+    "its lineage. Removing a model version's security-level files is fafnir's operator "
+    "act, fafnir forecast purge --model M --version V: its --dry-run, then --yes, once the "
+    "owner has confirmed the version is no longer retained"
+)
+
+
+def retire_series(
+    code: str,
+    *,
+    registry_path: Path,
+    status: str,
+    production: ModelVersion,
+    git_sha: str,
+    replacement: ModelVersion | None = None,
+) -> dict[str, Any]:
+    """The series-only registry file that soft-retires ``code`` (ADR 0008 decision 9):
+    its row from ``registry_path`` at ``deprecated`` or ``retired``; lineage kept.
+
+    A series ``production`` names is refused unless ``replacement`` is a version made
+    from ``production`` without it, and then only to ``deprecated``: it is retired once
+    the replacement is production. A status moves only forward."""
+    if status not in ("deprecated", "retired"):
+        raise UsageError(f"--status {status!r}: deprecated or retired")
+    target: Status = "deprecated" if status == "deprecated" else "retired"
+    in_production = code in {s.code for s in production.series}
+    if in_production:
+        if replacement is None:
+            raise InputError(
+                f"{code} is in the production version {production.spec}: retiring it needs a "
+                "version without it (norn model new --remove), given with --replacement-model"
+            )
+        if code in {s.code for s in replacement.series}:
+            raise InputError(f"the replacement {replacement.spec} still names {code}")
+        made_from = replacement.predecessor
+        if made_from is None or (made_from.name, made_from.version, made_from.config_hash) != (
+            production.name,
+            production.version,
+            production.checked(),
+        ):
+            raise InputError(
+                f"the replacement {replacement.spec} was not made from the production "
+                f"version {production.spec}"
+            )
+        if target != "deprecated":
+            raise InputError(
+                f"{code} is in the production version: it is deprecated until the "
+                "replacement is production, and retired then"
+            )
+    try:
+        doc = json.loads(registry_path.read_text(encoding="utf-8"))
+        rows = list(doc["series"])
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise InputError(f"cannot read the registry file {registry_path}: {exc}") from exc
+    found = [r for r in rows if isinstance(r, dict) and r.get("code") == code]
+    if not found:
+        raise InputError(f"{registry_path} has no row for {code}")
+    row = dict(found[0])
+    was = row.get("status")
+    if was not in STATUSES:
+        raise InputError(f"{registry_path}: {code}'s status {was!r} is not a status")
+    if _rank(target) <= _rank(was):
+        raise InputError(f"{code} is {was}: a status moves only forward, {' → '.join(STATUSES)}")
+    row["status"] = target
+    stored = set(SERIES) | {r.get("code") for r in rows if isinstance(r, dict)}
+    out = series_registry([row], git_sha, {c for c in stored if isinstance(c, str)})
+    return {
+        "series": code,
+        "series_status_was": was,
+        "series_status": target,
+        "in_production_version": in_production,
+        "replacement_model": None if replacement is None else replacement.spec,
+        "registry": out,
+        "purge": "not norn's: " + PURGE_REFUSAL.split(": ", 1)[1],
+    }
