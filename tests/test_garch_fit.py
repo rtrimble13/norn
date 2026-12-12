@@ -276,3 +276,127 @@ def test_fits_are_byte_identical_across_runs_and_processes() -> None:
 def test_garch_config_refuses_a_backcast_arch_does_not_use() -> None:
     with pytest.raises(ValueError, match="backcast must be arch's"):
         dataclasses.replace(GARCH_V1, backcast_tau=50)
+
+
+# ---------------------------------------------------------------------------------------
+# A4-18 (norn#69): fits that do not turn on the optimizer's arithmetic (methodology §6.3,
+# §6.7). scripts/fit_stability.py measures the same on the golden fixture's fits.
+# ---------------------------------------------------------------------------------------
+
+#: Nearly Normal innovations: the likelihood is flat in ν, as it is for many large caps.
+FLAT_NU_TRUTH = Truth(3e-4, 4e-6, 0.06, 0.0, 0.92, 200.0, None)
+#: arch 9.0.0 with SciPy's defaults (ftol 1e-6, a gradient step of √eps), as before A4-18.
+SCIPY_DEFAULTS = dataclasses.replace(
+    GARCH_V1, fit_ftol=1e-6, fit_refine_ftol=1e-6, fit_grad_step=2.0**-26
+)
+
+
+def test_a_likelihood_flat_in_nu_is_fitted_to_its_maximum() -> None:
+    """With SciPy's √eps gradient step the gradient in ν is rounding noise, and SLSQP
+    stops short of the maximum (here at ν ≈ 84, 0.03 below it); norn's settings reach it,
+    and a rounding-level change to the returns moves σ_{t+1|t} by far less than 1e-4."""
+    x = _x(FLAT_NU_TRUTH, 1500, 7)
+    before = _fit(g.Family.GARCH_T, x, SCIPY_DEFAULTS)
+    after = _fit(g.Family.GARCH_T, x)
+    assert isinstance(before, g.AcceptedFit) and isinstance(after, g.AcceptedFit)
+    assert after.loglik > before.loglik + 0.02
+    rng = np.random.default_rng(7)
+    moved = _fit(g.Family.GARCH_T, x * (1.0 + 2.0**-50 * rng.uniform(-1.0, 1.0, x.size)))
+    assert isinstance(moved, g.AcceptedFit)
+    assert abs(math.sqrt(moved.state / after.state) - 1.0) < 1e-4
+
+
+def _params(**change: float) -> g.GarchParams:
+    base = g.GarchParams(
+        family=g.Family.GJR_SKEWT,
+        mu=0.0,
+        omega=2e-6,
+        alpha=0.05,
+        gamma=0.05,
+        beta=0.9,
+        nu=8.0,
+        skew_lambda=-0.1,
+        kappa=0.5,
+    )
+    return dataclasses.replace(base, **change)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"alpha": -1e-9}, {"beta": -1e-9}, {"gamma": -0.05 - 1e-9}, {"gamma": -0.05 - 1e-17}],
+)
+def test_arch_constraints_are_held_to_constraint_tol_and_projected(change: dict) -> None:
+    """§6.7: SLSQP returns a boundary solution a rounding error either side of it; within
+    `constraint_tol` it is on the boundary, and the filter sees it there."""
+    p = _params(**change)
+    assert g._bound_violation(p, GARCH_V1) is None
+    q = g._project(p)
+    assert q.alpha >= 0.0 and q.beta >= 0.0 and q.alpha + q.gamma >= 0.0
+    assert max(abs(q.alpha - p.alpha), abs(q.beta - p.beta), abs(q.gamma - p.gamma)) <= 1e-9
+    assert g._project(_params()) == _params()
+
+
+@pytest.mark.parametrize("change", [{"alpha": -2e-6}, {"beta": -2e-6}, {"gamma": -0.05 - 2e-6}])
+def test_arch_constraints_beyond_constraint_tol_are_bound(change: dict) -> None:
+    detail = g._bound_violation(_params(**change), GARCH_V1)
+    assert detail is not None and "by more than constraint_tol" in detail
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"alpha": 0.0, "gamma": 0.0},  # GARCH-t's α̂ = 0
+        {"alpha": 5e-5, "gamma": -5e-5},  # GJR: neither shock moves the variance
+        {"alpha": 0.0, "gamma": 9e-5},
+    ],
+)
+def test_no_arch_response_is_bound(change: dict) -> None:
+    """§6.7: with max(α̂, α̂ + γ̂) below `alpha_min_accept` the variance is the backcast's
+    deterministic decay, β is not identified, and the fit's outcome is the optimizer's."""
+    detail = g._bound_violation(_params(**change), GARCH_V1)
+    assert detail is not None and detail.startswith("no ARCH response")
+    assert g._bound_violation(_params(alpha=0.0, gamma=1e-4), GARCH_V1) is None
+
+
+@pytest.mark.parametrize("margin, accepted", [(0.5, False), (2.0, True)])
+def test_persistence_within_constraint_tol_of_one_is_nonstationary(
+    margin: float, accepted: bool, series: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§6.7: arch's α + ½γ + β ≤ 1 is held to about 1e-7, so φ within `constraint_tol` of
+    1 is on that boundary: nonstationary, whichever side of 1 the rounding put it."""
+    x = series[g.Family.GJR_SKEWT]
+    fitted = _fit(g.Family.GJR_SKEWT, x)
+    assert isinstance(fitted, g.AcceptedFit)
+    p = fitted.params
+    target = 1.0 - margin * GARCH_V1.constraint_tol
+    kappa = (target - p.alpha - p.beta) / p.gamma
+    monkeypatch.setattr(g, "skewt_kappa", lambda nu, zeta, tol: kappa)
+    result = _fit(g.Family.GJR_SKEWT, x)
+    assert isinstance(result, g.AcceptedFit) is accepted
+    if not accepted:
+        assert isinstance(result, g.RejectedFit)
+        assert result.reason is FallbackReason.NONSTATIONARY
+
+
+def test_the_refining_fit_starts_where_arch_accepts_a_start(series: dict) -> None:
+    """A solution a rounding error outside arch's constraints is put back on them before
+    the refining fit starts from it: arch would otherwise start from its own values."""
+    y = GARCH_V1.fit_scale * series[g.Family.GJR_SKEWT]
+    model = g._arch_model(g.Family.GJR_SKEWT, y)
+    result = g._arch_fit(model, None, GARCH_V1.fit_ftol, GARCH_V1)
+    raw = np.asarray(result.params, dtype=np.float64).copy()
+    # mu, omega, alpha, gamma, beta, eta, lambda: alpha + gamma and the sum just outside
+    raw[2], raw[3] = 0.04, -0.04 - 1e-15
+    raw[4] = 1.0 - raw[2] - 0.5 * raw[3] + 1e-15
+
+    class Outside:
+        params = raw
+        model = result.model
+        resid = result.resid
+        std_resid = result.std_resid
+
+    start = g._feasible_start(Outside())
+    assert start[2] + start[3] >= 0.0 and start[2] + 0.5 * start[3] + start[4] <= 1.0
+    g._arch_fit(model, start, GARCH_V1.fit_refine_ftol, GARCH_V1)  # arch accepts it
+    with pytest.raises(UnknownFitFailure, match="refused the restart"):
+        g._arch_fit(model, raw, GARCH_V1.fit_refine_ftol, GARCH_V1)
