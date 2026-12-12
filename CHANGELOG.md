@@ -25,8 +25,8 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
     β is not identified.
   - `scripts/fit_stability.py` refits every golden fixture fit with its returns
     perturbed at the rounding level: no outcome changes and no forecast (σ, √V(21), 1%
-    VaR and ES) moves by more than 10⁻³ relative; the largest is 3.3·10⁻⁴ over four
-    seeds. On the fixture `bound` fallback rows go from 504 to 668. A fit costs about
+    VaR and ES) moves by more than 10⁻³ relative; the largest is 3.3·10⁻⁴ over five
+    seeds (0 to 4). On the fixture `bound` fallback rows go from 504 to 668. A fit costs about
     38% more.
   - The arima-garch cross-check passes; the golden expected outputs are made again.
 
