@@ -53,7 +53,16 @@ def test_source_metadata_and_installed_command_agree_on_the_version() -> None:
 
 
 #: The commands built so far; the rest of ADR 0009's are planned.
-BUILT_COMMANDS = {"registry export", "compute", "backfill", "run reproduce"}
+BUILT_COMMANDS = {
+    "registry export",
+    "compute",
+    "backfill",
+    "run reproduce",
+    "series add",
+    "series retire",
+    "model new",
+    "model publish",
+}
 
 
 def _commands(parser: object) -> set[str]:

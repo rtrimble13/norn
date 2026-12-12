@@ -221,7 +221,11 @@ One test per CLI command for its JSON shape and exit codes. The lifecycle comman
 tested for what could silently change a number: a research series moving the
 production hash, a predecessor model file rewritten, a published version edited, a
 benchmark removed while a challenger depends on it, a production series retired
-without a replacement. One test that `norn.evaluation.generic` imports nothing else
+without a replacement. Each of those is refused in `tests/test_lifecycle.py` (A6-7),
+with: a research definition outside the hash (two definitions under one code must be
+two hashes), two series of one method in a version, a draft's registry file moving a
+status back, a published file rewritten, and a draft's research series computed under
+its own code. One test that `norn.evaluation.generic` imports nothing else
 from norn. One test that only `norn.data` imports `duk`.
 
 ## What norn does not write

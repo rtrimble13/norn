@@ -183,3 +183,90 @@ raises `NotImplementedError` naming A5-1 (norn#19) and A5-3 (norn#21).
    present, `config_hash` the hash of the model's document). `generated_by` names
    norn's version and commit: the commit is `NORN_GIT_SHA` where norn is installed
    without a checkout, else the checkout's `HEAD`.
+
+## Amendment (VM-A6, A6-7, 2026-12-12): the lifecycle commands as built
+
+`norn series add`, `norn series retire`, `norn model new` and `norn model publish` are
+`norn.library`'s `add_series`, `retire_series`, `new_model` and `publish_model`. Building
+them settled what follows, as fu's amendment of ADR 0009 settled the same for factors.
+
+1. **norn writes files; fafnir holds the states.** Each command writes a registry file
+   (`registry_version` 1, the vendored schema) that the operator applies with `fafnir
+   forecast registry sync`. A file that names series and no model (`series add`,
+   `series retire`) changes no model version: the sync adds or moves only the series
+   it names. A benchmark such a file names may be one fafnir already holds, as the
+   schema's description allows: the library's series, which every registry export
+   writes, or a series of the registry file `series retire` was given.
+2. **What a series can be is what a run computes** (decision 2, made precise). `norn
+   series add CODE --method M --horizons H --name N --description D [--benchmark B]`
+   defines a security-level variance series of one of the walk-forward's methods
+   (`ewma`, `garch_t`, `gjr_skewt`, `har_rv`). What the method reads, stores and needs
+   (its reads, stored horizons, minimum history, unit and the module that defines it)
+   is the method's, copied from the library series of that method, and a series file
+   that states otherwise is refused (exit 3). Its horizons are the ones it serves: any
+   up to the 252 sessions EWMA and the GARCH families derive on read, and for HAR
+   among its stored horizons, the month-end ones included. Its benchmark is a library
+   benchmark of the same target and level. A new method is code first, in a release.
+   - A code the library defines is never reused (exit 3).
+   - A return series is VM-A5's, and so is an asset-class series: refused with
+     `NotImplementedError` naming them.
+   - An aggregate series waits for a run that walks the aggregates (the A6-6
+     amendment, point 3).
+   - A realized definition is `norn.realized`'s code and the library's, and is not
+     defined this way.
+
+   The command writes `series.json`, the definition, and `registry.json`, the series
+   at `research`. The production version and its hash do not move.
+3. **A draft holds its research series' definitions in its configuration.**
+   - `norn model new --from NAME@VERSION|FILE --version V [--name N] [--add DIR|CODE]
+     [--remove CODE] [--set SECTION.PARAM=VALUE] --out F` writes the draft's model file
+     and its registry file (`F.registry.json`, or `--registry-out`).
+   - A series the library does not define is written into the configuration under
+     `research_series`, its definition whole. So it is in the model document and in
+     its hash: two definitions under one code are two hashes. The key is written only
+     when there are any, so no other version's document or hash changed.
+   - A run reads a series' method from the version's definitions first
+     (`norn.library.definition_of`), and its columns are named by its code.
+4. **What `model new` refuses.**
+   - **The source's name and version.** A version is never edited, and the source is
+     only read.
+   - **An output file that holds a published version, or another version.**
+   - **Removing a benchmark that a remaining series is scored against**, and an added
+     series whose benchmark the version lacks.
+   - **Two series of one method.** The walk-forward computes each method once in a
+     version, so a second GARCH-t definition replaces the first (`--remove` it). The
+     engine could compute both only with a change to its own shape, which is not this
+     command's.
+   - **A configuration identical to the source's.** The same model document is the
+     same version.
+   - **A bad `--set`** (exit 2). `--set` changes the configuration as the document
+     holds it, by section, and the configuration's own checks read it back. So the
+     numbers sections share must be set in each, together.
+5. **A status never moves back.** fafnir's sync refuses a file that would move one, so
+   a draft made from a published version records the statuses its series and the
+   realized definitions reached there (`status_floor`), with the version it was made
+   from (`predecessor`). Its registry file writes each status at no less. Neither key is
+   in the hash, and neither is written for a version with nothing to record, so the
+   model files A6-6 wrote read as before (`model_file_version` 1). A status moved since
+   by `series retire` is fafnir's to hold; a sync that would move it back refuses, by
+   name.
+6. **`norn model publish FILE` requires `--yes` or `--dry-run`** (exit 2 otherwise):
+   publishing is the owner's decision. Only the file's status changes, and the file
+   carries its hash from then on.
+   - A published file is never rewritten. Publishing it again, or a `model new` whose
+     `--out` names it, is refused (exit 3).
+   - A version with research series is refused. A published version runs nightly from
+     the released norn, so its series are the library's, reviewed and released first:
+     the definition moves into `norn.library` and the version is made again from it.
+     The same rule binds fu's research descriptor modules.
+   - The registry file that tells fafnir is `norn registry export --model-file FILE`.
+7. **`norn series retire CODE --registry F --status deprecated|retired
+   --production-model M [--replacement-model F] [--out F]`** writes the series' row
+   from `F` at its new status, and prints the file without `--out`.
+   - **A series the production version names** needs a replacement made from
+     production without it (its `predecessor` is production's name, version and hash).
+     It can then only be `deprecated`, and it is `retired` once the replacement is
+     production (decision 9).
+   - **A status moves only forward**, and a series already at the status asked is
+     refused.
+   - **`--purge` exits 2** and names `fafnir forecast purge` (decision 10).

@@ -7,6 +7,39 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-12
+
+- The lifecycle commands (roadmap milestone VM-A6, issue A6-7, norn#30), as ADR 0008's
+  amendment of 2026-12-12 records. Each takes `--dry-run`.
+  - `norn series add CODE --method M --horizons H --name N --description D
+    [--benchmark B] --out DIR` defines a research series: a security-level variance
+    series of one of the walk-forward's methods, with its own code, served horizons
+    and benchmark. It writes `series.json` and a registry file naming only the series,
+    at `research`. A reused code, an unknown method, horizons the method cannot serve
+    and a benchmark that is not the library's are refused. Return and asset-class
+    series wait on VM-A5, and aggregate series on a run that walks the aggregates.
+  - `norn model new --from NAME@VERSION|FILE --version V [--add DIR|CODE] [--remove
+    CODE] [--set SECTION.PARAM=VALUE] --out F` writes a draft model file and its
+    registry file, and never writes its source. A research series' definition is in
+    the draft's configuration, so in its hash. Refused: the source's version, a
+    published or other version at `--out`, removing a benchmark a remaining series is
+    scored against, two series of one method (the walk-forward computes each once), and
+    a configuration identical to the source's. A draft made from a published version
+    records the statuses its series reached there, so its registry file never moves
+    one back, which fafnir's sync refuses.
+  - `norn model publish FILE` requires `--yes` (the owner's decision) or `--dry-run`. A
+    published file is never rewritten, and a version with a research series is not
+    published until its definition is the library's.
+  - `norn series retire CODE --registry F --status deprecated|retired
+    --production-model M [--replacement-model F] [--out F]` writes the series' row at
+    its new status. A series of the production version is only deprecated, and only
+    with a replacement made from production without it. A status moves only forward,
+    and `--purge` exits 2 naming `fafnir forecast purge`.
+  - A run computes a draft's research series under its own code (`norn compute
+    --model-file`).
+- Model files may carry `predecessor` and `status_floor` (A6-7); neither is in the
+  hash, and files without them read as before.
+
 ## [0.16.0] - 2026-12-12
 
 - `norn run reproduce MANIFEST` (roadmap milestone VM-A6, issue A6-5, norn#28), as ADR

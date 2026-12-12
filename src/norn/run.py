@@ -571,7 +571,9 @@ def _model_run(
     anchors = W.long_run_anchors(source, start, end, ids, config, batch_size, reads)
     release()
 
-    series = tuple(A.SeriesMethod(s.code, _method(L.SERIES[s.code].method)) for s in model.series)
+    series = tuple(
+        A.SeriesMethod(s.code, _method(L.definition_of(model, s.code).method)) for s in model.series
+    )
     jobs = []
     for batch, packed in zip(batches(ids, batch_size), given, strict=True):
         jobs.append(

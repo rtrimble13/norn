@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from functools import cache
 from importlib import resources
 from typing import Any
@@ -141,18 +141,21 @@ def _refuse_if_invalid(document: Any, schema: Mapping[str, Any], what: str) -> N
         )
 
 
-def registry_rule_errors(document: Mapping[str, Any]) -> list[str]:
+def registry_rule_errors(document: Mapping[str, Any], stored: Collection[str] = ()) -> list[str]:
     """The rules a registry file must meet that the schema cannot state, as fafnir's
     registry sync enforces them (the schema's description): codes unique; horizons
     ascending, stored horizons among them; a model's series positions exactly 0 to n-1;
-    every series a model names in the file; every benchmark a series in the file; and
-    each model's ``config_hash`` the hash of its document. Empty when it meets them."""
+    every series a model names in the file; every benchmark a series in the file or one
+    of ``stored``, the series a file that names no model may take as already stored
+    (A6-7); and each model's ``config_hash`` the hash of its document. Empty when it
+    meets them."""
     problems: list[str] = []
     series = list(document.get("series") or [])
     codes = [s["code"] for s in series]
     if len(set(codes)) != len(codes):
         problems.append("a series code appears twice")
     known = set(codes)
+    referable = known | set(stored)
     for s in series:
         horizons = list(s.get("horizons") or [])
         if horizons != sorted(set(horizons)):
@@ -160,7 +163,7 @@ def registry_rule_errors(document: Mapping[str, Any]) -> list[str]:
         stored = list(s.get("stored_horizons") or [])
         if stored != sorted(set(stored)) or not set(stored) <= set(horizons):
             problems.append(f"{s['code']}: stored_horizons must be ascending, among horizons")
-        if s.get("benchmark") is not None and s["benchmark"] not in known:
+        if s.get("benchmark") is not None and s["benchmark"] not in referable:
             problems.append(f"{s['code']}: its benchmark {s['benchmark']} is not in the file")
     for m in document.get("models") or []:
         spec = f"{m['name']}@{m['version']}"

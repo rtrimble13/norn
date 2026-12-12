@@ -670,10 +670,154 @@ def config_from_dict(data: Any) -> WalkForwardConfig:
 ModelFamily = Literal["volatility", "return", "cma"]
 ModelStatus = Literal["draft", "published"]
 Role = Literal["benchmark", "challenger"]
+Target = Literal["variance", "return", "realized"]
+Level = Literal["security", "aggregate", "asset_class"]
+Unit = Literal["log_return", "variance_per_session"]
+Status = Literal["research", "candidate", "active", "deprecated", "retired"]
+#: A series' statuses in the only order fafnir's registry sync lets them move.
+STATUSES: tuple[Status, ...] = ("research", "candidate", "active", "deprecated", "retired")
 
 #: A model version's name, ``NAME@VERSION`` (ADR 0008 decision 1).
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,62}")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
+
+
+@dataclass(frozen=True)
+class SeriesDefinition:
+    """One series as fafnir's registry holds it (its ``series`` row), status aside."""
+
+    code: str
+    name: str
+    description: str
+    target: Target
+    level: Level
+    method: str
+    unit: Unit
+    horizons: tuple[int, ...]
+    stored_horizons: tuple[int, ...]
+    cadence: Literal["daily", "month_end"]
+    definition_ref: str
+    definition_version: str
+    reads: tuple[str, ...]
+    min_history_sessions: int | None
+    benchmark: str | None
+
+    def definition(self) -> dict[str, Any]:
+        """The registry row without its status: what the series is."""
+        return {
+            "code": self.code,
+            "name": self.name,
+            "description": self.description,
+            "target": self.target,
+            "level": self.level,
+            "method": self.method,
+            "unit": self.unit,
+            "horizons": list(self.horizons),
+            "stored_horizons": list(self.stored_horizons),
+            "cadence": self.cadence,
+            "definition_ref": self.definition_ref,
+            "definition_version": self.definition_version,
+            "inputs": {"reads": list(self.reads)},
+            "min_history_sessions": self.min_history_sessions,
+            "benchmark": self.benchmark,
+            "fu_model_ref": None,
+            "first_origin": None,
+        }
+
+    def row(self, status: Status) -> dict[str, Any]:
+        """The registry row at ``status``."""
+        return {**self.definition(), "status": status}
+
+
+_DEFINITION_KEYS = frozenset(
+    (
+        "code", "name", "description", "target", "level", "method", "unit", "horizons",
+        "stored_horizons", "cadence", "definition_ref", "definition_version", "inputs",
+        "min_history_sessions", "benchmark", "fu_model_ref", "first_origin",
+    )
+)  # fmt: skip
+
+
+def definition_from_dict(data: Any, where: str) -> SeriesDefinition:
+    """A series definition as :meth:`SeriesDefinition.definition` writes it, read
+    strictly: every key, no other, each of its type (exit 3 otherwise)."""
+
+    def bad(why: str) -> InputError:
+        return InputError(f"{where}: {why}", path=where)
+
+    if not isinstance(data, dict) or set(data) != _DEFINITION_KEYS:
+        got = sorted(data) if isinstance(data, dict) else type(data).__name__
+        raise bad(f"a series definition has the keys {sorted(_DEFINITION_KEYS)}, not {got}")
+    texts = ("code", "name", "description", "method", "definition_ref", "definition_version")
+    for key in texts:
+        if not isinstance(data[key], str) or not data[key]:
+            raise bad(f"{key} must be a non-empty string")
+    choices: dict[str, tuple[str, ...]] = {
+        "target": get_args(Target),
+        "level": get_args(Level),
+        "unit": get_args(Unit),
+        "cadence": ("daily", "month_end"),
+    }
+    for key, allowed in choices.items():
+        if data[key] not in allowed:
+            raise bad(f"{key} {data[key]!r} is not one of {list(allowed)}")
+    ints = ("horizons", "stored_horizons")
+    for key in ints:
+        v = data[key]
+        if not isinstance(v, list) or not all(type(h) is int and h > 0 for h in v):
+            raise bad(f"{key} must be a list of positive integers")
+    reads = data["inputs"]
+    if (
+        not isinstance(reads, dict)
+        or set(reads) != {"reads"}
+        or not isinstance(reads["reads"], list)
+        or not all(isinstance(r, str) for r in reads["reads"])
+    ):
+        raise bad('inputs must be {"reads": [names]}')
+    history = data["min_history_sessions"]
+    if history is not None and (type(history) is not int or history < 0):
+        raise bad("min_history_sessions must be null or a non-negative integer")
+    if data["benchmark"] is not None and not isinstance(data["benchmark"], str):
+        raise bad("benchmark must be null or a series code")
+    if data["fu_model_ref"] is not None or data["first_origin"] is not None:
+        raise bad("fu_model_ref is Phase B's and first_origin is fafnir's: both null")
+    return SeriesDefinition(
+        code=data["code"],
+        name=data["name"],
+        description=data["description"],
+        target=data["target"],
+        level=data["level"],
+        method=data["method"],
+        unit=data["unit"],
+        horizons=tuple(data["horizons"]),
+        stored_horizons=tuple(data["stored_horizons"]),
+        cadence=data["cadence"],
+        definition_ref=data["definition_ref"],
+        definition_version=data["definition_version"],
+        reads=tuple(reads["reads"]),
+        min_history_sessions=history,
+        benchmark=data["benchmark"],
+    )
+
+
+@dataclass(frozen=True)
+class Predecessor:
+    """The version a version was made from (``norn model new``)."""
+
+    name: str
+    version: str
+    config_hash: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"name": self.name, "version": self.version, "config_hash": self.config_hash}
+
+
+#: The key of the model document's configuration that holds the definitions of the
+#: version's research series: series the library does not define (A6-7). Written only
+#: when there are any, so no other version's document, nor its hash, changes.
+RESEARCH_SERIES = "research_series"
+#: The status floor's entry for the realized definitions.
+REALIZED_FLOOR = "*realized"
 
 
 @dataclass(frozen=True)
@@ -704,6 +848,16 @@ class ModelVersion:
     config: WalkForwardConfig
     series: tuple[SeriesRef, ...]
     published_hash: str | None = None
+    #: The definitions of the series ``norn series add`` defined and the library does
+    #: not (A6-7): in the configuration, so in the hash. Never in a published version.
+    research: tuple[SeriesDefinition, ...] = ()
+    #: The version this one was made from, for a version ``norn model new`` made.
+    predecessor: Predecessor | None = None
+    #: The statuses its series reached through the versions before it, where they are
+    #: past what this version alone gives them: a registry file never moves one back.
+    #: ``(code, status)`` in code order; the code ``*realized`` stands for the realized
+    #: definitions.
+    status_floor: tuple[tuple[str, Status], ...] = ()
 
     def __post_init__(self) -> None:
         problems: list[str] = []
@@ -719,6 +873,15 @@ class ModelVersion:
             problems.append("a model version computes its benchmark (ADR 0003 decision 5)")
         if (self.status == "published") != (self.published_hash is not None):
             problems.append("a published version carries its hash, and only it")
+        codes = {s.code for s in self.series}
+        research = [d.code for d in self.research]
+        if len(set(research)) != len(research) or not set(research) <= codes:
+            problems.append("a research definition is of a series the version names, once")
+        if self.status == "published" and self.research:
+            problems.append("a published version names only the library's series")
+        floor = [c for c, _ in self.status_floor]
+        if floor != sorted(set(floor)) or not set(floor) <= codes | {REALIZED_FLOOR}:
+            problems.append("a status floor names the version's series, once each, in order")
         if problems:
             raise InputError(f"model {self.name}@{self.version}: " + "; ".join(problems))
 
@@ -737,7 +900,7 @@ class ModelVersion:
             "name": self.name,
             "model_family": self.model_family,
             "start_date": self.start_date.isoformat(),
-            "config": config_to_dict(self.config),
+            "config": self.config_document(),
             "series": [
                 {
                     "code": s.code,
@@ -748,6 +911,15 @@ class ModelVersion:
                 for s in self.series
             ],
         }
+
+    def config_document(self) -> dict[str, Any]:
+        """The configuration as the document holds it: the engine's, and the research
+        series' definitions when the version has any."""
+        config = config_to_dict(self.config)
+        if self.research:
+            ordered = sorted(self.research, key=lambda d: d.code)
+            config[RESEARCH_SERIES] = [d.definition() for d in ordered]
+        return config
 
     def computed_hash(self) -> str:
         """The version's hash, by the one rule (:func:`norn.artifacts.registry.config_hash`)."""
