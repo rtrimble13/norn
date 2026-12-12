@@ -157,7 +157,13 @@ checked value for value against the walk's rows before it is written (A6-2,
 ### 8. Reproduction and determinism
 
 `norn run reproduce` on the fixture's manifest matches the original: identical flags,
-counts, codes and identifiers; floats within 1e-9 relative. Run twice, a command writes
+counts, codes and identifiers; floats within 1e-9 relative. The committed golden runs,
+made by another commit, reproduce with the code reported as changed; a value moved
+beyond the tolerance, a missing value, a flag, a row or a count is a mismatch naming
+its column and key (exit 6); a changed input marker or starting state is named and is
+not one; another model or diagnostics configuration is refused before computing; an
+original whose files are not its manifest's is refused (exit 3); and nothing is
+published (A6-5, `tests/test_reproduce.py`). Run twice, a command writes
 the same run id and identical bytes, in two separate processes and with one worker
 and with four; `arch` fits are byte-identical across processes. A chunked backfill
 equals one run within the reproduction tolerance, and an interrupted one resumes to

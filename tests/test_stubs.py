@@ -23,7 +23,6 @@ STUB_MODULES = [
     "norn.returns",
     "norn.cma",
     "norn.covariance",
-    "norn.reproduce",
     "norn.evaluation.generic",
     "norn.evaluation.model",
 ]
