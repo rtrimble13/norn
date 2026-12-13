@@ -161,3 +161,22 @@ class HarRefusal(StrEnum):
     STALE_INPUT = "stale_input"  # the window holds a stale price run (§3.4)
     NONPOSITIVE_FORECAST = "nonpositive_forecast"  # the forecast is <= 0 or not finite
     LAGS_MISSING = "lags_missing"  # the origin's regressors cannot be formed
+
+
+# ---------------------------------------------------------------------------------------
+# Why a security-return benchmark has no value (VM-A5: A5-1, norn#19; methodology §7).
+# ---------------------------------------------------------------------------------------
+
+
+class ReturnRefusal(StrEnum):
+    """Why a return benchmark is absent at an origin and horizon: a closed list, each
+    counted, never a zero. The first three share their codes with :class:`FallbackReason`.
+    A month a mean or a β cannot use is counted by :class:`RealizedRefusal`'s codes.
+    """
+
+    SHORT_HISTORY = "short_history"  # under 252 sessions, or under 12 valid months
+    NO_PEER = "no_peer"  # no size bucket, or a bucket or cross-section short of peer_min
+    NON_FINITE = "non_finite"  # a degenerate regression, or ln of a non-positive number
+    VARIANCE_MISSING = "variance_missing"  # return_sd_source serves no variance there
+    RATE_MISSING = "rate_missing"  # no DTB3 rate in force on the origin
+    ERP_MISSING = "erp_missing"  # us_cma_v1 gives no ERP at the month-end

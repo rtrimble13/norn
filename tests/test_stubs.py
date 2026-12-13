@@ -20,7 +20,6 @@ ROOT = Path(norn.__file__).parent
 
 #: The module layout of CLAUDE.md ("Where things go"), every module planned until built.
 STUB_MODULES = [
-    "norn.returns",
     "norn.cma",
     "norn.covariance",
     "norn.evaluation.generic",
@@ -135,9 +134,10 @@ def test_unbuilt_artifact_functions_still_raise() -> None:
         fixed_schema("asset_class_covariance")
 
 
-@pytest.mark.parametrize(("spec", "issue"), [("us_ret_v1@1", 19), ("us_cma_v1@1", 21)])
+@pytest.mark.parametrize(("spec", "issue"), [("us_ret_v1@1", 21), ("us_cma_v1@1", 21)])
 def test_unbuilt_model_names_still_raise(spec: str, issue: int) -> None:
-    """ADR 0008's return and CMA models wait on VM-A5: no stand-in configuration."""
+    """ADR 0008's return and CMA models wait on VM-A5: no stand-in configuration. The
+    return benchmarks are built (A5-1); their model reads us_cma_v1's ERP (A5-3)."""
     from norn.model import resolve_model
 
     with pytest.raises(NotImplementedError, match=rf"milestone VM-A5 \(norn#{issue}"):

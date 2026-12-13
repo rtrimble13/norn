@@ -33,7 +33,7 @@ same pull request that settles it.
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); fits that a rounding error does not move (0.18.0, A4-18, norn#69) |
-| VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | not started |
+| VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | in progress: the security-return benchmarks (A5-1, 0.19.0; `us_ret_v1`'s run after A5-3) |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0); `norn run reproduce` (A6-5, 0.16.0); the lifecycle commands (A6-7, 0.17.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
@@ -429,11 +429,16 @@ reported beside the CMAs.
 - Goal: the shrunk mean and the CAPM-implied return, month-end, with predictive standard deviations.
 - RV-IDs: RV1, RV13. ADRs: 0003. Blocked by: VM-A4 (A4-3, A4-9).
 - Acceptance:
-  - [ ] James–Stein shrinkage toward the peer mean as the methodology defines the peer
-  - [ ] CAPM-implied: rf + Vasicek-shrunk β × ERP, the ERP from the configuration
-  - [ ] horizons 21, 63, 126, 252 at month-end; 252 sessions of history required
-  - [ ] one security worked by hand for each
-  - [ ] no 1- or 5-session return forecast is produced
+  - [x] James–Stein shrinkage toward the peer mean as the methodology defines the peer
+  - [x] CAPM-implied: rf + Vasicek-shrunk β × ERP, the ERP from the configuration
+  - [x] horizons 21, 63, 126, 252 at month-end; 252 sessions of history required
+  - [x] one security worked by hand for each
+  - [x] no 1- or 5-session return forecast is produced
+  (0.19.0: `norn.returns` and `ReturnsConfig`; methodology §7.1–§7.3's "made exact"
+  notes: which months count, the peers, the OLS and the refusal codes. The ERP is an
+  input, `ErpInputs`, which `us_ret_v1`'s run takes from `us_cma_v1` once A5-3 builds it;
+  until then `us_ret_v1@1` is not resolvable. `peer_min` 5 for the returns is proposed,
+  for the owner to confirm)
 
 **A5-2 — Asset-class proxies** ([norn#20](https://github.com/rtrimble13/norn/issues/20))
 - Labels: `op-forecasts`, `milestone:VM-A5`
