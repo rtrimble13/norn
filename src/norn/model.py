@@ -532,7 +532,8 @@ class ReturnsConfig:
     """The security-return benchmarks' numbers (methodology §7; Appendix A).
 
     Every field is required, as in :class:`GarchConfig`. ``peer_min`` was not in the
-    text for §7 and is proposed at A5-1 as the volatility anchor's value (§6.10): a mean
+    text for §7; it is the volatility anchor's value (§6.10), confirmed by the owner on
+    2026-12-13: a mean
     and a variance of fewer than five peers are noise.
     """
 
@@ -548,7 +549,8 @@ class ReturnsConfig:
     js_intensity_min: float
     js_intensity_max: float
     #: The peers a size bucket needs for the shrunk mean, and the securities a
-    #: cross-section needs for the Vasicek prior (§7.2, §7.3; proposed at A5-1).
+    #: cross-section needs for the Vasicek prior (§7.2, §7.3; set at A5-1, confirmed by the
+    #: owner, 2026-12-13).
     peer_min: int
     #: `erp_cma_horizon` (§7.3): the CMA horizon, in years, the ERP is read at.
     erp_cma_horizon_years: int
@@ -603,6 +605,121 @@ RETURNS_V1 = ReturnsConfig(
     bill_days=91,
     bill_basis_days=360,
     return_sd_source="sec_vol_garch_t",
+)
+
+
+# ---------------------------------------------------------------------------------------
+# The asset classes and their proxies (ADR 0004 decisions 8-9; methodology §8.1). Delivered
+# by A5-2, norn#20; ``us_cma_v1``'s configuration holds this section (A5-3).
+# ---------------------------------------------------------------------------------------
+
+#: How a class's return series is made (§8.1): the input market aggregate, a constant-
+#: maturity bucket of the Treasury curve, DTB3, or one ETF.
+AssetClassProxy = Literal["market_aggregate", "treasury_curve", "dtb3", "etf"]
+_CLASS_CODE = re.compile(r"[a-z][a-z0-9_]{0,62}")
+
+
+@dataclass(frozen=True)
+class AssetClass:
+    """One asset class and its proxy. A Treasury bucket names its key maturity; an ETF
+    class names its proxy by ``security_id`` (ADR 0004 decision 8), with the ticker as
+    a label for tables only."""
+
+    code: str
+    name: str
+    proxy: AssetClassProxy
+    maturity_years: int | None = None
+    security_id: int | None = None
+    ticker: str | None = None
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if not _CLASS_CODE.fullmatch(self.code):
+            problems.append(f"code {self.code!r} is not a code")
+        if not self.name:
+            problems.append("a class is named")
+        if self.proxy not in get_args(AssetClassProxy):
+            problems.append(f"proxy {self.proxy!r} is not one of {get_args(AssetClassProxy)}")
+        treasury = self.proxy == "treasury_curve"
+        etf = self.proxy == "etf"
+        if treasury != (self.maturity_years is not None):
+            problems.append("a Treasury bucket, and only it, names a key maturity")
+        if treasury and self.maturity_years is not None and self.maturity_years < 2:
+            problems.append("a key maturity is at least 2 years: its roll-down reads M − 1")
+        if etf != (self.security_id is not None and self.ticker is not None):
+            problems.append("an ETF class, and only it, names its security_id and ticker")
+        if problems:
+            raise ValueError(f"AssetClass {self.code}: " + "; ".join(problems))
+
+
+@dataclass(frozen=True)
+class AssetClassesConfig:
+    """The classes of the CMAs and the covariance, with the rules for when each is
+    present (ADR 0004 decisions 8-10; methodology §8.1, Appendix A)."""
+
+    classes: tuple[AssetClass, ...]
+    #: `class_warmup_sessions`: an ETF class is present from this many sessions after
+    #: its proxy's first bar: the model's two years of warm-up (ADR 0004 decision 10),
+    #: the GARCH history the class's volatility needs (`history_min_garch`, §8.5). Set
+    #: at A5-2; confirmed by the owner, 2026-12-13.
+    class_warmup_sessions: int
+    #: `curve_max_age_days`: the Treasury curve as known at t is the latest observation
+    #: date on or before t; one older than this many calendar days is no curve (§8.3).
+    #: Set at A5-2; confirmed by the owner, 2026-12-13.
+    curve_max_age_days: int
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        codes = [c.code for c in self.classes]
+        if len(set(codes)) != len(codes):
+            problems.append("a class is named twice")
+        for proxy in ("market_aggregate", "dtb3"):
+            if sum(c.proxy == proxy for c in self.classes) != 1:
+                problems.append(f"exactly one class is proxied by {proxy}")
+        m = [c.maturity_years for c in self.classes if c.maturity_years is not None]
+        if m != sorted(set(m)):
+            problems.append("the Treasury buckets' maturities are distinct and in order")
+        ids = [c.security_id for c in self.classes if c.security_id is not None]
+        if len(set(ids)) != len(ids):
+            problems.append("an ETF proxies one class")
+        if self.class_warmup_sessions < 1:
+            problems.append("class_warmup_sessions must be at least 1")
+        if self.curve_max_age_days < 0:
+            problems.append("curve_max_age_days must be non-negative")
+        if problems:
+            raise ValueError("AssetClassesConfig: " + "; ".join(problems))
+
+    @property
+    def treasury_key_maturities(self) -> tuple[int, ...]:
+        """`treasury_key_maturities` (§8.3): the buckets' key maturities, in years."""
+        return tuple(c.maturity_years for c in self.classes if c.maturity_years is not None)
+
+    def etf_ids(self) -> tuple[int, ...]:
+        """The ETF proxies' ``security_id``s, in class order."""
+        return tuple(c.security_id for c in self.classes if c.security_id is not None)
+
+
+#: Version 1 (ADR 0004 decision 8; methodology §8.1, Appendix A). The ETFs are §8.1's
+#: candidates, their ``security_id``s and first bars confirmed through ``duk`` on
+#: 2026-12-13 (first bars: EFA 2001-08-17, IYR 2000-06-19, LQD 2002-07-30, EEM
+#: 2003-04-14, TIP 2003-12-05, DBC 2006-02-03, HYG 2007-04-11).
+ASSET_CLASSES_V1 = AssetClassesConfig(
+    classes=(
+        AssetClass("us_equity", "US equity", "market_aggregate"),
+        AssetClass("ust_short", "US Treasuries, short (2-year)", "treasury_curve", 2),
+        AssetClass("ust_intermediate", "US Treasuries, intermediate (5-year)", "treasury_curve", 5),
+        AssetClass("ust_long", "US Treasuries, long (20-year)", "treasury_curve", 20),
+        AssetClass("cash", "Cash (3-month bills)", "dtb3"),
+        AssetClass("intl_developed", "International developed equity", "etf", None, 15973, "EFA"),
+        AssetClass("emerging", "Emerging-market equity", "etf", None, 16016, "EEM"),
+        AssetClass("ig_credit", "US investment-grade credit", "etf", None, 16013, "LQD"),
+        AssetClass("high_yield", "US high yield", "etf", None, 16052, "HYG"),
+        AssetClass("tips", "US TIPS", "etf", None, 16068, "TIP"),
+        AssetClass("reits", "US REITs", "etf", None, 16231, "IYR"),
+        AssetClass("commodities", "Commodities", "etf", None, 16418, "DBC"),
+    ),
+    class_warmup_sessions=HISTORY_MIN_GARCH,
+    curve_max_age_days=7,
 )
 
 

@@ -38,11 +38,13 @@ import pytest
 
 from golden import READS_DIR
 from norn import aggregates as A
+from norn import cma as CMA
 from norn import realized as R
 from norn import run as RUN
 from norn import universe as U
 from norn import walkforward as W
 from norn.data import READS, FixtureSource, Read, ReadSpec
+from norn.model import ASSET_CLASSES_V1, AssetClass
 from norn.volatility import garch
 
 T_STAR = date(2024, 6, 28)  # a month-end: a refit on t*, and 2024-07-01 is t* + 1
@@ -56,7 +58,27 @@ WALK_IDS = (1001, 1006, 1009, 1010, 1011, 1012, 1013, 1044, 1045)
 #: fails test_the_paths_make_exactly_the_consumed_reads until its outputs join the
 #: comparison here.
 CONSUMED = frozenset(
-    {"prices", "bars", "universe", "attribute_snapshots", "rates", "calendar", "dq_flags"}
+    {
+        "prices",
+        "bars",
+        "universe",
+        "attribute_snapshots",
+        "rates",
+        "calendar",
+        "dq_flags",
+        "treasury_curve",
+    }
+)
+#: The asset classes over the fixture (A5-2): the fixture's ETFs stand in for the
+#: proxies, among them 1043, which closes after t*.
+CLASSES = dataclasses.replace(
+    ASSET_CLASSES_V1,
+    classes=(
+        *ASSET_CLASSES_V1.classes[:5],
+        AssetClass("intl_developed", "International developed", "etf", None, 1046, "INTL"),
+        AssetClass("ig_credit", "Investment-grade credit", "etf", None, 1042, "BOND"),
+        AssetClass("reits", "REITs", "etf", None, 1043, "SHUT"),
+    ),
 )
 
 SCALE = 1.37  # floats in a later row: positive, so prices and ranges stay valid
@@ -252,6 +274,7 @@ def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
     real = R.realized(source, START, END)
     agg = A.aggregates(source, START, END)
     walk = W.run(source, START, END, security_ids=WALK_IDS)
+    classes = CMA.asset_class_returns(source, START, END, CLASSES)
     return {
         "coverage.covered": (cov.covered, "origin"),
         "coverage.counts": (cov.counts, "origin"),
@@ -270,6 +293,8 @@ def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
         "walkforward.har_coefficients": (walk.har_coefficients, "training_end"),
         "walkforward.anchors": (walk.anchors, "month_end"),
         "run.input_dq": (input_dq(source), "origin"),
+        "cma.class_returns": (classes.returns, "month_end"),
+        "cma.class_presence": (classes.presence, "origin"),
     }
 
 
@@ -323,6 +348,7 @@ def test_the_perturbation_reaches_the_outputs_after_t(
         "walkforward.params",
         "walkforward.anchors",
         "run.input_dq",
+        "cma.class_returns",
     ):
         table, column = baseline[name]
         other, _ = perturbed[name]
@@ -430,9 +456,11 @@ def test_a_statement_known_after_t_is_not_read_as_of_t() -> None:
 
 
 def test_the_curve_and_the_delisting_returns_read_as_of_t_ignore_what_comes_after() -> None:
-    """The reads with no consumer yet that take a date: as of t* they are untouched by
-    every later row. (``dq_flags`` and ``classification`` take no knowledge date: their
-    consumer applies it, and joins :data:`CONSUMED` with its outputs.)"""
+    """Two reads that take a date, read as of t*, are untouched by every later row: the
+    curve (whose consumer, the asset classes, is in :func:`outputs` too) and the
+    delisting returns, which have no consumer yet. (``dq_flags`` and ``classification``
+    take no knowledge date: their consumer applies it, and joins :data:`CONSUMED` with
+    its outputs.)"""
     plain, late = FixtureSource(READS_DIR), perturbed_source(T_STAR)
     lo = date(2024, 1, 2)
     assert late.treasury_curve(lo, T_STAR, T_STAR).table.equals(

@@ -845,6 +845,32 @@ yc`. Nothing is spliced: a class enters on its proxy's first bar plus warm-up an
 absent before. The ETF-proxied classes carry volatility, covariance and the
 reverse-optimization implied return (§8.8), labelled as implied, never as a CMA.
 
+*Made exact at A5-2 (norn#20):*
+
+- **The ETFs** are §8.1's candidates, confirmed through `duk` on 2026-12-13, by
+  `security_id` and first bar: EFA 15973 (2001-08-17), EEM 16016 (2003-04-14), LQD 16013
+  (2002-07-30), HYG 16052 (2007-04-11), TIP 16068 (2003-12-05), IYR 16231 (2000-06-19),
+  DBC 16418 (2006-02-03). An ETF class is **present** from `class_warmup_sessions` (504)
+  sessions after its proxy's first bar, the model's two years of warm-up (ADR 0004
+  decision 10) and the history its GARCH volatility needs (§8.5), until its delisting is
+  known (§4.3); before, it is absent (`not_listed`, `warm_up`), after it `delisted`.
+- **DGS20** is continuous in fafnir from 1999-01-04, with no missing day (`duk yc`,
+  2026-12-13). fafnir's DGS30 also has values from 2002 to 2006; the long bucket stays at
+  20 years.
+- **The curve as known at t** is, per tenor, the latest observation dated on or before t
+  whose vintage is on or before t: usually t − 1's, since FRED publishes a day late. One
+  older than `curve_max_age_days` (7 calendar days) is no curve. A bucket is present when
+  that curve gives y_M and y_{M−1}, else `curve_missing`; cash when a DTB3 rate is in force
+  on t, else `rate_missing`; US equity always.
+- **Monthly returns** (for §8.5 and §8.7): equity and each ETF by §7.1's rule; cash ∑ ρ; a
+  bucket by §8.3's par bond, its coupon y_M from the curve as known at the previous
+  month-end and its price at y_{M−1/12} from the curve as known at this one. The dirty
+  price is ∑_{j=0}^{2M−1} (c/2)·v^{2T−j} + v^{2T}, T = M − 1/12, v = 1/(1 + y/2); the month's
+  log return is its logarithm, and at an unchanged yield it is ln(1 + y/2)/6, a month's
+  carry. Every month without a return is counted by its reason, never filled.
+- Every origin lists each class as present or absent, with the reason
+  (`norn.errors.ClassAbsence`): the list every CMA table carries.
+
 ### 8.2 US equity: building blocks (Grinold and Kroner 2002)
 
 Over the aggregate members (§4.2) at month-end t, statements as known at t:
@@ -1316,7 +1342,7 @@ recommendation and is never published as one.
 | `halt_carry_max_days` | 400 calendar days | vol, ret, cma | §4.3 | added at A4-9: a halt longer than a year without a recorded delisting is not a halt; confirmed by the owner, 2026-12-07 |
 | `js_window_months` | 60 | ret | §7.2 | the catalog |
 | `js_intensity_min`, `js_intensity_max` | 0.50, 1.00 | ret | §7.2 | own history never carries more than half the weight |
-| `peer_min` (returns) | 5 | ret | §7.2, §7.3 | a mean and a variance of fewer than five are noise: §6.10's value, proposed at A5-1 for the size bucket of the shrunk mean and the cross-section of the Vasicek prior |
+| `peer_min` (returns) | 5 | ret | §7.2, §7.3 | a mean and a variance of fewer than five are noise: §6.10's value, set at A5-1 for the size bucket of the shrunk mean and the cross-section of the Vasicek prior; confirmed by the owner, 2026-12-13 |
 | `beta_window_months` | 60 | ret | §7.3 | the catalog |
 | `erp_cma_horizon` | 3 years, ex-valuation | ret | §7.3 | the shortest CMA horizon; one definition over the whole backfill |
 | `bill_rule` | 91 days, 360-day basis | ret, cma | §7.1, §8.4 | fafnir's rule for DTB3, a 91-day bill's discount rate (migration 0050); named at A5-1 |
@@ -1331,6 +1357,9 @@ recommendation and is never published as one.
 | `ey_lr_min_months` | 60 | cma | §8.2 | a long-run level from fewer than five years is refused |
 | `ey_reversion_years` | 10 | cma | §8.2 | full reversion over the longest horizon |
 | `treasury_key_maturities` | 2, 5, 20 years | cma | §8.3 | three duration buckets; DGS30's 2002–2006 gap avoided |
+| `asset_classes` | equity, three buckets, cash, EFA, EEM, LQD, HYG, TIP, IYR, DBC by `security_id` | cma | §8.1 | ADR 0004 decision 8; the ETFs' ids and first bars confirmed through `duk` at A5-2 |
+| `class_warmup_sessions` | 504 | cma | §8.1 | an ETF class's warm-up: ADR 0004 decision 10's two years, `history_min_garch`; set at A5-2, confirmed by the owner, 2026-12-13 |
+| `curve_max_age_days` | 7 calendar days | cma | §8.1, §8.3 | a curve older than a week is stale, not the curve as known at t; set at A5-2, confirmed by the owner, 2026-12-13 |
 | `cma_cash_long_run` | 0.030 **PLACEHOLDER** | cma | §8.4 | owner at VM-A5 |
 | `cma_cash_tau_years` | 2.0 **PLACEHOLDER** | cma | §8.4 | owner at VM-A5 |
 | `cma_band_probs` | 0.05, 0.25, 0.75, 0.95 | cma | §8.6 | central 50% and 90% outcome bands |
