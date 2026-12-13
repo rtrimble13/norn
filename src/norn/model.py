@@ -516,6 +516,96 @@ LONG_RUN_V1 = LongRunConfig(
 )
 
 
+# ---------------------------------------------------------------------------------------
+# The security-return benchmarks (methodology §7; ADR 0003). Delivered by A5-1, norn#19.
+# ``us_ret_v1``'s configuration holds this section beside the versions of ``us_vol_v1``
+# and ``us_cma_v1`` it reads, once ``us_cma_v1`` exists (A5-3).
+# ---------------------------------------------------------------------------------------
+
+#: The shortest horizon a return forecast is stored at (§7.4): below it the stated
+#: forecast of expected excess log return is zero, determined by the risk-free rate.
+RETURN_MIN_HORIZON = 21
+
+
+@dataclass(frozen=True)
+class ReturnsConfig:
+    """The security-return benchmarks' numbers (methodology §7; Appendix A).
+
+    Every field is required, as in :class:`GarchConfig`. ``peer_min`` was not in the
+    text for §7 and is proposed at A5-1 as the volatility anchor's value (§6.10): a mean
+    and a variance of fewer than five peers are noise.
+    """
+
+    #: `return_horizons` (§7): sessions, each at least :data:`RETURN_MIN_HORIZON`.
+    return_horizons: tuple[int, ...]
+    #: `js_window_months` (§7.2): the monthly excess log returns the own mean is over.
+    js_window_months: int
+    #: `beta_window_months` (§7.3): the months the OLS β is over.
+    beta_window_months: int
+    #: `history_min_returns`'s months (§4.1, §7.2, §7.3): valid months a mean or a β needs.
+    history_min_months: int
+    #: `js_intensity_min`, `js_intensity_max` (§7.2): the clamp on B_i.
+    js_intensity_min: float
+    js_intensity_max: float
+    #: The peers a size bucket needs for the shrunk mean, and the securities a
+    #: cross-section needs for the Vasicek prior (§7.2, §7.3; proposed at A5-1).
+    peer_min: int
+    #: `erp_cma_horizon` (§7.3): the CMA horizon, in years, the ERP is read at.
+    erp_cma_horizon_years: int
+    #: fafnir's bill rule (§7.1): the DTB3 discount rate is quoted on a 360-day basis
+    #: for a bill of 91 days.
+    bill_days: int
+    bill_basis_days: int
+    #: `return_sd_source` (§7.5): the series whose served variance is the predictive one.
+    return_sd_source: str
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        h = self.return_horizons
+        if not h or list(h) != sorted(set(h)):
+            problems.append("return_horizons must be strictly increasing and not empty")
+        elif h[0] < RETURN_MIN_HORIZON:
+            problems.append(
+                f"no return forecast is stored below {RETURN_MIN_HORIZON} sessions (§7.4)"
+            )
+        if self.history_min_months < 3:
+            problems.append(
+                "history_min_months must be at least 3: a regression's residual needs three"
+            )
+        if self.js_window_months < self.history_min_months:
+            problems.append("js_window_months must hold history_min_months")
+        if self.beta_window_months < self.history_min_months:
+            problems.append("beta_window_months must hold history_min_months")
+        if not 0.0 <= self.js_intensity_min <= self.js_intensity_max <= 1.0:
+            problems.append("need 0 <= js_intensity_min <= js_intensity_max <= 1")
+        if self.peer_min < 2:
+            problems.append("peer_min must be at least 2: a cross-sectional variance needs two")
+        if self.erp_cma_horizon_years < 1:
+            problems.append("erp_cma_horizon_years must be at least 1")
+        if self.bill_days < 1 or self.bill_basis_days < 1:
+            problems.append("bill_days and bill_basis_days must be positive")
+        if not self.return_sd_source:
+            problems.append("return_sd_source must name a series")
+        if problems:
+            raise ValueError("ReturnsConfig: " + "; ".join(problems))
+
+
+#: Version 1 (methodology Appendix A).
+RETURNS_V1 = ReturnsConfig(
+    return_horizons=(21, 63, 126, 252),
+    js_window_months=60,
+    beta_window_months=60,
+    history_min_months=12,
+    js_intensity_min=0.50,
+    js_intensity_max=1.00,
+    peer_min=5,
+    erp_cma_horizon_years=3,
+    bill_days=91,
+    bill_basis_days=360,
+    return_sd_source="sec_vol_garch_t",
+)
+
+
 @dataclass(frozen=True)
 class WalkForwardConfig:
     """The walk-forward schedule and the fallback rule, with the sections they drive.
@@ -991,7 +1081,8 @@ MODELS: dict[str, ModelVersion] = {m.spec: m for m in (US_VOL_V1_1,)}
 
 #: Model names ADR 0008 defines and VM-A5 builds: (milestone, issue, what).
 PLANNED_MODELS: dict[str, tuple[str, int, str]] = {
-    "us_ret_v1": ("VM-A5", 19, "The security-return benchmarks' model, us_ret_v1"),
+    # The benchmarks are built (A5-1, norn#19); the model reads us_cma_v1's ERP (A5-3).
+    "us_ret_v1": ("VM-A5", 21, "The security-return benchmarks' model, us_ret_v1"),
     "us_cma_v1": ("VM-A5", 21, "The CMAs' model, us_cma_v1"),
 }
 

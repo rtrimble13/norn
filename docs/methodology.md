@@ -739,6 +739,16 @@ missing. **Expected risk-free return over a window:** the DTB3 rate d_t in force
 held flat, P_t = 1 − d_t/100 · 91/360 (fafnir's bill rule), F_t(h) = (date(t+h) − date(t))
 · ln(1/P_t)/91 over calendar days.
 
+*Made exact at A5-1 (norn#19):* a month counts only if it has a bar, every bar in it has
+a summable return (none NULL or screened), every session in it has a ρ, and **the month
+before it has a bar**. The last rule keeps a month to a month's return: a first bar's
+month is partial (refused `short_history`), and after a halt through a whole month the
+reopening gap return would carry two months, so that month and the next are both
+missing. Each missing month is counted by its reason (`short_history`, `return_missing`,
+`screened_return`), never filled. A month is listed only once the calendar shows its
+last session; the windows of §7.2 and §7.3 are calendar months ending with the origin's,
+so a missing month uses up its place in the window.
+
 ### 7.2 James–Stein shrunk mean
 
 Over the last `js_window_months` (60) monthly excess log returns, at least 12: m̂_i, the
@@ -757,6 +767,13 @@ so B_i is near 1 almost always. The peer group is point in time but conditions o
 through the window, which biases past means up (§14). **ETFs and funds** have no peer of
 like securities in v1 (bond, equity, leveraged and commodity funds would shrink toward one
 another): refused (`no_peer`); they get the CAPM-implied benchmark only.
+
+*Made exact at A5-1:* σ̂²_i and Var_p take the divisor T − 1 and n − 1. The peers are the
+members of the security's size bucket at the review of t (§4.3) that have an m̂, the
+security included; a bucket with fewer than `peer_min` (5, as §6.10) of them gives its
+members no value, refused `no_peer`, as does a common stock that is not a bucket member at
+the review (a secondary class, or one excluded from the aggregates): an unshrunk mean
+would break the floor on B_i.
 
 ### 7.3 CAPM-implied, with a Vasicek β
 
@@ -779,6 +796,21 @@ predictive variance (§7.5). The −½V term is not optional: for a 60%-volatili
 −18% a year, and without it an arithmetic forecast would be scored against a log target. A
 non-positive argument is refused (`non_finite`). `us_ret_v1` reads `us_vol_v1` and
 `us_cma_v1`; its configuration names their versions and is hashed with them.
+
+*Made exact at A5-1:* the OLS has an intercept; its months are those of the window in
+which both returns are valid, at least 12; se²_i = (SSR/(T − 2))/∑(x − x̄)². The
+Vasicek form is computed as β_i = β̄ + S²/(S² + se²_i) · (β̂_i − β̄), the same number, which
+is defined when S² = 0 (β_i = β̄). β̄ and S² (divisor n − 1) are over the securities of
+the cross-section with a β̂ at t; one with fewer than `peer_min` (5) gives its members no
+value (`no_peer`). A market whose monthly excess return does not vary over the window
+refuses the β (`non_finite`).
+
+**Refusals** (`norn.errors.ReturnRefusal`), per security, origin and horizon, each counted
+and never a zero: `short_history` (under 252 sessions, or under 12 valid months),
+`no_peer`, `non_finite`, `variance_missing` (§7.5's series serves no positive variance at
+the origin and horizon: neither benchmark is stored without its standard deviation),
+`rate_missing` (no DTB3 rate in force on t) and `erp_missing` (no `us_cma_v1` assumptions
+at the month-end).
 
 ### 7.4 Short horizons: zero excess
 
@@ -1284,8 +1316,10 @@ recommendation and is never published as one.
 | `halt_carry_max_days` | 400 calendar days | vol, ret, cma | §4.3 | added at A4-9: a halt longer than a year without a recorded delisting is not a halt; confirmed by the owner, 2026-12-07 |
 | `js_window_months` | 60 | ret | §7.2 | the catalog |
 | `js_intensity_min`, `js_intensity_max` | 0.50, 1.00 | ret | §7.2 | own history never carries more than half the weight |
+| `peer_min` (returns) | 5 | ret | §7.2, §7.3 | a mean and a variance of fewer than five are noise: §6.10's value, proposed at A5-1 for the size bucket of the shrunk mean and the cross-section of the Vasicek prior |
 | `beta_window_months` | 60 | ret | §7.3 | the catalog |
 | `erp_cma_horizon` | 3 years, ex-valuation | ret | §7.3 | the shortest CMA horizon; one definition over the whole backfill |
+| `bill_rule` | 91 days, 360-day basis | ret, cma | §7.1, §8.4 | fafnir's rule for DTB3, a 91-day bill's discount rate (migration 0050); named at A5-1 |
 | `return_sd_source` | `us_vol_v1` GARCH-t as served | ret | §7.5 | fixed, not "the promoted model" |
 | `return_horizons` | 21, 63, 126, 252 | ret | §7 | the catalog |
 | `cma_horizons` | 3, 5, 10 years | cma | §8 | the catalog |

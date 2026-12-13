@@ -7,6 +7,29 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-13
+
+- The security-return benchmarks (roadmap milestone VM-A5, issue A5-1, norn#19;
+  methodology §7, ADR 0003): `norn.returns` and `ReturnsConfig` (`RETURNS_V1`). No
+  computed value of `us_vol_v1` changes.
+  - Monthly returns (§7.1): a month counts only if it has a bar, the month before has
+    one, and every bar's return and session's ρ is there; missing months are counted by
+    their reason, never filled. F_t(h) from the DTB3 rate in force at t by fafnir's
+    91-day, 360-day bill rule.
+  - The James–Stein shrunk mean (§7.2) toward the size bucket's mean, B_i clamped to
+    [0.50, 1.00]; an ETF, a fund or a common stock in no bucket is refused `no_peer`.
+  - The CAPM-implied return (§7.3): an OLS β on the market aggregate's monthly simple
+    excess returns, Vasicek-shrunk toward common stock's or ETFs' and funds' prior; M =
+    ln(exp(F) + β·ERP) − ½V. The ERP is an input (`ErpInputs`) that `us_cma_v1` supplies
+    at A5-3; until then `us_ret_v1@1` is not resolvable, and now names A5-3.
+  - Horizons 21, 63, 126 and 252 at month-ends; a configuration below 21 sessions is
+    refused (§7.4). Each benchmark carries √V from `us_vol_v1`'s GARCH-t as served.
+  - Refusals, per security, origin and horizon: `short_history`, `no_peer`,
+    `non_finite`, `variance_missing`, `rate_missing`, `erp_missing`
+    (`norn.errors.ReturnRefusal`).
+  - New in Appendix A: `peer_min` for the returns (5, proposed: §6.10's value) and
+    `bill_rule`.
+
 ## [0.18.0] - 2026-12-12
 
 - GARCH fits that a rounding error does not move (roadmap milestone VM-A4, issue
