@@ -76,7 +76,7 @@ def _months(values: list[float], last: date = ME) -> MonthlyReturns:
 def test_the_configuration_is_the_methodologys() -> None:
     """§7 and Appendix A: four horizons from 21; 60-month windows, 12 months needed; B in
     [0.50, 1.00]; the ERP at three years; fafnir's 91-day, 360-day bill rule; the sd from
-    us_vol_v1's GARCH-t. peer_min 5 is proposed at A5-1 as §6.10's."""
+    us_vol_v1's GARCH-t. peer_min 5, §6.10's value, confirmed by the owner (2026-12-13)."""
     assert CFG.return_horizons == (21, 63, 126, 252)
     assert (CFG.js_window_months, CFG.beta_window_months, CFG.history_min_months) == (60, 60, 12)
     assert (CFG.js_intensity_min, CFG.js_intensity_max, CFG.peer_min) == (0.50, 1.00, 5)

@@ -437,8 +437,8 @@ reported beside the CMAs.
   (0.19.0: `norn.returns` and `ReturnsConfig`; methodology §7.1–§7.3's "made exact"
   notes: which months count, the peers, the OLS and the refusal codes. The ERP is an
   input, `ErpInputs`, which `us_ret_v1`'s run takes from `us_cma_v1` once A5-3 builds it;
-  until then `us_ret_v1@1` is not resolvable. `peer_min` 5 for the returns is proposed,
-  for the owner to confirm)
+  until then `us_ret_v1@1` is not resolvable. `peer_min` 5 for the returns was
+  confirmed by the owner on 2026-12-13)
 
 **A5-2 — Asset-class proxies** ([norn#20](https://github.com/rtrimble13/norn/issues/20))
 - Labels: `op-forecasts`, `milestone:VM-A5`
@@ -452,8 +452,8 @@ reported beside the CMAs.
   first bars confirmed through `duk`; `norn.cma.asset_class_returns`, each class's
   monthly log returns and its presence on each month-end, in the leakage test. A
   production run refuses at the curve read until fafnir adds its lineage block
-  (fafnir#396). `class_warmup_sessions` 504 and `curve_max_age_days` 7 are proposed, for
-  the owner to confirm)
+  (fafnir#396). `class_warmup_sessions` 504 and `curve_max_age_days` 7 were confirmed by
+  the owner on 2026-12-13)
 
 **A5-3 — CMAs and bands** ([norn#21](https://github.com/rtrimble13/norn/issues/21))
 - Labels: `op-forecasts`, `milestone:VM-A5`

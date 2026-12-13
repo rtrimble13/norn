@@ -26,8 +26,9 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
     most `curve_max_age_days` (7) old. A production run refuses at the curve read until
     fafnir adds its lineage block (fafnir#396).
   - The leakage test covers the asset classes and the curve read.
-  - New in Appendix A: `asset_classes`, and, proposed, `class_warmup_sessions` (504)
-    and `curve_max_age_days` (7).
+  - New in Appendix A: `asset_classes`, `class_warmup_sessions` (504) and
+    `curve_max_age_days` (7), both confirmed by the owner on 2026-12-13. The owner also
+    confirmed A5-1's `peer_min` (5) for the returns, which 0.19.0 listed as proposed.
 
 ## [0.19.0] - 2026-12-13
 

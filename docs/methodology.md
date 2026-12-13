@@ -1342,7 +1342,7 @@ recommendation and is never published as one.
 | `halt_carry_max_days` | 400 calendar days | vol, ret, cma | §4.3 | added at A4-9: a halt longer than a year without a recorded delisting is not a halt; confirmed by the owner, 2026-12-07 |
 | `js_window_months` | 60 | ret | §7.2 | the catalog |
 | `js_intensity_min`, `js_intensity_max` | 0.50, 1.00 | ret | §7.2 | own history never carries more than half the weight |
-| `peer_min` (returns) | 5 | ret | §7.2, §7.3 | a mean and a variance of fewer than five are noise: §6.10's value, proposed at A5-1 for the size bucket of the shrunk mean and the cross-section of the Vasicek prior |
+| `peer_min` (returns) | 5 | ret | §7.2, §7.3 | a mean and a variance of fewer than five are noise: §6.10's value, set at A5-1 for the size bucket of the shrunk mean and the cross-section of the Vasicek prior; confirmed by the owner, 2026-12-13 |
 | `beta_window_months` | 60 | ret | §7.3 | the catalog |
 | `erp_cma_horizon` | 3 years, ex-valuation | ret | §7.3 | the shortest CMA horizon; one definition over the whole backfill |
 | `bill_rule` | 91 days, 360-day basis | ret, cma | §7.1, §8.4 | fafnir's rule for DTB3, a 91-day bill's discount rate (migration 0050); named at A5-1 |
@@ -1358,8 +1358,8 @@ recommendation and is never published as one.
 | `ey_reversion_years` | 10 | cma | §8.2 | full reversion over the longest horizon |
 | `treasury_key_maturities` | 2, 5, 20 years | cma | §8.3 | three duration buckets; DGS30's 2002–2006 gap avoided |
 | `asset_classes` | equity, three buckets, cash, EFA, EEM, LQD, HYG, TIP, IYR, DBC by `security_id` | cma | §8.1 | ADR 0004 decision 8; the ETFs' ids and first bars confirmed through `duk` at A5-2 |
-| `class_warmup_sessions` | 504 | cma | §8.1 | an ETF class's warm-up: ADR 0004 decision 10's two years, `history_min_garch`; proposed at A5-2 |
-| `curve_max_age_days` | 7 calendar days | cma | §8.1, §8.3 | a curve older than a week is stale, not the curve as known at t; proposed at A5-2 |
+| `class_warmup_sessions` | 504 | cma | §8.1 | an ETF class's warm-up: ADR 0004 decision 10's two years, `history_min_garch`; set at A5-2, confirmed by the owner, 2026-12-13 |
+| `curve_max_age_days` | 7 calendar days | cma | §8.1, §8.3 | a curve older than a week is stale, not the curve as known at t; set at A5-2, confirmed by the owner, 2026-12-13 |
 | `cma_cash_long_run` | 0.030 **PLACEHOLDER** | cma | §8.4 | owner at VM-A5 |
 | `cma_cash_tau_years` | 2.0 **PLACEHOLDER** | cma | §8.4 | owner at VM-A5 |
 | `cma_band_probs` | 0.05, 0.25, 0.75, 0.95 | cma | §8.6 | central 50% and 90% outcome bands |

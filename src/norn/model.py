@@ -532,7 +532,8 @@ class ReturnsConfig:
     """The security-return benchmarks' numbers (methodology §7; Appendix A).
 
     Every field is required, as in :class:`GarchConfig`. ``peer_min`` was not in the
-    text for §7 and is proposed at A5-1 as the volatility anchor's value (§6.10): a mean
+    text for §7; it is the volatility anchor's value (§6.10), confirmed by the owner on
+    2026-12-13: a mean
     and a variance of fewer than five peers are noise.
     """
 
@@ -548,7 +549,8 @@ class ReturnsConfig:
     js_intensity_min: float
     js_intensity_max: float
     #: The peers a size bucket needs for the shrunk mean, and the securities a
-    #: cross-section needs for the Vasicek prior (§7.2, §7.3; proposed at A5-1).
+    #: cross-section needs for the Vasicek prior (§7.2, §7.3; set at A5-1, confirmed by the
+    #: owner, 2026-12-13).
     peer_min: int
     #: `erp_cma_horizon` (§7.3): the CMA horizon, in years, the ERP is read at.
     erp_cma_horizon_years: int
@@ -658,10 +660,12 @@ class AssetClassesConfig:
     classes: tuple[AssetClass, ...]
     #: `class_warmup_sessions`: an ETF class is present from this many sessions after
     #: its proxy's first bar: the model's two years of warm-up (ADR 0004 decision 10),
-    #: the GARCH history the class's volatility needs (`history_min_garch`, §8.5).
+    #: the GARCH history the class's volatility needs (`history_min_garch`, §8.5). Set
+    #: at A5-2; confirmed by the owner, 2026-12-13.
     class_warmup_sessions: int
     #: `curve_max_age_days`: the Treasury curve as known at t is the latest observation
     #: date on or before t; one older than this many calendar days is no curve (§8.3).
+    #: Set at A5-2; confirmed by the owner, 2026-12-13.
     curve_max_age_days: int
 
     def __post_init__(self) -> None:
