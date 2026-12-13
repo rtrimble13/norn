@@ -180,3 +180,20 @@ class ReturnRefusal(StrEnum):
     VARIANCE_MISSING = "variance_missing"  # return_sd_source serves no variance there
     RATE_MISSING = "rate_missing"  # no DTB3 rate in force on the origin
     ERP_MISSING = "erp_missing"  # us_cma_v1 gives no ERP at the month-end
+
+
+# ---------------------------------------------------------------------------------------
+# Why an asset class is absent on an origin (VM-A5: A5-2, norn#20; ADR 0004 decision 9).
+# ---------------------------------------------------------------------------------------
+
+
+class ClassAbsence(StrEnum):
+    """Why a class is absent from an origin's CMAs and covariance: a closed list, each
+    class listed with its reason in every CMA table. ``curve_missing`` also names a
+    Treasury bucket's month whose return cannot be made."""
+
+    NOT_LISTED = "not_listed"  # the proxy ETF has no bar on or before the origin
+    WARM_UP = "warm_up"  # fewer than class_warmup_sessions since the proxy's first bar
+    DELISTED = "delisted"  # the proxy's delisting is known on or before the origin
+    CURVE_MISSING = "curve_missing"  # no curve as of t, or one that cannot give M and M − 1
+    RATE_MISSING = "rate_missing"  # no DTB3 rate in force on the origin

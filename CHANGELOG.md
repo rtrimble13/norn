@@ -7,6 +7,28 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-13
+
+- The asset classes and their proxies (roadmap milestone VM-A5, issue A5-2, norn#20;
+  ADR 0004 decisions 8-9; methodology §8.1, §8.3, §8.4). No computed value of
+  `us_vol_v1` changes.
+  - `AssetClassesConfig` (`ASSET_CLASSES_V1`), the section `us_cma_v1` will hold: US
+    equity, Treasuries at 2, 5 and 20 years, cash, and seven ETF classes by
+    `security_id` (EFA, EEM, LQD, HYG, TIP, IYR, DBC), confirmed through `duk` with their
+    first bars. DGS20 confirmed continuous from 1999.
+  - `norn.cma.asset_class_returns`: each class's monthly log total return from its
+    proxy alone, never spliced (equity from the market aggregate, ETFs by §7.1's rule,
+    cash ∑ ρ, a Treasury bucket by repricing a par bond on the curve as known at each
+    month-end), and each class present or absent on every month-end with its reason
+    (`not_listed`, `warm_up`, `delisted`, `curve_missing`, `rate_missing`;
+    `norn.errors.ClassAbsence`).
+  - The curve as known at t: the latest observation with a vintage on or before t, at
+    most `curve_max_age_days` (7) old. A production run refuses at the curve read until
+    fafnir adds its lineage block (fafnir#396).
+  - The leakage test covers the asset classes and the curve read.
+  - New in Appendix A: `asset_classes`, and, proposed, `class_warmup_sessions` (504)
+    and `curve_max_age_days` (7).
+
 ## [0.19.0] - 2026-12-13
 
 - The security-return benchmarks (roadmap milestone VM-A5, issue A5-1, norn#19;
