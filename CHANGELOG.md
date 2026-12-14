@@ -20,6 +20,36 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
   - norn now needs fafnir 3.46.0 or later beside it (`MIN_FAFNIR`).
   - The golden fixture's lineage blocks name those reads.
 
+## [0.22.0] - 2026-12-14
+
+- The CMAs: their figures, forms and bands, and US equity's building blocks from the
+  statements (roadmap milestone VM-A5, issue A5-3, norn#21; ADRs 0003, 0008;
+  methodology §2.7, §8.2-§8.6 and §8's A5-3 note). No computed value of `us_vol_v1`
+  changes.
+  - `CmaConfig` (`CMA_V1`) holds §8's numbers from Appendix A, and `UsCmaConfig` is
+    `us_cma_v1`'s whole configuration (the CMAs, the asset classes and the covariance).
+    `cma_config_to_dict` puts it in the model document, so changing any assumption
+    changes the hash (tested). The owner confirmed `cma_inflation` (0.025),
+    `cma_real_growth` (0.020), `cma_cash_long_run` (0.030) and `cma_cash_tau_years`
+    (2.0) on 2026-12-14; they were placeholders.
+  - `norn.cma`: a Treasury bucket's yield plus roll-down (labelled an approximation,
+    with the yield-only figure beside it); cash's path from the DTB3 rate to its
+    long-run level (with the matching DGS yield beside it); US equity's Grinold–Kroner
+    identity in logs, its full and ex-valuation totals, the full one refused
+    (`valuation_history_short`) without the valuation history; the geometric and
+    arithmetic forms; the outcome bands; and the assumption band, with the setting
+    behind each end.
+  - US equity's blocks from the statements (`norn.cma.equity_months`,
+    `norn.cma.equity_blocks`): each member's trailing twelve months by fu's rule,
+    re-implemented (`ttm`; it agrees with fu's on all 4,320 cases of the golden
+    fixture), from the versions in force at the month-end; non-USD, stale and missing
+    values excluded and counted (`norn.errors.TtmExclusion`); DY, NBY and EY over the
+    market's members at the month-end with their caps, each refused below
+    `cma_min_cap_coverage` (`cap_coverage`); EY10 and EY* from the monthly history.
+  - The leakage test covers the statements read and the equity blocks.
+  - A model document now writes a field that does not apply as null (an asset class's
+    proxy id). No existing model's document changes.
+
 ## [0.21.0] - 2026-12-14
 
 - The asset-class covariance (roadmap milestone VM-A5, issue A5-4, norn#22; ADRs 0003,

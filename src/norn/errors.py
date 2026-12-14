@@ -212,3 +212,22 @@ class CovarianceRefusal(StrEnum):
     SHORT_HISTORY = "short_history"  # a class: under cov_min_months returns up to the origin
     SHORT_WINDOW = "short_window"  # the matrix: under cov_min_months months common to all
     NO_CLASS = "no_class"  # the matrix: no present class but cash has the history
+
+
+class CmaRefusal(StrEnum):
+    """Why a CMA figure is not made at an origin: a closed list, each listed in the CMA
+    table with the origin, never a zero (methodology §8.2)."""
+
+    VALUATION_HISTORY_SHORT = "valuation_history_short"  # no EY10 or EY* at t: no full total
+    EARNINGS_NOT_POSITIVE = "earnings_not_positive"  # EY10 at t not positive: no full total
+    CAP_COVERAGE = "cap_coverage"  # a block's members with a value hold too little of the cap
+    NO_MEMBERS = "no_members"  # the market has no member at the month-end
+
+
+class TtmExclusion(StrEnum):
+    """Why a member has no trailing-twelve-month value for a block at a month-end, each
+    counted (methodology §8.2)."""
+
+    NO_TTM = "no_ttm"  # neither four contiguous quarters nor a fiscal year in force at t
+    NON_USD = "non_usd"  # a value it sums is not reported in USD: fafnir has no FX
+    STALE = "ttm_stale"  # it ends more than ttm_max_age_months before t

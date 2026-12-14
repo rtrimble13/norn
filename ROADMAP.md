@@ -33,7 +33,7 @@ same pull request that settles it.
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); fits that a rounding error does not move (0.18.0, A4-18, norn#69) |
-| VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | in progress: the security-return benchmarks (A5-1, 0.19.0; `us_ret_v1`'s run after A5-3); the asset classes, their proxies' monthly returns and presence (A5-2, 0.20.0; the curve read waits on fafnir#396) |
+| VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | in progress: the security-return benchmarks (A5-1, 0.19.0; `us_ret_v1`'s run after A5-3); the asset classes, their proxies' monthly returns and presence (A5-2, 0.20.0); the asset-class covariance (A5-4, 0.21.0); the CMAs and equity's blocks from the statements (A5-3, 0.22.0); the curve, the DQ flags and the calendar read through `duk` (0.23.0) |
 | VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0); `norn run reproduce` (A6-5, 0.16.0); the lifecycle commands (A6-7, 0.17.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | not started |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
@@ -460,10 +460,19 @@ reported beside the CMAs.
 - Goal: 3-, 5- and 10-year assumptions per class, geometric and arithmetic, with bands.
 - RV-IDs: RV1, RV13. ADRs: 0003, 0008. Blocked by: A5-2.
 - Acceptance:
-  - [ ] equity by building blocks with fixed inflation and real-growth assumptions from the configuration, stated as assumptions in every table
-  - [ ] Treasuries by starting yield plus roll-down; cash from DTB3
-  - [ ] geometric and arithmetic forms; bands per the methodology
-  - [ ] changing an assumption changes the model hash (tested)
+  - [x] equity by building blocks with fixed inflation and real-growth assumptions from the configuration, stated as assumptions in every table
+  - [x] Treasuries by starting yield plus roll-down; cash from DTB3
+  - [x] geometric and arithmetic forms; bands per the methodology
+  - [x] changing an assumption changes the model hash (tested)
+  (0.22.0: `CmaConfig` (`CMA_V1`) and `us_cma_v1`'s whole configuration,
+  `UsCmaConfig`, in the hash through `cma_config_to_dict`; `norn.cma`'s Treasury,
+  cash and equity figures, the Grinold–Kroner identity with its two totals, the
+  geometric and arithmetic forms, the outcome bands and the assumption band, as
+  methodology §8's A5-3 note makes them exact; equity's blocks from the statements (DY,
+  NBY, EY10, EY*), with fu's TTM rule re-implemented and checked against fu's on the
+  golden fixture, in the leakage test. `cma_inflation`, `cma_real_growth`,
+  `cma_cash_long_run` and `cma_cash_tau_years` were confirmed by the owner on
+  2026-12-14. Next: the CMA dataset and `us_cma_v1@1` in a run, with A5-5's s²_Y)
 
 **A5-4 — Asset-class covariance** ([norn#22](https://github.com/rtrimble13/norn/issues/22))
 - Labels: `op-forecasts`, `milestone:VM-A5`

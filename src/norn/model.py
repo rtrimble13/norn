@@ -4,8 +4,9 @@ A change to any of them is a new model version.
 
 Built: the universe, aggregates, GARCH, EWMA, realized, HAR and walk-forward sections
 (VM-A4); a model version, its configuration as a document and back
-(:func:`config_to_dict`, :func:`config_from_dict`), and ``us_vol_v1@1`` (A6-6, norn#29).
-``us_ret_v1`` and ``us_cma_v1`` wait on VM-A5: resolving them raises
+(:func:`config_to_dict`, :func:`config_from_dict`), and ``us_vol_v1@1`` (A6-6, norn#29);
+the covariance and CMA sections and ``us_cma_v1``'s configuration as a document
+(A5-4, A5-3). ``us_ret_v1`` and ``us_cma_v1`` wait on VM-A5: resolving them raises
 ``NotImplementedError`` naming their milestone and issue.
 """
 
@@ -754,6 +755,121 @@ class CovarianceConfig:
 COVARIANCE_V1 = CovarianceConfig(cov_min_months=60, cov_ewma_lambda=0.97, psd_tol=1e-12)
 
 
+# ---------------------------------------------------------------------------------------
+# The capital market assumptions (methodology §8.2-§8.6). Delivered by A5-3, norn#21;
+# ``us_cma_v1``'s configuration holds this section, with the asset classes and the
+# covariance.
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CmaConfig:
+    """The CMAs' numbers (methodology §8; Appendix A).
+
+    Every field is required, as in :class:`GarchConfig`. Inflation, real growth and
+    cash's long-run level and time constant are the owner's assumptions, confirmed on
+    2026-12-14; after publication any change is a new model version (ADR 0008).
+    """
+
+    #: `cma_horizons` (§8): years Y; the horizon in sessions is 252·Y.
+    cma_horizons: tuple[int, ...]
+    #: `cma_inflation`, π (§8.2): an annual rate, an assumption stated in every table.
+    cma_inflation: float
+    #: `cma_real_growth`, g (§8.2): real growth of aggregate earnings, an annual rate.
+    cma_real_growth: float
+    #: `cma_min_cap_coverage` (§8.2): a block whose members with a value hold less of the
+    #: members' cap than this is refused.
+    cma_min_cap_coverage: float
+    #: `ttm_max_age_months` (§8.2): the latest of the four quarters ends at most this many
+    #: months before t.
+    ttm_max_age_months: int
+    #: `ey_window_months` (§8.2): the month-ends the ten-year average earnings are over.
+    ey_window_months: int
+    #: `ey_lr_min_months` (§8.2): the values of EY10 the long-run level EY* needs.
+    ey_lr_min_months: int
+    #: `ey_reversion_years`, T_rev (§8.2): EY10 reverts to EY* linearly in logs over it.
+    ey_reversion_years: int
+    #: `cma_cash_long_run`, r_LR (§8.4): an annual rate, used as ln(1 + r_LR) (§2.7).
+    cma_cash_long_run: float
+    #: `cma_cash_tau_years`, τ_c (§8.4): the time constant of cash's reversion, in years.
+    cma_cash_tau_years: float
+    #: `cma_band_probs` (§8.6): the outcome bands' probabilities, increasing in (0, 1).
+    cma_band_probs: tuple[float, ...]
+    #: `cma_assumption_band` (§8.6): π and g each move by ± this for the assumption band.
+    cma_assumption_band: float
+    #: `bill_rule` (§7.1, §8.4): the DTB3 discount rate is quoted on a 360-day basis for
+    #: a bill of 91 days; one rule with :class:`ReturnsConfig`'s.
+    bill_days: int
+    bill_basis_days: int
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        y = self.cma_horizons
+        if not y or list(y) != sorted(set(y)) or y[0] < 1:
+            problems.append("cma_horizons must be strictly increasing whole years, from 1")
+        for name in ("cma_inflation", "cma_real_growth", "cma_cash_long_run"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value > -1.0):
+                problems.append(f"{name} must be a finite rate above -1")
+        if not 0.0 < self.cma_min_cap_coverage <= 1.0:
+            problems.append("cma_min_cap_coverage must be in (0, 1]")
+        for name in (
+            "ttm_max_age_months",
+            "ey_window_months",
+            "ey_lr_min_months",
+            "ey_reversion_years",
+        ):
+            if getattr(self, name) < 1:
+                problems.append(f"{name} must be at least 1")
+        if not (math.isfinite(self.cma_cash_tau_years) and self.cma_cash_tau_years > 0.0):
+            problems.append("cma_cash_tau_years must be positive")
+        p = self.cma_band_probs
+        if not p or list(p) != sorted(set(p)) or not p[0] > 0.0 or not p[-1] < 1.0:
+            problems.append("cma_band_probs must be strictly increasing in (0, 1)")
+        if not 0.0 <= self.cma_assumption_band < 1.0:
+            problems.append("cma_assumption_band must be in [0, 1)")
+        if self.bill_days < 1 or self.bill_basis_days < 1:
+            problems.append("bill_days and bill_basis_days must be positive")
+        if problems:
+            raise ValueError("CmaConfig: " + "; ".join(problems))
+
+
+#: Version 1 (methodology Appendix A). ``cma_inflation``, ``cma_real_growth``,
+#: ``cma_cash_long_run`` and ``cma_cash_tau_years`` were confirmed by the owner on
+#: 2026-12-14; they are assumptions, stated as such in every CMA table.
+CMA_V1 = CmaConfig(
+    cma_horizons=(3, 5, 10),
+    cma_inflation=0.025,
+    cma_real_growth=0.020,
+    cma_min_cap_coverage=0.90,
+    ttm_max_age_months=15,
+    ey_window_months=120,
+    ey_lr_min_months=60,
+    ey_reversion_years=10,
+    cma_cash_long_run=0.030,
+    cma_cash_tau_years=2.0,
+    cma_band_probs=(0.05, 0.25, 0.75, 0.95),
+    cma_assumption_band=0.01,
+    bill_days=91,
+    bill_basis_days=360,
+)
+
+
+@dataclass(frozen=True)
+class UsCmaConfig:
+    """``us_cma_v1``'s whole configuration: the CMAs, the asset classes and the
+    covariance (ADR 0008 decision 4). Every number that changes one of its outputs is
+    here, so in its model document and its hash (:func:`cma_config_to_dict`)."""
+
+    cma: CmaConfig
+    asset_classes: AssetClassesConfig
+    covariance: CovarianceConfig
+
+
+#: Version 1 (methodology Appendix A).
+US_CMA_CONFIG_V1 = UsCmaConfig(cma=CMA_V1, asset_classes=ASSET_CLASSES_V1, covariance=COVARIANCE_V1)
+
+
 @dataclass(frozen=True)
 class WalkForwardConfig:
     """The walk-forward schedule and the fallback rule, with the sections they drive.
@@ -821,7 +937,7 @@ WALK_FORWARD_V1 = WalkForwardConfig(
 # ---------------------------------------------------------------------------
 
 #: How a configuration section's number is spelled in a model document.
-_Plain = int | float | str | bool | list[Any] | dict[str, Any]
+_Plain = int | float | str | bool | list[Any] | dict[str, Any] | None
 
 
 def _to_plain(value: Any) -> _Plain:
@@ -831,8 +947,8 @@ def _to_plain(value: Any) -> _Plain:
         return value.isoformat()
     if isinstance(value, tuple):
         return [_to_plain(v) for v in value]
-    if isinstance(value, (bool, int, float, str)):
-        return value
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value  # None: a field that does not apply (an asset class's proxy id)
     raise TypeError(f"{type(value).__name__} has no place in a model document")
 
 
@@ -850,6 +966,15 @@ def config_to_dict(config: WalkForwardConfig) -> dict[str, Any]:
 
 def _bad(path: str, why: str) -> InputError:
     return InputError(f"model configuration: {path} {why}", field=path)
+
+
+def cma_config_to_dict(config: UsCmaConfig) -> dict[str, Any]:
+    """``us_cma_v1``'s configuration as its model document holds it (ADR 0008 decision
+    4): every field of every section, by its name, as :func:`config_to_dict` writes
+    ``us_vol_v1``'s. Changing any number changes the document, so the hash."""
+    plain = _to_plain(config)
+    assert isinstance(plain, dict)
+    return plain
 
 
 def _from_plain(tp: Any, value: Any, path: str) -> Any:
