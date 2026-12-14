@@ -2,9 +2,18 @@
 reverse-optimization cross-check (ADR 0003, ADR 0004; methodology §8).
 
 Built: the asset classes' proxy return series and which classes are present on each
-origin (A5-2, norn#20). The CMAs and their bands (A5-3, norn#21) and the
+origin (A5-2, norn#20); the CMAs' figures, their geometric and arithmetic forms and
+their bands (A5-3, norn#21). US equity's blocks from the statements (A5-3) and the
 reverse-optimization cross-check (A5-5, norn#23) are not: they raise
 ``NotImplementedError`` naming their milestone and issue.
+
+**The CMAs** (§8.2-§8.6, as the A5-3 note makes them exact) are annualized log returns
+μ_Y, a rate taken as ln(1 + rate) before it is summed (§2.7): a Treasury bucket's yield
+plus roll-down, an approximation; cash's path to its long-run level; US equity's
+Grinold-Kroner identity, full and ex-valuation. Their forms are G_Y and A_Y, and their
+bands two kinds never merged: outcome bands, lognormal quantiles of the realized
+annualized return; and equity's assumption band, over π ± b, g ± b and the valuation
+term none or full.
 
 **One series per class, from its stated proxy, never spliced** (ADR 0004 decisions
 8-9). Each is a monthly log total return at each month-end m, made from what is known
@@ -39,7 +48,8 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Any, NoReturn
+from statistics import NormalDist
+from typing import Any, Literal, NoReturn
 
 import numpy as np
 import pyarrow as pa
@@ -49,15 +59,17 @@ from numpy.typing import NDArray
 from norn._planned import planned
 from norn.aggregates import MARKET, aggregates
 from norn.data import Source
-from norn.errors import ClassAbsence, InputError
+from norn.errors import ClassAbsence, CmaRefusal, InputError, OutputInvariantError
 from norn.model import (
     AGGREGATES_V1,
     ASSET_CLASSES_V1,
+    CMA_V1,
     REALIZED_V1,
     UNIVERSE_V1,
     AggregatesConfig,
     AssetClass,
     AssetClassesConfig,
+    CmaConfig,
     RealizedConfig,
     UniverseConfig,
 )
@@ -475,18 +487,336 @@ def _order(config: AssetClassesConfig, code: str) -> int:
 
 
 # ---------------------------------------------------------------------------------------
+# The capital market assumptions (§8.2-§8.4) and their forms and bands (§2.7, §8.6)
+# ---------------------------------------------------------------------------------------
+
+#: The method behind a figure: its series in fafnir (``ac_cma_building_block``,
+#: ``ac_cma_yield_rolldown``, ``ac_cma_cash``).
+CmaMethod = Literal["building_block", "yield_rolldown", "cash"]
+#: Which total a figure is: equity's two (§8.2), or the one a Treasury bucket and cash have.
+CmaVariant = Literal["full", "ex_valuation", "total"]
+SESSIONS_PER_YEAR = 252
+
+
+@dataclass(frozen=True)
+class CmaFigure:
+    """One class's expected annualized **log** return μ_Y at horizon ``years`` (§2.7).
+
+    ``components`` are the parts μ is the sum of, or the inputs it is made from, by
+    name, in the order §8 writes them; ``assumptions`` are the fixed numbers it used,
+    stated as assumptions, not data, in every table; ``beside`` are figures shown beside
+    it and never in its place (a bucket's yield-only figure, cash's matching DGS yield).
+    """
+
+    class_code: str
+    years: int
+    method: CmaMethod
+    variant: CmaVariant
+    mu: float
+    components: tuple[tuple[str, float], ...]
+    assumptions: tuple[tuple[str, float], ...] = ()
+    beside: tuple[tuple[str, float], ...] = ()
+    label: str = ""
+
+    @property
+    def horizon_sessions(self) -> int:
+        return SESSIONS_PER_YEAR * self.years
+
+
+def _finite_mu(figure: CmaFigure) -> CmaFigure:
+    if not math.isfinite(figure.mu):
+        raise OutputInvariantError(
+            f"{figure.class_code}'s {figure.years}-year CMA is not finite: {figure.mu!r}"
+        )
+    return figure
+
+
+# -- Treasuries (§8.3) -------------------------------------------------------------------
+
+
+def continuous_yield(y: float) -> float:
+    """y_cc = 2 ln(1 + y/2): a bond-equivalent (semiannual) yield as a log rate."""
+    if not (math.isfinite(y) and y > -2.0):
+        raise InputError(f"a yield of {y!r} has no continuously compounded form")
+    return 2.0 * math.log1p(y / 2.0)
+
+
+def modified_duration(y: float, maturity_years: int) -> float:
+    """D_M = (1/y)(1 − (1 + y/2)^(−2M)): a semiannual par bond's modified duration; its
+    limit M at y = 0."""
+    if maturity_years < 1:
+        raise ValueError(f"a par bond's maturity of {maturity_years!r} years is not a bucket")
+    if abs(y) < 1e-12:
+        return float(maturity_years)
+    return -math.expm1(-2.0 * maturity_years * math.log1p(y / 2.0)) / y
+
+
+def treasury_cma(
+    code: str, maturity_years: int, curve: Curve, config: CmaConfig = CMA_V1
+) -> tuple[CmaFigure, ...] | None:
+    """A bucket of key maturity M at every horizon, from the curve as known at t
+    (§8.3): μ_Y = y_cc + RD_M, RD_M = D_M (y_M − y_{M−1}), the same for every Y.
+    **An approximation** (static curve, no convexity, no change of duration), labelled
+    so; the yield-only figure y_cc is beside it. None when the curve does not give
+    y_M and y_{M−1}: the bucket is absent (``curve_missing``)."""
+    y_m = curve.yield_at(maturity_years)
+    y_m1 = curve.yield_at(maturity_years - 1)
+    if y_m is None or y_m1 is None:
+        return None
+    y_cc = continuous_yield(y_m)
+    duration = modified_duration(y_m, maturity_years)
+    rolldown = duration * (y_m - y_m1)
+    return tuple(
+        _finite_mu(
+            CmaFigure(
+                class_code=code,
+                years=years,
+                method="yield_rolldown",
+                variant="total",
+                mu=y_cc + rolldown,
+                components=(
+                    ("yield_cc", y_cc),
+                    ("rolldown", rolldown),
+                    ("yield", y_m),
+                    ("yield_one_year_shorter", y_m1),
+                    ("modified_duration", duration),
+                ),
+                beside=(("yield_only", y_cc),),
+                label="approximation: static curve, no convexity, no change of duration",
+            )
+        )
+        for years in config.cma_horizons
+    )
+
+
+# -- Cash (§8.4) -------------------------------------------------------------------------
+
+
+def cash_rate(rate_pct: float, config: CmaConfig = CMA_V1) -> float:
+    """r₀ = ln(1/P) · 365/91, P = 1 − rate · 91/360: the DTB3 rate in force at t as an
+    annual log rate, by the bill rule of §7.1."""
+    price = 1.0 - rate_pct / 100.0 * config.bill_days / config.bill_basis_days
+    if not (math.isfinite(price) and price > 0.0):
+        raise InputError(f"a DTB3 rate of {rate_pct!r}% gives a bill price of {price!r}")
+    return math.log(1.0 / price) * 365.0 / config.bill_days
+
+
+def cash_cma(
+    rate_pct: float, curve: Curve | None, config: CmaConfig = CMA_V1, code: str = "cash"
+) -> tuple[CmaFigure, ...]:
+    """Cash at every horizon (§8.4): r₀ reverting exponentially to r_LR with time
+    constant τ_c, μ_Y = r_LR + (r₀ − r_LR)(τ_c/Y)(1 − e^(−Y/τ_c)), r_LR = ln(1 +
+    ``cma_cash_long_run``) (§2.7). The matching-maturity DGS yield, as a log rate, is
+    beside it when the curve as known at t gives it."""
+    r0 = cash_rate(rate_pct, config)
+    r_lr = math.log1p(config.cma_cash_long_run)
+    tau = config.cma_cash_tau_years
+    out = []
+    for years in config.cma_horizons:
+        weight = (tau / years) * -math.expm1(-years / tau)
+        matching = None if curve is None else curve.yield_at(years)
+        out.append(
+            _finite_mu(
+                CmaFigure(
+                    class_code=code,
+                    years=years,
+                    method="cash",
+                    variant="total",
+                    mu=r_lr + (r0 - r_lr) * weight,
+                    components=(
+                        ("rate_now", r0),
+                        ("rate_long_run", r_lr),
+                        ("weight_on_now", weight),
+                    ),
+                    assumptions=(
+                        ("cash_long_run", config.cma_cash_long_run),
+                        ("cash_tau_years", tau),
+                    ),
+                    beside=()
+                    if matching is None
+                    else ((f"dgs_{years}y_cc", continuous_yield(matching)),),
+                )
+            )
+        )
+    return tuple(out)
+
+
+# -- US equity: the Grinold-Kroner identity (§8.2) ---------------------------------------
+
+
+@dataclass(frozen=True)
+class EquityBlocks:
+    """The building blocks at month-end t (§8.2): DY_t and NBY_t, and the valuation
+    inputs EY10_t and EY*_t, None when their history is short."""
+
+    dividend_yield: float
+    net_buyback_yield: float
+    ey10: float | None
+    ey_star: float | None
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.dividend_yield) and self.dividend_yield > -1.0):
+            raise InputError(f"a dividend yield of {self.dividend_yield!r} is not a yield")
+        if not (math.isfinite(self.net_buyback_yield) and self.net_buyback_yield < 1.0):
+            raise InputError(f"a net buyback yield of {self.net_buyback_yield!r} is not a yield")
+        for name in ("ey10", "ey_star"):
+            value = getattr(self, name)
+            if value is not None and not (math.isfinite(value) and value > 0.0):
+                raise InputError(f"{name} of {value!r} is not a positive earnings yield")
+
+
+def valuation_term(ey10: float, ey_star: float, years: int, config: CmaConfig = CMA_V1) -> float:
+    """v_Y = (min(1, Y/T_rev)/Y) ln(EY10_t / EY*_t): negative when the market is
+    expensive (§8.2)."""
+    share = min(1.0, years / config.ey_reversion_years)
+    return share / years * math.log(ey10 / ey_star)
+
+
+def _gk(dy: float, nby: float, g: float, pi: float, v: float) -> float:
+    return math.log1p(dy) - math.log1p(-nby) + math.log1p(g) + math.log1p(pi) + v
+
+
+@dataclass(frozen=True)
+class EquityCma:
+    """US equity's two totals at every horizon (§8.2): ``ex_valuation`` at every origin,
+    ``full`` only when EY10 and EY* exist, else ``refused`` names why."""
+
+    ex_valuation: tuple[CmaFigure, ...]
+    full: tuple[CmaFigure, ...]
+    refused: CmaRefusal | None
+
+
+def equity_cma(
+    blocks: EquityBlocks, config: CmaConfig = CMA_V1, code: str = "us_equity"
+) -> EquityCma:
+    """μ_Y = ln(1 + DY_t) − ln(1 − NBY_t) + ln(1 + g) + ln(1 + π) + v_Y (§8.2): the
+    Grinold-Kroner identity in logs, π and g the fixed assumptions, stated as such. The
+    full total is refused (``valuation_history_short``) without EY10 and EY*."""
+    pi, g = config.cma_inflation, config.cma_real_growth
+    dy, nby = blocks.dividend_yield, blocks.net_buyback_yield
+    parts = (
+        ("dividend_yield", math.log1p(dy)),
+        ("net_buyback_yield", -math.log1p(-nby)),
+        ("real_growth", math.log1p(g)),
+        ("inflation", math.log1p(pi)),
+    )
+    assumptions = (("inflation", pi), ("real_growth", g))
+    ex = tuple(
+        _finite_mu(
+            CmaFigure(
+                code,
+                y,
+                "building_block",
+                "ex_valuation",
+                _gk(dy, nby, g, pi, 0.0),
+                parts,
+                assumptions,
+            )
+        )
+        for y in config.cma_horizons
+    )
+    if blocks.ey10 is None or blocks.ey_star is None:
+        return EquityCma(ex, (), CmaRefusal.VALUATION_HISTORY_SHORT)
+    full = []
+    for y in config.cma_horizons:
+        v = valuation_term(blocks.ey10, blocks.ey_star, y, config)
+        full.append(
+            _finite_mu(
+                CmaFigure(
+                    code,
+                    y,
+                    "building_block",
+                    "full",
+                    _gk(dy, nby, g, pi, v),
+                    (*parts, ("valuation", v)),
+                    assumptions,
+                )
+            )
+        )
+    return EquityCma(ex, tuple(full), None)
+
+
+# -- Geometric, arithmetic and bands (§2.7, §8.6) ----------------------------------------
+
+
+def _checked_variance(s2: float) -> float:
+    if not (math.isfinite(s2) and s2 >= 0.0):
+        raise InputError(f"an annualized log variance of {s2!r} is not a variance")
+    return s2
+
+
+def geometric(mu: float) -> float:
+    """G_Y = exp(μ_Y) − 1: the compound growth rate, the median outcome (§2.7)."""
+    return math.expm1(mu)
+
+
+def arithmetic(mu: float, s2: float) -> float:
+    """A_Y = exp(μ_Y + s²_Y/2) − 1: the expected one-year simple return, exact under the
+    lognormal assumption; never G + s²/2 (§2.7)."""
+    return math.expm1(mu + _checked_variance(s2) / 2.0)
+
+
+_NORMAL = NormalDist()
+
+
+def outcome_bands(
+    mu: float, s2: float, years: int, config: CmaConfig = CMA_V1
+) -> tuple[tuple[float, float], ...]:
+    """(p, Q_p) for p in ``cma_band_probs``: Q_p = exp(μ_Y + z_p s_Y/√Y) − 1, the
+    quantiles of the realized annualized geometric return over Y years if the CMA were
+    exactly right under iid lognormal returns (§8.6). They describe randomness, not
+    uncertainty about μ_Y."""
+    if years < 1:
+        raise ValueError(f"a band over {years!r} years")
+    sd = math.sqrt(_checked_variance(s2) / years)
+    return tuple((p, math.expm1(mu + _NORMAL.inv_cdf(p) * sd)) for p in config.cma_band_probs)
+
+
+@dataclass(frozen=True)
+class AssumptionBand:
+    """The range of US equity's G_Y as π and g each move by ±``cma_assumption_band`` and
+    the valuation term runs from none to full (§8.6), with the setting behind each end:
+    ``(inflation, real_growth, valuation)``, valuation ``none`` or ``full``. Without
+    EY10 and EY* the valuation term is ``none`` at both ends, and ``valuation_refused``
+    says why."""
+
+    years: int
+    low: float
+    high: float
+    low_setting: tuple[float, float, str]
+    high_setting: tuple[float, float, str]
+    valuation_refused: CmaRefusal | None
+
+
+def assumption_band(blocks: EquityBlocks, years: int, config: CmaConfig = CMA_V1) -> AssumptionBand:
+    """Every corner of π ± b, g ± b and the valuation term none or full; the band is
+    the lowest and highest G_Y among them, never merged with an outcome band."""
+    b = config.cma_assumption_band
+    valuations: list[tuple[str, float]] = [("none", 0.0)]
+    refused: CmaRefusal | None = CmaRefusal.VALUATION_HISTORY_SHORT
+    if blocks.ey10 is not None and blocks.ey_star is not None:
+        valuations.append(("full", valuation_term(blocks.ey10, blocks.ey_star, years, config)))
+        refused = None
+    corners = []
+    for pi in (config.cma_inflation - b, config.cma_inflation + b):
+        for g in (config.cma_real_growth - b, config.cma_real_growth + b):
+            for name, v in valuations:
+                mu = _gk(blocks.dividend_yield, blocks.net_buyback_yield, g, pi, v)
+                corners.append((geometric(mu), (pi, g, name)))
+    low = min(corners, key=lambda c: c[0])
+    high = max(corners, key=lambda c: c[0])
+    return AssumptionBand(years, low[0], high[0], low[1], high[1], refused)
+
+
+# ---------------------------------------------------------------------------------------
 # Not built yet
 # ---------------------------------------------------------------------------------------
 
 
-def capital_market_assumptions() -> NoReturn:
-    """Planned: the CMAs (VM-A5, norn#21)."""
-    planned("VM-A5", "The CMAs", 21)
-
-
-def cma_bands() -> NoReturn:
-    """Planned: the CMA bands (VM-A5, norn#21)."""
-    planned("VM-A5", "The CMA bands", 21)
+def equity_blocks() -> NoReturn:
+    """Planned: US equity's building blocks from the statements, DY, NBY, EY10 and EY*
+    (VM-A5, norn#21)."""
+    planned("VM-A5", "The equity building blocks from the statements", 21)
 
 
 def reverse_optimization() -> NoReturn:

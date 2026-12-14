@@ -461,9 +461,17 @@ reported beside the CMAs.
 - RV-IDs: RV1, RV13. ADRs: 0003, 0008. Blocked by: A5-2.
 - Acceptance:
   - [ ] equity by building blocks with fixed inflation and real-growth assumptions from the configuration, stated as assumptions in every table
-  - [ ] Treasuries by starting yield plus roll-down; cash from DTB3
-  - [ ] geometric and arithmetic forms; bands per the methodology
-  - [ ] changing an assumption changes the model hash (tested)
+  - [x] Treasuries by starting yield plus roll-down; cash from DTB3
+  - [x] geometric and arithmetic forms; bands per the methodology
+  - [x] changing an assumption changes the model hash (tested)
+  (0.22.0, the first part: `CmaConfig` (`CMA_V1`) and `us_cma_v1`'s whole configuration,
+  `UsCmaConfig`, in the hash through `cma_config_to_dict`; `norn.cma`'s Treasury,
+  cash and equity figures, the Grinold–Kroner identity with its two totals, the
+  geometric and arithmetic forms, the outcome bands and the assumption band, as
+  methodology §8's A5-3 note makes them exact. `cma_inflation`, `cma_real_growth`,
+  `cma_cash_long_run` and `cma_cash_tau_years` remain the owner's placeholders
+  (`CMA_V1_PLACEHOLDERS`). Open: equity's blocks from the statements (DY, NBY, EY10, EY*),
+  then the CMA dataset and the run, with A5-5's s²_Y)
 
 **A5-4 — Asset-class covariance** ([norn#22](https://github.com/rtrimble13/norn/issues/22))
 - Labels: `op-forecasts`, `milestone:VM-A5`

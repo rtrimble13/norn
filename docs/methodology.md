@@ -956,6 +956,35 @@ lognormal returns, Q_p = exp(μ_Y + z_p s_Y/√Y) − 1 for p ∈ {0.05, 0.25, 0
 ±`cma_assumption_band` (0.01) and the valuation term runs from none to full, with the
 setting behind each end.
 
+*Made exact at A5-3 (norn#21), the figures, forms and bands:*
+
+- **Every figure is an annualized log return** μ_Y at Y ∈ `cma_horizons`, horizon 252·Y
+  sessions. A rate is a log rate before it is summed (§2.7): ln(1 + π), ln(1 + g),
+  ln(1 + DY_t), −ln(1 − NBY_t), and for cash r_LR = ln(1 + `cma_cash_long_run`), so r₀ and
+  the level it reverts to are in one unit.
+- **A Treasury bucket** takes y_M and y_{M−1} from the curve as known at t (§8.1's note),
+  linear in maturity between the tenors present; a curve that gives neither is the
+  bucket's absence (`curve_missing`). D_M at y_M = 0 is its limit M. y_cc + RD_M sums a log
+  yield and a price gain, as written: part of the approximation, labelled. The figure
+  lists y_M, y_{M−1}, D_M, y_cc and RD_M.
+- **Cash's** matching DGS yield at Y years is shown as a log rate, 2 ln(1 + y/2), when the
+  curve as known at t reaches Y; otherwise nothing is shown beside it.
+- **Equity's** two totals share every block; the full total adds v_Y. Without EY10 or EY*
+  only the ex-valuation total is made, and the full total's refusal
+  (`valuation_history_short`, `norn.errors.CmaRefusal`) is listed. Each figure lists its
+  blocks as log terms and states π and g as assumptions.
+- **z_p** is the standard normal quantile, computed in the standard library
+  (`statistics.NormalDist`), so the same on every CPU.
+- **The assumption band** is the lowest and highest G_Y over every corner of π ± b, g ± b
+  (b = `cma_assumption_band`) and the valuation term none or full. μ is monotone in each,
+  so the low end is π − b, g − b and the valuation term if it is negative (none if
+  positive), and the high end the opposite. Each end names its setting. Without EY10 or
+  EY* the valuation term is none at both ends, and the band says so. It is equity's
+  alone: cash and the buckets have no π or g.
+- The arithmetic form and the outcome bands take s²_Y from §8.5, built at A5-5.
+- **US equity's blocks from the statements** (DY_t, NBY_t, EY10_t and EY*_t, with the TTM
+  rule and the cap coverage) are the rest of A5-3.
+
 ### 8.7 Asset-class covariance
 
 Over the classes present at t except cash (the risk-free asset), from monthly log total

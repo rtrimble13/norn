@@ -7,6 +7,26 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-14
+
+- The CMAs' figures, forms and bands, the first part of A5-3 (roadmap milestone VM-A5,
+  norn#21; ADRs 0003, 0008; methodology §2.7, §8.2-§8.6 and §8's A5-3 note). No
+  computed value of `us_vol_v1` changes.
+  - `CmaConfig` (`CMA_V1`) holds §8's numbers from Appendix A, and `UsCmaConfig` is
+    `us_cma_v1`'s whole configuration (the CMAs, the asset classes and the covariance).
+    `cma_config_to_dict` puts it in the model document, so changing any assumption
+    changes the hash (tested). `cma_inflation`, `cma_real_growth`, `cma_cash_long_run`
+    and `cma_cash_tau_years` remain the owner's placeholders (`CMA_V1_PLACEHOLDERS`).
+  - `norn.cma`: a Treasury bucket's yield plus roll-down (labelled an approximation,
+    with the yield-only figure beside it); cash's path from the DTB3 rate to its
+    long-run level (with the matching DGS yield beside it); US equity's Grinold–Kroner
+    identity in logs, its full and ex-valuation totals, the full one refused
+    (`valuation_history_short`) without the valuation history; the geometric and
+    arithmetic forms; the outcome bands; and the assumption band, with the setting
+    behind each end.
+  - A model document now writes a field that does not apply as null (an asset class's
+    proxy id). No existing model's document changes.
+
 ## [0.21.0] - 2026-12-14
 
 - The asset-class covariance (roadmap milestone VM-A5, issue A5-4, norn#22; ADRs 0003,

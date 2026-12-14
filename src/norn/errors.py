@@ -212,3 +212,10 @@ class CovarianceRefusal(StrEnum):
     SHORT_HISTORY = "short_history"  # a class: under cov_min_months returns up to the origin
     SHORT_WINDOW = "short_window"  # the matrix: under cov_min_months months common to all
     NO_CLASS = "no_class"  # the matrix: no present class but cash has the history
+
+
+class CmaRefusal(StrEnum):
+    """Why a CMA figure is not made at an origin: a closed list, each listed in the CMA
+    table with the origin, never a zero (methodology §8.2)."""
+
+    VALUATION_HISTORY_SHORT = "valuation_history_short"  # no EY10 or EY* at t: no full total

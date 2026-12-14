@@ -46,11 +46,12 @@ def test_every_planned_function_raises_naming_its_milestone(module_name: str) ->
 
 @pytest.mark.parametrize(
     ("name", "issue"),
-    [("capital_market_assumptions", 21), ("cma_bands", 21), ("reverse_optimization", 23)],
+    [("equity_blocks", 21), ("reverse_optimization", 23)],
 )
 def test_unbuilt_cma_functions_still_raise(name: str, issue: int) -> None:
-    """The asset-class proxies are built (A5-2); the CMAs, their bands and the
-    reverse-optimization cross-check wait on A5-3 and A5-5."""
+    """The asset-class proxies (A5-2) and the CMAs' figures and bands (A5-3) are built;
+    the equity blocks from the statements (A5-3) and the reverse-optimization
+    cross-check (A5-5) are not."""
     import norn.cma as cma
 
     with pytest.raises(NotImplementedError, match=rf"milestone VM-A5 \(norn#{issue}"):
