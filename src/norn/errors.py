@@ -219,3 +219,15 @@ class CmaRefusal(StrEnum):
     table with the origin, never a zero (methodology §8.2)."""
 
     VALUATION_HISTORY_SHORT = "valuation_history_short"  # no EY10 or EY* at t: no full total
+    EARNINGS_NOT_POSITIVE = "earnings_not_positive"  # EY10 at t not positive: no full total
+    CAP_COVERAGE = "cap_coverage"  # a block's members with a value hold too little of the cap
+    NO_MEMBERS = "no_members"  # the market has no member at the month-end
+
+
+class TtmExclusion(StrEnum):
+    """Why a member has no trailing-twelve-month value for a block at a month-end, each
+    counted (methodology §8.2)."""
+
+    NO_TTM = "no_ttm"  # neither four contiguous quarters nor a fiscal year in force at t
+    NON_USD = "non_usd"  # a value it sums is not reported in USD: fafnir has no FX
+    STALE = "ttm_stale"  # it ends more than ttm_max_age_months before t

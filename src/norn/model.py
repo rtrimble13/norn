@@ -766,9 +766,9 @@ COVARIANCE_V1 = CovarianceConfig(cov_min_months=60, cov_ewma_lambda=0.97, psd_to
 class CmaConfig:
     """The CMAs' numbers (methodology §8; Appendix A).
 
-    Every field is required, as in :class:`GarchConfig`. Four are the owner's
-    **PLACEHOLDERS** until they are confirmed (:data:`CMA_V1_PLACEHOLDERS`); after
-    publication any change is a new model version (ADR 0008).
+    Every field is required, as in :class:`GarchConfig`. Inflation, real growth and
+    cash's long-run level and time constant are the owner's assumptions, confirmed on
+    2026-12-14; after publication any change is a new model version (ADR 0008).
     """
 
     #: `cma_horizons` (§8): years Y; the horizon in sessions is 252·Y.
@@ -834,8 +834,9 @@ class CmaConfig:
             raise ValueError("CmaConfig: " + "; ".join(problems))
 
 
-#: Version 1 (methodology Appendix A). The values :data:`CMA_V1_PLACEHOLDERS` names are
-#: not recommendations: the owner sets them before ``us_cma_v1@1`` can be resolved.
+#: Version 1 (methodology Appendix A). ``cma_inflation``, ``cma_real_growth``,
+#: ``cma_cash_long_run`` and ``cma_cash_tau_years`` were confirmed by the owner on
+#: 2026-12-14; they are assumptions, stated as such in every CMA table.
 CMA_V1 = CmaConfig(
     cma_horizons=(3, 5, 10),
     cma_inflation=0.025,
@@ -853,14 +854,6 @@ CMA_V1 = CmaConfig(
     bill_basis_days=360,
 )
 
-#: The fields of :data:`CMA_V1` that are still the owner's placeholders (Appendix A).
-CMA_V1_PLACEHOLDERS: tuple[str, ...] = (
-    "cma_inflation",
-    "cma_real_growth",
-    "cma_cash_long_run",
-    "cma_cash_tau_years",
-)
-
 
 @dataclass(frozen=True)
 class UsCmaConfig:
@@ -873,7 +866,7 @@ class UsCmaConfig:
     covariance: CovarianceConfig
 
 
-#: Version 1, with :data:`CMA_V1_PLACEHOLDERS` unconfirmed.
+#: Version 1 (methodology Appendix A).
 US_CMA_CONFIG_V1 = UsCmaConfig(cma=CMA_V1, asset_classes=ASSET_CLASSES_V1, covariance=COVARIANCE_V1)
 
 

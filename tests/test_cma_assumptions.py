@@ -33,9 +33,7 @@ from norn.cma import (
 from norn.errors import CmaRefusal, InputError
 from norn.model import (
     CMA_V1,
-    CMA_V1_PLACEHOLDERS,
     US_CMA_CONFIG_V1,
-    CmaConfig,
     UsCmaConfig,
     cma_config_to_dict,
 )
@@ -275,7 +273,6 @@ def test_the_same_configuration_hashes_the_same_and_holds_every_section() -> Non
     plain = cma_config_to_dict(US_CMA_CONFIG_V1)
     assert set(plain) == {"cma", "asset_classes", "covariance"}
     assert plain["cma"]["cma_inflation"] == 0.025
-    assert set(CMA_V1_PLACEHOLDERS) <= {f.name for f in dataclasses.fields(CmaConfig)}
 
 
 @pytest.mark.parametrize(

@@ -2,10 +2,10 @@
 reverse-optimization cross-check (ADR 0003, ADR 0004; methodology §8).
 
 Built: the asset classes' proxy return series and which classes are present on each
-origin (A5-2, norn#20); the CMAs' figures, their geometric and arithmetic forms and
-their bands (A5-3, norn#21). US equity's blocks from the statements (A5-3) and the
-reverse-optimization cross-check (A5-5, norn#23) are not: they raise
-``NotImplementedError`` naming their milestone and issue.
+origin (A5-2, norn#20); the CMAs' figures, US equity's blocks from the statements,
+their geometric and arithmetic forms and their bands (A5-3, norn#21). The
+reverse-optimization cross-check (A5-5, norn#23) is not: it raises
+``NotImplementedError`` naming its milestone and issue.
 
 **The CMAs** (§8.2-§8.6, as the A5-3 note makes them exact) are annualized log returns
 μ_Y, a rate taken as ln(1 + rate) before it is summed (§2.7): a Treasury bucket's yield
@@ -59,7 +59,7 @@ from numpy.typing import NDArray
 from norn._planned import planned
 from norn.aggregates import MARKET, aggregates
 from norn.data import Source
-from norn.errors import ClassAbsence, CmaRefusal, InputError, OutputInvariantError
+from norn.errors import ClassAbsence, CmaRefusal, InputError, OutputInvariantError, TtmExclusion
 from norn.model import (
     AGGREGATES_V1,
     ASSET_CLASSES_V1,
@@ -809,14 +809,405 @@ def assumption_band(blocks: EquityBlocks, years: int, config: CmaConfig = CMA_V1
 
 
 # ---------------------------------------------------------------------------------------
-# Not built yet
+# US equity's blocks from the statements (§8.2)
 # ---------------------------------------------------------------------------------------
 
+#: The SF1 line items the blocks are made from (§8.2), by block.
+EQUITY_ITEMS: dict[str, str] = {
+    "dividend_yield": "dividends_paid",  # ncfdiv: an outflow, negative
+    "net_buyback_yield": "net_equity_issuance",  # ncfcommon: a buyback negative
+    "earnings_yield": "net_income_common",  # netinccmn
+}
+#: Each block's sign on ∑ value / ∑ MC: DY and NBY are minus their outflows.
+_BLOCK_SIGN = {"dividend_yield": -1.0, "net_buyback_yield": -1.0, "earnings_yield": 1.0}
+#: Four quarters are contiguous when each ends 60 to 120 days after the one before:
+#: fu's rule (fu ``fundamentals._QUARTER_GAP``).
+QUARTER_GAP_DAYS = (60, 120)
 
-def equity_blocks() -> NoReturn:
-    """Planned: US equity's building blocks from the statements, DY, NBY, EY10 and EY*
-    (VM-A5, norn#21)."""
-    planned("VM-A5", "The equity building blocks from the statements", 21)
+
+@dataclass(frozen=True)
+class StatementValue:
+    """One version of one period's value of one item, as ``panel_statements`` serves it."""
+
+    period_type: str  # "quarter" or "annual"
+    fiscal_date: date
+    value: float | None
+    version_no: int
+    known_from: date
+    known_to: date | None
+    currency: str | None
+
+
+def in_force(rows: Sequence[StatementValue], t: date) -> dict[tuple[str, date], StatementValue]:
+    """Per period type and fiscal date, the version in force at t (§3.5): known from on
+    or before t and not superseded by t (``known_to`` after t, or none), the latest
+    ``known_from`` and then the highest ``version_no``."""
+    out: dict[tuple[str, date], StatementValue] = {}
+    for r in rows:
+        if r.known_from > t or (r.known_to is not None and r.known_to <= t):
+            continue
+        key = (r.period_type, r.fiscal_date)
+        cur = out.get(key)
+        if cur is None or (r.known_from, r.version_no) > (cur.known_from, cur.version_no):
+            out[key] = r
+    return out
+
+
+def months_before(day: date, months: int) -> date:
+    """The same day ``months`` calendar months earlier, the month's last day when it
+    has none (31 March less one month is 28 or 29 February)."""
+    total = day.year * 12 + day.month - 1 - months
+    year, month = divmod(total, 12)
+    month += 1
+    last = (date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)).day
+    return date(year, month, min(day.day, last))
+
+
+def _finite(value: float | None) -> bool:
+    return value is not None and math.isfinite(value)
+
+
+def ttm(
+    rows: Sequence[StatementValue], t: date, config: CmaConfig = CMA_V1
+) -> tuple[float, date] | TtmExclusion:
+    """An item's trailing twelve months at t, and the fiscal date it ends on (§8.2).
+
+    fu's rule, re-implemented: of the versions in force at t, the four latest quarters
+    when all have a value and each ends 60 to 120 days after the one before; else, or
+    when it ends later, the latest fiscal year with a value. Then refused, and counted,
+    when there is neither (``no_ttm``), when a value it sums is not in USD
+    (``non_usd``: fafnir has no FX), or when it ends more than ``ttm_max_age_months``
+    before t (``ttm_stale``). A missing quarter is never filled."""
+    forced = in_force(rows, t)
+    quarters = sorted(
+        (r for (p, _), r in forced.items() if p == "quarter"), key=lambda r: r.fiscal_date
+    )[-4:]
+    best: tuple[float, date, list[StatementValue]] | None = None
+    if len(quarters) == 4 and all(_finite(r.value) for r in quarters):
+        gaps = [
+            (b.fiscal_date - a.fiscal_date).days
+            for a, b in zip(quarters, quarters[1:], strict=False)
+        ]
+        if all(QUARTER_GAP_DAYS[0] <= g <= QUARTER_GAP_DAYS[1] for g in gaps):
+            total = math.fsum(float(r.value) for r in quarters if r.value is not None)
+            best = (total, quarters[-1].fiscal_date, quarters)
+    years = sorted(
+        (r for (p, _), r in forced.items() if p == "annual"), key=lambda r: r.fiscal_date
+    )
+    if years and _finite(years[-1].value) and (best is None or years[-1].fiscal_date > best[1]):
+        latest = years[-1]
+        assert latest.value is not None
+        best = (float(latest.value), latest.fiscal_date, [latest])
+    if best is None:
+        return TtmExclusion.NO_TTM
+    if any(r.currency != "USD" for r in best[2]):
+        return TtmExclusion.NON_USD
+    if best[1] < months_before(t, config.ttm_max_age_months):
+        return TtmExclusion.STALE
+    return best[0], best[1]
+
+
+@dataclass(frozen=True)
+class Block:
+    """One block at a month-end: sign · ∑ value / ∑ MC over the members with a value,
+    numerator and denominator over the same members (§8.2). ``coverage`` is their share
+    of all the members' cap; under ``cma_min_cap_coverage`` the block is refused
+    (``cap_coverage``) and ``value`` is None. ``excluded`` counts the members without
+    a value, by :class:`~norn.errors.TtmExclusion`."""
+
+    name: str
+    value: float | None
+    coverage: float
+    members: int
+    with_value: int
+    excluded: tuple[tuple[str, int], ...]
+    refused: CmaRefusal | None
+
+
+def block(
+    name: str,
+    values: Mapping[int, tuple[float, date] | TtmExclusion],
+    caps: Mapping[int, float],
+    config: CmaConfig = CMA_V1,
+) -> Block:
+    """Block ``name`` over the members ``caps`` names (their caps at the month-end),
+    ``values`` each member's TTM or why it has none."""
+    counts = dict.fromkeys((e.value for e in TtmExclusion), 0)
+    if not caps:
+        return Block(name, None, 0.0, 0, 0, tuple(counts.items()), CmaRefusal.NO_MEMBERS)
+    numerator: list[float] = []
+    covered: list[float] = []
+    for sid in sorted(caps):
+        got = values.get(sid, TtmExclusion.NO_TTM)
+        if isinstance(got, TtmExclusion):
+            counts[got.value] += 1
+            continue
+        numerator.append(got[0])
+        covered.append(caps[sid])
+    total_cap = math.fsum(caps[s] for s in sorted(caps))
+    coverage = math.fsum(covered) / total_cap
+    excluded = tuple(counts.items())
+    if coverage < config.cma_min_cap_coverage:
+        return Block(
+            name, None, coverage, len(caps), len(covered), excluded, CmaRefusal.CAP_COVERAGE
+        )
+    value = _BLOCK_SIGN[name] * math.fsum(numerator) / math.fsum(covered)
+    return Block(name, value, coverage, len(caps), len(covered), excluded, None)
+
+
+@dataclass(frozen=True)
+class EquityMonth:
+    """A month-end's three blocks (§8.2) and the input market's log total return over
+    the month ending there, None when a session in it has none."""
+
+    month_end: date
+    dividend_yield: Block
+    net_buyback_yield: Block
+    earnings_yield: Block
+    market_log_return: float | None
+
+
+@dataclass(frozen=True)
+class EquityMonths:
+    """:func:`equity_months`'s result: one :class:`EquityMonth` per month-end, in order,
+    and the lineage of every read."""
+
+    months: tuple[EquityMonth, ...]
+    lineage: list[dict[str, Any]]
+
+    def table(self) -> pa.Table:
+        """One row per month-end and block: its value, coverage, counts and refusal."""
+        rows = []
+        for m in self.months:
+            for b in (m.dividend_yield, m.net_buyback_yield, m.earnings_yield):
+                rows.append(
+                    {
+                        "month_end": m.month_end,
+                        "block": b.name,
+                        "value": b.value,
+                        "coverage": b.coverage,
+                        "members": b.members,
+                        "with_value": b.with_value,
+                        "refused": None if b.refused is None else b.refused.value,
+                        **{f"excluded_{k}": v for k, v in b.excluded},
+                        "market_log_return": m.market_log_return,
+                    }
+                )
+        return pa.Table.from_pylist(rows, schema=_EQUITY_MONTH_SCHEMA)
+
+
+_EQUITY_MONTH_SCHEMA = pa.schema(
+    [
+        ("month_end", pa.date32()),
+        ("block", pa.string()),
+        ("value", pa.float64()),
+        ("coverage", pa.float64()),
+        ("members", pa.int32()),
+        ("with_value", pa.int32()),
+        ("refused", pa.string()),
+        *((f"excluded_{e.value}", pa.int32()) for e in TtmExclusion),
+        ("market_log_return", pa.float64()),
+    ]
+)
+
+
+def _statement_values(table: pa.Table) -> dict[tuple[int, str], list[StatementValue]]:
+    out: dict[tuple[int, str], list[StatementValue]] = {}
+    for r in table.to_pylist():
+        out.setdefault((int(r["security_id"]), r["item"]), []).append(
+            StatementValue(
+                r["period_type"],
+                r["fiscal_date"],
+                r["value"],
+                int(r["version_no"]),
+                r["known_from"],
+                r["known_to"],
+                r["reported_currency"],
+            )
+        )
+    return out
+
+
+def equity_months(
+    source: Source,
+    start: date,
+    end: date,
+    config: CmaConfig = CMA_V1,
+    *,
+    aggregates_config: AggregatesConfig = AGGREGATES_V1,
+    realized: RealizedConfig = REALIZED_V1,
+    universe: UniverseConfig = UNIVERSE_V1,
+) -> EquityMonths:
+    """The blocks at every month-end from ``start`` to ``end`` (§8.2), from the market's
+    members as known at each month-end's close and their caps then (the size buckets'
+    review, §4.3), and each member's statements in force at the month-end, under the
+    issuer's statements id. The market's month is ∑ ln(1 + R_s) over the month's
+    sessions. Nothing is read past ``end`` except the published calendar.
+
+    A month's values are monthly scalars: a run builds the history in chunks and keeps
+    only these (``docs/performance-budgets.md``)."""
+    if end < start:
+        raise InputError(f"equity blocks: end date {end} precedes start date {start}")
+    lo = _first_of_month_before(start, 1)
+    market = aggregates(source, lo, end, aggregates_config, realized, universe, final_review=True)
+    cal_read = source.calendar(lo, end + timedelta(days=_AHEAD_DAYS))
+    every = [
+        d
+        for d, is_open in zip(
+            cal_read.table["date"].to_pylist(), cal_read.table["is_open"].to_pylist(), strict=True
+        )
+        if is_open
+    ]
+    calendar = Calendar(tuple(every), max(cal_read.table["date"].to_pylist()))
+    flags = calendar.month_end
+    ends = [d for i, d in enumerate(calendar.sessions) if flags[i] == 1 and start <= d <= end]
+    lineage = [*market.lineage, cal_read.lineage]
+
+    reviews: dict[date, dict[int, float]] = {}
+    for r in market.buckets.to_pylist():
+        reviews.setdefault(r["review_date"], {})[int(r["security_id"])] = float(r["market_cap"])
+    members = sorted({sid for m in ends for sid in reviews.get(m, {})})
+    statements_of: dict[int, int] = {}
+    if members:
+        meta = source.universe(lo, end, members)
+        lineage.append(meta.lineage)
+        for r in meta.table.to_pylist():
+            sid = int(r["security_id"])
+            statements_of[sid] = int(r["statements_security_id"] or sid)
+    values: dict[tuple[int, str], list[StatementValue]] = {}
+    if members and ends:
+        read = source.statements(
+            sorted(EQUITY_ITEMS.values()),
+            ends[0],
+            ends[-1],
+            sorted({statements_of.get(s, s) for s in members}),
+        )
+        lineage.append(read.lineage)
+        values = _statement_values(read.table)
+
+    totals = market.total_returns(MARKET)
+    at = {d: i for i, d in enumerate(market.sessions)}
+    months = []
+    for m in ends:
+        caps = reviews.get(m, {})
+        blocks = {}
+        for name, item in EQUITY_ITEMS.items():
+            got = {
+                sid: ttm(values.get((statements_of.get(sid, sid), item), []), m, config)
+                for sid in caps
+            }
+            blocks[name] = block(name, got, caps, config)
+        first = date(m.year, m.month, 1)
+        days = [d for d in calendar.sessions if first <= d <= m]
+        if not days or any(d not in at for d in days):
+            raise InputError(f"the market aggregate does not cover the month ending {m}")
+        month = [float(totals[at[d]]) for d in days]
+        log_return = (
+            None if any(math.isnan(x) for x in month) else math.fsum(math.log1p(x) for x in month)
+        )
+        months.append(
+            EquityMonth(
+                m,
+                blocks["dividend_yield"],
+                blocks["net_buyback_yield"],
+                blocks["earnings_yield"],
+                log_return,
+            )
+        )
+    return EquityMonths(tuple(months), lineage)
+
+
+@dataclass(frozen=True)
+class EquityBlocksAt:
+    """US equity's blocks at a month-end (§8.2), or why there are none. ``blocks`` is
+    None when DY or NBY is refused (``refused`` names the first refusal); otherwise its
+    EY10 and EY* are None when ``valuation_refused`` says why."""
+
+    month_end: date
+    blocks: EquityBlocks | None
+    refused: CmaRefusal | None
+    valuation_refused: CmaRefusal | None
+
+
+def equity_blocks(
+    months: Sequence[EquityMonth], config: CmaConfig = CMA_V1
+) -> tuple[EquityBlocksAt, ...]:
+    """The blocks at every month-end of ``months``, every month-end from the history's
+    first, consecutive (§8.2). EY10_t = mean over the last ``ey_window_months``
+    month-ends m of EY_m · I_m / I_t, I the input market's total-return index: every
+    one of them needs EY_m and every month after it through t its market return. The
+    long-run level EY*_t = exp(mean ln EY10 over the month-ends on or before t that
+    have one), from at least ``ey_lr_min_months`` of them. A non-positive EY10 is
+    refused (``earnings_not_positive``): it has no logarithm."""
+    for a, b in zip(months, months[1:], strict=False):
+        if (b.month_end.year * 12 + b.month_end.month) - (
+            a.month_end.year * 12 + a.month_end.month
+        ) != 1:
+            raise InputError(
+                f"the equity months jump from {a.month_end} to {b.month_end}: a history "
+                "is every month-end"
+            )
+    n = len(months)
+    w = config.ey_window_months
+    ok = np.zeros(n, dtype=bool)
+    for k, m in enumerate(months):
+        ok[k] = m.market_log_return is not None
+    log_ey10: list[float] = []
+    out = []
+    for k, m in enumerate(months):
+        refused = next(
+            (b.refused for b in (m.dividend_yield, m.net_buyback_yield) if b.refused is not None),
+            None,
+        )
+        ey10: float | None = None
+        valuation: CmaRefusal | None = CmaRefusal.VALUATION_HISTORY_SHORT
+        lo = k - w + 1
+        window = months[lo : k + 1] if lo >= 0 else ()
+        if (
+            window
+            and all(x.earnings_yield.value is not None for x in window)
+            and ok[lo + 1 : k + 1].all()
+        ):
+            # ln(I_m / I_t) = −∑ of the market's months after m through t.
+            behind = 0.0
+            terms = []
+            for x in reversed(window):
+                ey = x.earnings_yield.value
+                assert ey is not None
+                terms.append(ey * math.exp(-behind))
+                behind += x.market_log_return if x.market_log_return is not None else 0.0
+            mean = math.fsum(terms) / w
+            if mean > 0.0:
+                ey10 = mean
+                log_ey10.append(math.log(mean))
+                valuation = None
+            else:
+                valuation = CmaRefusal.EARNINGS_NOT_POSITIVE
+        ey_star: float | None = None
+        if ey10 is not None and len(log_ey10) >= config.ey_lr_min_months:
+            ey_star = math.exp(math.fsum(log_ey10) / len(log_ey10))
+        elif ey10 is not None:
+            valuation = CmaRefusal.VALUATION_HISTORY_SHORT
+        if refused is not None:
+            out.append(EquityBlocksAt(m.month_end, None, refused, valuation))
+            continue
+        dy, nby = m.dividend_yield.value, m.net_buyback_yield.value
+        assert dy is not None and nby is not None
+        keep = ey10 is not None and ey_star is not None
+        out.append(
+            EquityBlocksAt(
+                m.month_end,
+                EquityBlocks(dy, nby, ey10 if keep else None, ey_star if keep else None),
+                None,
+                None if keep else valuation,
+            )
+        )
+    return tuple(out)
+
+
+# ---------------------------------------------------------------------------------------
+# Not built yet
+# ---------------------------------------------------------------------------------------
 
 
 def reverse_optimization() -> NoReturn:
