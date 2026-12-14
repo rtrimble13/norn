@@ -66,7 +66,7 @@ def test_coverage_by_batch_is_the_coverage_of_one_read(size: int) -> None:
     assert parts.limitations == whole.limitations
     # Every batch's reads are in the lineage; the shared reads once.
     n = len(batches(list(range(50)), size))
-    expected = {"panel_prices": n, "panel_attribute_snapshots": n, "calendar_days": 1}
+    expected = {"panel_prices": n, "panel_attribute_snapshots": n, "panel_calendar": 1}
     for name, times in expected.items():
         assert _reads(parts.lineage, name) == times, name
 

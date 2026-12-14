@@ -299,7 +299,7 @@ def test_absent_classes_are_listed_with_their_reasons(got: AssetClassReturns) ->
 
 def test_the_curve_is_read_as_of_each_month_end(got: AssetClassReturns) -> None:
     """One read a month-end, as of it: the thirteen in the range and the two before."""
-    reads = [b["args"] for b in got.lineage if b["read"] == "treasury_rates"]
+    reads = [b["args"] for b in got.lineage if b["read"] == "panel_treasury_rates"]
     assert len(reads) == 15
     assert all(a["as_of"] == a["end_date"] for a in reads)
     assert reads[0]["as_of"] == "2023-09-29" and reads[-1]["as_of"] == "2024-11-29"

@@ -1,6 +1,10 @@
 # ADR 0006: Data comes in through duk; results go out as run artifacts
 
 - Status: Accepted (G1, 2026-12-06)
+- Status note (2026-12-14, fafnir#395, #396): every read norn makes is now a `duk` read
+  with its own lineage block. norn 0.23.0 reads the DQ flags (`panel_dq_flags`), the
+  curve as known at a date (`panel_treasury_rates`) and the calendar (`panel_calendar`)
+  through `duk`, and needs fafnir 3.46.0 or later.
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q3 option 1, Q5 encoding, Q11 (a))
 - Related: [ADR 0005](0005-walk-forward-cadence-and-fallback.md),
@@ -257,8 +261,8 @@ what was decided in building them.
      as fafnir ADR 0042 §1 says, and carries the limitation `dq_flags_today`.
 
    The flag ids behind the flagged rows are recorded per security under `flag_ids` in
-   the `dq_flags` read's lineage block. Until `duk` serves the read (fafnir#395), a
-   production run refuses (exit 3) at that read.
+   the `dq_flags` read's lineage block. `duk` serves the read as `panel_dq_flags`
+   (fafnir#395, 3.46.0); before norn 0.23.0 a production run refused (exit 3) at it.
 7. **Counts.**
    - `refused` is the walk's absences by reason, plus the security-origins of unknown
      type (`type_unknown`).

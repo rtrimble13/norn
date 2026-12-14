@@ -11,7 +11,7 @@ Two sources implement :class:`Source`:
   ``.factors``) over a database connection on the host. duk ships inside the
   ``fafnir`` distribution, which norn does not declare as a dependency: it is
   installed beside norn on the host. :data:`MIN_FAFNIR` is the oldest release with
-  ``panel_bars``; an older one is refused (exit 3).
+  every read norn makes; an older one is refused (exit 3).
 - :class:`FixtureSource` serves the same columns from Parquet files, filtering each
   file as fafnir's read filters the warehouse. Every test uses it; no test touches a
   database or the network.
@@ -21,16 +21,11 @@ Two sources implement :class:`Source`:
 columns are checked against :data:`CONTRACT` on every call (:func:`check_contract`),
 from either source.
 
-What duk does not serve is refused, never imitated (CLAUDE.md, invariant 4):
-
-- the bulk read of open error-level DQ flags (fafnir ADR 0042 §1) does not exist in
-  duk: :meth:`DukSource.dq_flags` refuses (exit 3). Its columns here are norn's
-  proposal for that read;
-- duk's ``treasury_rates`` returns no lineage block, so the curve is refused as an
-  input until fafnir adds one (methodology §3.1, VM-A5);
-- duk's ``calendar_days`` returns rows without a lineage block. The calendar is read
-  (every run needs it) and the block norn records says that norn recorded it and that
-  the calendar's load state is not identified.
+What duk does not serve is refused, never imitated (CLAUDE.md, invariant 4). Every
+read norn makes is now a duk read with its own lineage block: the bulk read of DQ
+flags on bars (``panel_dq_flags``, fafnir ADR 0042 §1, fafnir#395, 3.46.0), the
+curve as known at a date (``panel_treasury_rates``) and the calendar
+(``panel_calendar``, both fafnir#396, 3.41.0).
 """
 
 from __future__ import annotations
@@ -38,7 +33,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -46,12 +41,13 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from norn.errors import InputError, ReadGated, ReadUnavailable
+from norn.errors import InputError, ReadGated
 from norn.model import AggregatesConfig
 
-#: The oldest fafnir release whose duk has every read norn makes: ``panel_bars``
-#: (fafnir ADR 0041) shipped in 3.23.0.
-MIN_FAFNIR = (3, 23, 0)
+#: The oldest fafnir release whose duk has every read norn makes: ``panel_dq_flags``
+#: (fafnir ADR 0042 §1, fafnir#395) shipped in 3.46.0, after ``panel_bars`` (3.23.0)
+#: and ``panel_calendar`` and ``panel_treasury_rates`` (3.41.0).
+MIN_FAFNIR = (3, 46, 0)
 
 #: fafnir's code for the XNYS calendar in ``ref.trading_calendar``.
 CALENDAR_EXCHANGE = "NYSE"
@@ -165,9 +161,9 @@ CONTRACT: dict[str, dict[str, pa.DataType]] = {
         "ex_date": pa.date32(),
         "split_ratio": pa.float64(),
     },
-    # norn's proposal for the bulk read duk lacks (fafnir ADR 0042 §1): one row per
-    # error-level flag on a bar in the range, open or since resolved, so that "open
-    # at the origin" can be read from detected_at and resolved_at.
+    # duk's panel_dq_flags (fafnir ADR 0042 §1), in the columns norn proposed: one row
+    # per error-level flag on a bar in the range, open or since resolved, so that
+    # "open at the origin" is read from detected_at and resolved_at.
     "dq_flags": {
         "flag_id": pa.int64(),
         "security_id": pa.int64(),
@@ -224,25 +220,10 @@ READS: tuple[ReadSpec, ...] = (
     ),
     ReadSpec("attribute_snapshots", "panel_attribute_snapshots", ("snapshot_date",)),
     ReadSpec("rates", "panel_rates", ("date", "vintage_date")),
-    ReadSpec(
-        "calendar",
-        "calendar_days",
-        ("date",),
-        duk_gap="calendar_days returns no lineage block; norn records the call",
-    ),
-    ReadSpec(
-        "treasury_curve",
-        "treasury_rates",
-        ("date", "vintage_date"),
-        duk_gap="treasury_rates returns no lineage block; refused until fafnir adds one",
-    ),
+    ReadSpec("calendar", "panel_calendar", ("date",)),
+    ReadSpec("treasury_curve", "panel_treasury_rates", ("date", "vintage_date")),
     ReadSpec("statements", "panel_statements", ("known_from",)),
-    ReadSpec(
-        "dq_flags",
-        "dq_flags",
-        ("trade_date", "detected_at", "resolved_at"),
-        duk_gap="duk has no bulk read of error-level DQ flags (fafnir ADR 0042 §1)",
-    ),
+    ReadSpec("dq_flags", "panel_dq_flags", ("trade_date", "detected_at", "resolved_at")),
     ReadSpec("delisting_returns", "factor_specific", ("date",)),
     ReadSpec(
         "classification",
@@ -348,23 +329,6 @@ def _check_gate(aggregates: AggregatesConfig) -> None:
         )
 
 
-def _refuse_dq_flags() -> ReadUnavailable:
-    return ReadUnavailable(
-        "duk has no bulk read of the open error-level DQ flags on bars (fafnir ADR 0042 "
-        "§1): norn cannot carry input_dq without it, and never reads them another way. "
-        "The read is to be added to duk, in fafnir.",
-        read="dq_flags",
-    )
-
-
-def _refuse_treasury_curve() -> ReadUnavailable:
-    return ReadUnavailable(
-        "duk's treasury_rates returns no lineage block, so the Treasury curve is refused "
-        "as an input until fafnir adds one (methodology §3.1; VM-A5).",
-        read="treasury_curve",
-    )
-
-
 def _version(text: str) -> tuple[int, ...]:
     try:
         return tuple(int(p) for p in text.split(".")[:3])
@@ -378,7 +342,7 @@ class DukSource:
     def __init__(self, dsn: str) -> None:
         try:
             import fafnir
-            from duk.datasource import db, factors, panels
+            from duk.datasource import factors, panels
         except ImportError as exc:
             raise InputError(
                 "duk is not installed: install the fafnir distribution "
@@ -386,13 +350,12 @@ class DukSource:
             ) from exc
         if _version(str(fafnir.__version__)) < MIN_FAFNIR:
             raise InputError(
-                f"fafnir {fafnir.__version__} lacks reads norn makes (panel_bars, fafnir "
-                f"ADR 0041); {'.'.join(map(str, MIN_FAFNIR))} or later is required",
+                f"fafnir {fafnir.__version__} lacks reads norn makes (panel_dq_flags, "
+                f"fafnir#395); {'.'.join(map(str, MIN_FAFNIR))} or later is required",
                 fafnir_version=str(fafnir.__version__),
             )
         self._fafnir_version = str(fafnir.__version__)
         self._panels = panels
-        self._db = db
         self._factors = factors
         self._dsn = dsn
 
@@ -457,45 +420,28 @@ class DukSource:
         return self._panel("rates", self._panels.panel_rates, start_date=start, end_date=end)
 
     def calendar(self, start: date, end: date) -> Read:
-        """The XNYS calendar's rows. duk's ``calendar_days`` returns no lineage block,
-        so norn records the call: the block names what was read and says the
-        calendar's load state is not identified."""
+        """The XNYS calendar's rows, with duk's lineage block: the calendar's state,
+        a digest of every row of the venue, since no ingestion run loads it."""
         _range(start, end, "calendar")
-        rows = self._call(
+        return self._panel(
             "calendar",
-            self._db.calendar_days,
-            exchange=CALENDAR_EXCHANGE,
+            self._panels.panel_calendar,
             start_date=start,
             end_date=end,
+            exchange=CALENDAR_EXCHANGE,
         )
-        table = pa.table(
-            {
-                "date": pa.array([r["date"] for r in rows], pa.date32()),
-                "is_open": pa.array([bool(r["is_open"]) for r in rows], pa.bool_()),
-                "session_note": pa.array([r.get("session_note") for r in rows], pa.string()),
-            }
-        )
-        lineage = {
-            "read": "calendar_days",
-            "relations": ["ref.trading_calendar"],
-            "sources": [],
-            "read_at": datetime.now(UTC).isoformat(),
-            "fafnir_version": self._fafnir_version,
-            "args": {
-                "exchange": CALENDAR_EXCHANGE,
-                "start_date": start.isoformat(),
-                "end_date": end.isoformat(),
-            },
-            "recorded_by": "norn",
-            "note": (
-                "duk's calendar_days returns no lineage block: norn recorded the call, "
-                "and the calendar's load state is not identified"
-            ),
-        }
-        return Read(check_contract("calendar", table), lineage)
 
     def treasury_curve(self, start: date, end: date, as_of: date) -> Read:
-        raise _refuse_treasury_curve()
+        """The curve from ``start`` to ``end`` as known at ``as_of``: each value at its
+        latest vintage on or before it, nothing first published after it."""
+        _range(start, end, "treasury_curve")
+        return self._panel(
+            "treasury_curve",
+            self._panels.panel_treasury_rates,
+            start_date=start,
+            end_date=end,
+            as_of=as_of,
+        )
 
     def statements(
         self,
@@ -519,7 +465,17 @@ class DukSource:
         return read
 
     def dq_flags(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read:
-        raise _refuse_dq_flags()
+        """Every error-level flag on a bar in the range, open or since resolved: the
+        consumer decides "open at t" from ``detected_at`` and ``resolved_at``."""
+        _range(start, end, "dq_flags")
+        return self._panel(
+            "dq_flags",
+            self._panels.panel_dq_flags,
+            start_date=start,
+            end_date=end,
+            security_ids=_ids(security_ids),
+            min_severity="error",
+        )
 
     def delisting_returns(
         self, security_ids: Sequence[int], start: date, end: date, model: str | None = None
@@ -713,7 +669,7 @@ class FixtureSource:
             "start_date": start.isoformat(),
             "end_date": end.isoformat(),
         }
-        return Read(t.filter(mask), self._lineage("calendar", "calendar_days", args))
+        return Read(t.filter(mask), self._lineage("calendar", "panel_calendar", args))
 
     def treasury_curve(self, start: date, end: date, as_of: date) -> Read:
         """The curve as known on ``as_of``: each observation in the range at its latest
@@ -734,7 +690,7 @@ class FixtureSource:
         table = pa.Table.from_pylist(rows, schema=t.schema)
         args = {"start_date": start.isoformat(), "end_date": end.isoformat()}
         args["as_of"] = as_of.isoformat()
-        return Read(table, self._lineage("treasury_curve", "treasury_rates", args))
+        return Read(table, self._lineage("treasury_curve", "panel_treasury_rates", args))
 
     def statements(
         self,
@@ -778,7 +734,7 @@ class FixtureSource:
         t = self._dated("dq_flags", "trade_date", start, end, ids)
         t = t.filter(pc.equal(t["severity"], "error"))
         args = self._args(start, end, ids)
-        return Read(t, self._lineage("dq_flags", "dq_flags", args))
+        return Read(t, self._lineage("dq_flags", "panel_dq_flags", args))
 
     def delisting_returns(
         self, security_ids: Sequence[int], start: date, end: date, model: str | None = None

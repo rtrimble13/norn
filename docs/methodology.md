@@ -127,7 +127,7 @@ lineage block, copied into the manifest.
 | `panel_prices` | `total_return`, `prev_trade_date`, `sessions_spanned`, `close_raw`, `close_adj`, `volume`, `market_cap`, `mcap_known_from` | the one definition of return; market cap point in time |
 | `panel_bars` (new, VM-A3, fafnir ADR 0041) | adjusted O, H, L, C on today's factors, `ohlc_degenerate` | for the range estimators and HAR's realized measure |
 | `panel_rates` | `rf_return`, `rate_pct`, `vintage_date`, `days` | DTB3 per session, published before the session |
-| `treasury_rates` (`duk yc --as-of`) | DGS1MO–DGS30, each at its latest vintage on or before the origin | **has no lineage block today**; one is added in fafnir at VM-A5, or the curve read is refused as an input |
+| `panel_treasury_rates` (`duk yc --as-of`) | DGS1MO–DGS30, each at its latest vintage on or before the origin | its lineage block added in fafnir 3.41.0 (fafnir#396); read since norn 0.23.0 |
 | `panel_universe` | first and last trade dates, delisting date, reason and event date, share-class role, the `*_current` attributes | lifecycle events carry their dates |
 | `panel_attribute_snapshots` | instrument attributes point in time, from fafnir ADR 0030's first snapshot (2026) | before it, `*_current` (§11.4) |
 | `panel_statements` | the SF1 items of §8.2, every version with `known_from`, `known_to` | joined as of each origin in memory |
@@ -1297,7 +1297,7 @@ reporters are excluded, and the valuation term starts about 2014 with a long-run
 from a short post-1999, nominal history (§8.2); Treasuries assume a static curve, no
 convexity and constant-maturity par yields, with a 20-year long bucket (§8.3); variance
 targets with gaps below 90% coverage are refused, slightly under-representing halted
-securities, counted (§9.1); the curve read has no lineage block today (§3.1).
+securities, counted (§9.1).
 
 ## 15. References
 

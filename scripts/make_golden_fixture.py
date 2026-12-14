@@ -798,11 +798,11 @@ DUK_READS = {
     "universe": "panel_universe",
     "attribute_snapshots": "panel_attribute_snapshots",
     "rates": "panel_rates",
-    "calendar": "calendar_days",
-    "treasury_vintages": "treasury_rates",
+    "calendar": "panel_calendar",
+    "treasury_vintages": "panel_treasury_rates",
     "statements": "panel_statements",
     "splits": "panel_statements",
-    "dq_flags": "dq_flags",
+    "dq_flags": "panel_dq_flags",
     "factor_specific": "factor_specific",
     "classification": "panel_classification",
 }
@@ -1237,10 +1237,10 @@ them, filtering as duk's read filters the warehouse.
 | `universe.parquet` | `panel_universe` | |
 | `attribute_snapshots.parquet` | `panel_attribute_snapshots` | snapshot begins {SNAPSHOT_START} |
 | `rates.parquet` | `panel_rates` | DTB3, every session {FIRST} to {LAST} |
-| `calendar.parquet` | `calendar_days` (exchange `NYSE`) | open sessions only, as fafnir's seed writes them |
-| `treasury_vintages.parquet` | `treasury_rates` | every vintage of six DGS tenors; a read as of a date is taken from it |
+| `calendar.parquet` | `panel_calendar` (exchange `NYSE`) | open sessions only, as fafnir's seed writes them |
+| `treasury_vintages.parquet` | `panel_treasury_rates` | every vintage of six DGS tenors; a read as of a date is taken from it |
 | `statements.parquet`, `splits.parquet` | `panel_statements` and its `splits` extra | |
-| `dq_flags.parquet` | none yet | norn's proposed columns for the bulk DQ read duk lacks; every flag, any severity |
+| `dq_flags.parquet` | `panel_dq_flags` | every flag, any severity; the read keeps error level |
 | `factor_specific.parquet` | `factor_specific` | an extract: 1005's last five rows and fu's imputed return |
 | `classification.parquet` | `panel_classification` | read only behind the sectors gate |
 

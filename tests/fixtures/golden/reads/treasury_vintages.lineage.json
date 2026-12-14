@@ -1,7 +1,7 @@
 {
  "args": {},
  "fafnir_version": "fixture",
- "read": "treasury_rates",
+ "read": "panel_treasury_rates",
  "read_at": "2025-01-31T23:00:00+00:00",
  "relations": [
   "fixture:treasury_vintages.parquet"

@@ -216,6 +216,6 @@ def test_the_fixture_months_use_the_markets_members_and_their_statements() -> No
     assert all(m.market_log_return is not None for m in result.months)
     table = result.table()
     assert table.num_rows == 36
-    assert {"panel_statements", "panel_prices", "calendar_days"} <= {
+    assert {"panel_statements", "panel_prices", "panel_calendar"} <= {
         x["read"] for x in result.lineage
     }

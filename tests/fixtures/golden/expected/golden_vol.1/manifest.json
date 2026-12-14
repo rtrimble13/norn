@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "run_id": "134d562e-a247-5af1-9f0d-ca4efa48ffe4",
+  "run_id": "8e05be8a-aa69-506e-bf28-a0274ec11282",
   "run_type": "backfill",
   "provenance": "backfilled",
   "model": {
@@ -288,8 +288,8 @@
     ]
   },
   "code": {
-    "norn_version": "0.18.0",
-    "norn_git_sha": "663bc9755c771a0e97da4c3759f53737f2449822",
+    "norn_version": "0.23.0",
+    "norn_git_sha": "abe0e966c354ff8bc60843044970bb75a0d04bdc",
     "arch_version": "9.0.0",
     "numpy_version": "2.5.5",
     "scipy_version": "1.18.1"
@@ -298,8 +298,8 @@
     "config": {},
     "config_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
   },
-  "started_at": "2026-12-12T13:26:25Z",
-  "finished_at": "2026-12-12T13:26:47Z",
+  "started_at": "2026-12-14T20:44:28Z",
+  "finished_at": "2026-12-14T20:44:45Z",
   "host": "vm",
   "inputs": [
     {
@@ -309,7 +309,7 @@
         "end_date": "2025-01-31"
       },
       "fafnir_version": "fixture",
-      "read": "calendar_days",
+      "read": "panel_calendar",
       "read_at": "2025-01-31T23:00:00+00:00",
       "relations": [
         "fixture:calendar.parquet"
@@ -337,7 +337,7 @@
         "security_ids": null
       },
       "fafnir_version": "fixture",
-      "read": "dq_flags",
+      "read": "panel_dq_flags",
       "read_at": "2025-01-31T23:00:00+00:00",
       "relations": [
         "fixture:dq_flags.parquet"
@@ -366,7 +366,7 @@
         "end_date": "2025-01-31"
       },
       "fafnir_version": "fixture",
-      "read": "calendar_days",
+      "read": "panel_calendar",
       "read_at": "2025-01-31T23:00:00+00:00",
       "relations": [
         "fixture:calendar.parquet"
@@ -380,7 +380,7 @@
         "end_date": "2025-01-31"
       },
       "fafnir_version": "fixture",
-      "read": "calendar_days",
+      "read": "panel_calendar",
       "read_at": "2025-01-31T23:00:00+00:00",
       "relations": [
         "fixture:calendar.parquet"
@@ -671,7 +671,7 @@
         "end_date": "2025-02-14"
       },
       "fafnir_version": "fixture",
-      "read": "calendar_days",
+      "read": "panel_calendar",
       "read_at": "2025-01-31T23:00:00+00:00",
       "relations": [
         "fixture:calendar.parquet"
@@ -837,7 +837,7 @@
         "end_date": "2025-01-31"
       },
       "fafnir_version": "fixture",
-      "read": "calendar_days",
+      "read": "panel_calendar",
       "read_at": "2025-01-31T23:00:00+00:00",
       "relations": [
         "fixture:calendar.parquet"
@@ -1226,7 +1226,7 @@
         "end_date": "2025-01-31"
       },
       "fafnir_version": "fixture",
-      "read": "calendar_days",
+      "read": "panel_calendar",
       "read_at": "2025-01-31T23:00:00+00:00",
       "relations": [
         "fixture:calendar.parquet"
@@ -1334,9 +1334,9 @@
   ],
   "outputs": [
     {
-      "path": "security_monthend/model=golden_vol.1/year=2024/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "path": "security_monthend/model=golden_vol.1/year=2024/8e05be8a-aa69-506e-bf28-a0274ec11282.parquet",
       "dataset": "security_monthend",
-      "sha256": "7b11b2fb91e8e3493d7da553c5cba3573be84a16f88a44f3a2214467f89a1527",
+      "sha256": "41862dba4667ea91eb4820d87859522cc28bdd6ca66c1ae0c477fed90553edd1",
       "row_count": 1596,
       "year": 2024,
       "date_from": "2024-01-31",
@@ -1410,9 +1410,9 @@
       ]
     },
     {
-      "path": "security_monthend/model=golden_vol.1/year=2025/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "path": "security_monthend/model=golden_vol.1/year=2025/8e05be8a-aa69-506e-bf28-a0274ec11282.parquet",
       "dataset": "security_monthend",
-      "sha256": "4c8a0cde6fea4c12d84fb238939fa29db22d1af3bcc7355428daeaa1e4354e2d",
+      "sha256": "3f2c65845f0c89238ae7da16ba96fb0d26c4ea5ccbff4f89f6069b9c4af5dd05",
       "row_count": 129,
       "year": 2025,
       "date_from": "2025-01-31",
@@ -1486,9 +1486,9 @@
       ]
     },
     {
-      "path": "security_param/model=golden_vol.1/year=2024/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "path": "security_param/model=golden_vol.1/year=2024/8e05be8a-aa69-506e-bf28-a0274ec11282.parquet",
       "dataset": "security_param",
-      "sha256": "c521e18ca42e5d8f16e9d3760b05c5ff4f636b354d742a39454d41e4d35ffa92",
+      "sha256": "5c78abd7323c085e89475d8d5c9c570673c39a667bbad1e36212737f16e80561",
       "row_count": 4440,
       "year": 2024,
       "date_from": "2024-01-31",
@@ -1642,9 +1642,9 @@
       ]
     },
     {
-      "path": "security_param/model=golden_vol.1/year=2025/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "path": "security_param/model=golden_vol.1/year=2025/8e05be8a-aa69-506e-bf28-a0274ec11282.parquet",
       "dataset": "security_param",
-      "sha256": "c6b75639bb8982acf717a3842f26b283904efbdd0f127e9d666b7722553e8458",
+      "sha256": "8eebc0f5fd58cc3d30793fc23bdeb6839a0790d6ff3e4ab2b518207ae8e78dae",
       "row_count": 376,
       "year": 2025,
       "date_from": "2025-01-31",
@@ -1798,9 +1798,9 @@
       ]
     },
     {
-      "path": "security_state/model=golden_vol.1/year=2024/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "path": "security_state/model=golden_vol.1/year=2024/8e05be8a-aa69-506e-bf28-a0274ec11282.parquet",
       "dataset": "security_state",
-      "sha256": "f68dd72ede1d6e7fc5a8c7dcb82dc4c62fabbf674a1569feb2e319ad0bd78124",
+      "sha256": "c584add174013d7383aba6c0d77e08fca80fc7754e7e509a72f6e26eb4066243",
       "row_count": 11368,
       "year": 2024,
       "date_from": "2024-01-02",
@@ -1939,9 +1939,9 @@
       ]
     },
     {
-      "path": "security_state/model=golden_vol.1/year=2025/134d562e-a247-5af1-9f0d-ca4efa48ffe4.parquet",
+      "path": "security_state/model=golden_vol.1/year=2025/8e05be8a-aa69-506e-bf28-a0274ec11282.parquet",
       "dataset": "security_state",
-      "sha256": "a657b406c66dfe0f0fe2c589ad6fbaa5cfe67be07c8af6364c7e38f33b48285a",
+      "sha256": "148a70f0fcea1e8bbc3fd9eb6618ca65fc6398bf9b25d0ebb3ec4b8650250870",
       "row_count": 880,
       "year": 2025,
       "date_from": "2025-01-02",
