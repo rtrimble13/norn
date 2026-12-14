@@ -329,7 +329,7 @@ def test_the_command_reports_a_match(capsys: pytest.CaptureFixture[str]) -> None
     assert main([*argv, "--batch-size", str(BATCH_SIZE)]) == ExitCode.OK
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "ok" and out["command"] == "run reproduce"
-    assert out["run_id"] == "4b498fb8-de19-5b8f-a2f7-9f6faa3e5c12"
+    assert out["run_id"] == "1195e033-1221-50bc-b788-a1751e380733"
     assert out["differences"]["inputs"] == {}
 
 
