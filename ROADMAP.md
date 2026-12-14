@@ -451,8 +451,8 @@ reported beside the CMAs.
   (0.20.0: `ASSET_CLASSES_V1`, the section `us_cma_v1` will hold, with the ETFs' ids and
   first bars confirmed through `duk`; `norn.cma.asset_class_returns`, each class's
   monthly log returns and its presence on each month-end, in the leakage test. A
-  production run refuses at the curve read until fafnir adds its lineage block
-  (fafnir#396). `class_warmup_sessions` 504 and `curve_max_age_days` 7 were confirmed by
+  production run refused at the curve read until fafnir added its lineage block
+  (fafnir#396; read through `duk` since 0.23.0). `class_warmup_sessions` 504 and `curve_max_age_days` 7 were confirmed by
   the owner on 2026-12-13)
 
 **A5-3 — CMAs and bands** ([norn#21](https://github.com/rtrimble13/norn/issues/21))
@@ -563,8 +563,9 @@ tolerance and resumes after interruption; a published version cannot be edited.
   (0.14.0: `norn.state`, `norn.run` and `norn compute`, as ADR 0006's amendment of
   2026-12-11 records: the state, the refusals, staging, the run id, `input_dq` with its
   cutoff, counts and limitations. Deployed as fu is, a checkout of the release tag
-  installed editable (ADR 0001's amendment of the same date). A production run refuses
-  at the DQ-flags read until `duk` serves it, fafnir#395)
+  installed editable (ADR 0001's amendment of the same date). A production run refused
+  at the DQ-flags read until `duk` served it, fafnir#395; read through `duk` since
+  0.23.0)
 
 **A6-4 — `norn backfill` in chunks** ([norn#27](https://github.com/rtrimble13/norn/issues/27))
 - Labels: `op-forecasts`, `milestone:VM-A6`

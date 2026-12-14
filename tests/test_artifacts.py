@@ -605,7 +605,7 @@ def test_the_assembled_run_is_a_valid_artifact(
     run = run_info(origins=walked.origins.daily, inputs=list(walked.lineage))
     art = WR.write_artifact(tmp_path, run, assembled, counts)
     validate_manifest(json.loads((art.path / "manifest.json").read_text()))
-    assert {i["read"] for i in art.manifest["inputs"]} >= {"panel_prices", "calendar_days"}
+    assert {i["read"] for i in art.manifest["inputs"]} >= {"panel_prices", "panel_calendar"}
 
 
 def test_the_realized_set_assembles_by_code(tmp_path: Path) -> None:

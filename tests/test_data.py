@@ -21,7 +21,7 @@ import pytest
 from golden import READS_DIR
 from norn import data
 from norn.data import CONTRACT, READS, DukSource, FixtureSource, Source, check_contract
-from norn.errors import ExitCode, InputError, ReadGated, ReadUnavailable
+from norn.errors import ExitCode, InputError, ReadGated
 from norn.model import AGGREGATES_V1, AggregatesConfig
 
 SECTORS = AggregatesConfig(sectors=True)
@@ -218,18 +218,22 @@ def _lineage(read: str) -> dict[str, Any]:
 
 @pytest.fixture
 def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str, types.ModuleType]:
-    """fafnir 3.28.0's duk, answering from the fixture."""
+    """fafnir 3.46.0's duk, answering from the fixture. Each panel records the keyword
+    arguments of its last call in ``calls``."""
     fafnir = types.ModuleType("fafnir")
-    fafnir.__version__ = "3.28.0"  # type: ignore[attr-defined]
+    fafnir.__version__ = "3.46.0"  # type: ignore[attr-defined]
     duk = types.ModuleType("duk")
     datasource = types.ModuleType("duk.datasource")
     panels = types.ModuleType("duk.datasource.panels")
     db = types.ModuleType("duk.datasource.db")
     factors = types.ModuleType("duk.datasource.factors")
 
+    calls: dict[str, dict[str, Any]] = {}
+
     def panel(name: str, read: str) -> Any:
         def fn(*, dsn: str, **kwargs: Any) -> _Panel:
             assert dsn == "postgresql:///fafnir"
+            calls[read] = kwargs
             table = source.table(name)
             if kwargs.get("security_ids") is not None:
                 ids = pa.array(kwargs["security_ids"], pa.int64())
@@ -242,16 +246,10 @@ def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str
     for name, spec in ((r.name, r) for r in READS):
         setattr(panels, spec.duk_read, panel(name, spec.duk_read))
 
-    def calendar_days(*, dsn: str, exchange: str, start_date: date, end_date: date) -> list[Any]:
-        assert exchange == "NYSE"
-        t = source.calendar(start_date, end_date).table
-        return [{**r, "session_note": None} for r in t.to_pylist()]
-
     def factor_specific(*, dsn: str, security_ids: list[int], **kwargs: Any) -> _Panel:
         whole = source.table("delisting_returns")
         return _Panel(whole, {"read": "factor_specific", "run_ids": ["x"], "args": kwargs})
 
-    db.calendar_days = calendar_days  # type: ignore[attr-defined]
     factors.factor_specific = factor_specific  # type: ignore[attr-defined]
     datasource.panels, datasource.db, datasource.factors = panels, db, factors  # type: ignore[attr-defined]
     duk.datasource = datasource  # type: ignore[attr-defined]
@@ -265,20 +263,21 @@ def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str
     }
     for key, module in modules.items():
         monkeypatch.setitem(sys.modules, key, module)
+    panels.calls = calls  # type: ignore[attr-defined]
     return modules
 
 
 DSN = "postgresql:///fafnir"
 
 
-def test_duk_source_refuses_a_fafnir_without_panel_bars(
+def test_duk_source_refuses_a_fafnir_without_panel_dq_flags(
     fake_duk: dict[str, types.ModuleType],
 ) -> None:
-    fake_duk["fafnir"].__version__ = "3.22.4"  # type: ignore[attr-defined]
-    with pytest.raises(InputError, match=r"fafnir 3\.22\.4 lacks reads.*3\.23\.0") as refused:
+    fake_duk["fafnir"].__version__ = "3.45.0"  # type: ignore[attr-defined]
+    with pytest.raises(InputError, match=r"fafnir 3\.45\.0 lacks reads.*3\.46\.0") as refused:
         DukSource(DSN)
     assert refused.value.exit_code == ExitCode.INPUT
-    fake_duk["fafnir"].__version__ = "3.23.0"  # type: ignore[attr-defined]
+    fake_duk["fafnir"].__version__ = "3.46.0"  # type: ignore[attr-defined]
     DukSource(DSN)
 
 
@@ -314,29 +313,39 @@ def test_duk_refusals_become_input_errors(fake_duk: dict[str, types.ModuleType])
     assert refused.value.exit_code == ExitCode.INPUT
 
 
-def test_duk_source_refuses_the_reads_duk_does_not_serve(
+def test_duk_source_reads_the_dq_flags_the_curve_and_the_calendar_through_duk(
     fake_duk: dict[str, types.ModuleType],
 ) -> None:
-    """Never imitated: no SQL, no other path. The DQ read is to be added to duk, and
-    the curve waits on a lineage block (methodology §3.1)."""
+    """The three reads fafnir added for norn (fafnir#395, #396): each passes its
+    arguments to duk's panel and carries duk's own lineage block, never one norn
+    made up. The DQ read keeps error level, the curve is read as of the date asked,
+    and the calendar is NYSE's."""
     src = DukSource(DSN)
-    with pytest.raises(ReadUnavailable, match="no bulk read of the open error-level DQ"):
-        src.dq_flags(date(2024, 1, 2), date(2024, 1, 31))
-    with pytest.raises(ReadUnavailable, match="treasury_rates returns no lineage block"):
-        src.treasury_curve(date(2024, 1, 2), date(2024, 1, 31), as_of=date(2024, 1, 31))
-    assert ReadUnavailable.exit_code == ExitCode.INPUT
+    calls = fake_duk["duk.datasource.panels"].calls  # type: ignore[attr-defined]
+    lo, hi = date(2024, 1, 2), date(2024, 1, 31)
+    flags = src.dq_flags(lo, hi, [1002, 1001])
+    assert calls["panel_dq_flags"] == {
+        "start_date": lo,
+        "end_date": hi,
+        "security_ids": [1001, 1002],
+        "min_severity": "error",
+    }
+    assert flags.lineage == _lineage("panel_dq_flags")
+    curve = src.treasury_curve(lo, hi, as_of=date(2024, 1, 15))
+    assert calls["panel_treasury_rates"] == {
+        "start_date": lo,
+        "end_date": hi,
+        "as_of": date(2024, 1, 15),
+    }
+    assert curve.lineage == _lineage("panel_treasury_rates")
+    calendar = src.calendar(lo, hi)
+    assert calls["panel_calendar"] == {"start_date": lo, "end_date": hi, "exchange": "NYSE"}
+    assert calendar.lineage == _lineage("panel_calendar")
+    with pytest.raises(InputError, match="end date"):
+        src.dq_flags(hi, lo)
     with pytest.raises(ReadGated):
         src.classification(AGGREGATES_V1)
     assert src.classification(SECTORS).table.num_rows > 0
-
-
-def test_duk_source_records_the_calendar_call_and_says_duk_gave_no_lineage(
-    fake_duk: dict[str, types.ModuleType],
-) -> None:
-    read = DukSource(DSN).calendar(date(2024, 1, 1), date(2024, 1, 31))
-    assert read.table.num_rows == 21
-    assert read.lineage["recorded_by"] == "norn" and read.lineage["sources"] == []
-    assert set(read.lineage) >= LINEAGE_KEYS
 
 
 def test_duk_source_keeps_only_fus_imputed_rows(fake_duk: dict[str, types.ModuleType]) -> None:

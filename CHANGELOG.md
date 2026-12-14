@@ -7,6 +7,19 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-14
+
+- Every read through `duk`, with its own lineage block (ADR 0006; fafnir#395, #396).
+  No computed value changes.
+  - The DQ flags on bars are read with `duk`'s `panel_dq_flags`, error level, open or
+    since resolved; a production run no longer refuses at that read.
+  - The Treasury curve as known at a date is read with `panel_treasury_rates`; the
+    curve read no longer refuses.
+  - The calendar is read with `panel_calendar`, whose lineage block states the
+    calendar's content digest, in place of the block norn recorded itself.
+  - norn now needs fafnir 3.46.0 or later beside it (`MIN_FAFNIR`).
+  - The golden fixture's lineage blocks name those reads.
+
 ## [0.21.0] - 2026-12-14
 
 - The asset-class covariance (roadmap milestone VM-A5, issue A5-4, norn#22; ADRs 0003,

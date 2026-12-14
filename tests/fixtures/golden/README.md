@@ -18,10 +18,10 @@ them, filtering as duk's read filters the warehouse.
 | `universe.parquet` | `panel_universe` | |
 | `attribute_snapshots.parquet` | `panel_attribute_snapshots` | snapshot begins 2024-07-01 |
 | `rates.parquet` | `panel_rates` | DTB3, every session 2022-01-03 to 2025-01-31 |
-| `calendar.parquet` | `calendar_days` (exchange `NYSE`) | open sessions only, as fafnir's seed writes them |
-| `treasury_vintages.parquet` | `treasury_rates` | every vintage of six DGS tenors; a read as of a date is taken from it |
+| `calendar.parquet` | `panel_calendar` (exchange `NYSE`) | open sessions only, as fafnir's seed writes them |
+| `treasury_vintages.parquet` | `panel_treasury_rates` | every vintage of six DGS tenors; a read as of a date is taken from it |
 | `statements.parquet`, `splits.parquet` | `panel_statements` and its `splits` extra | |
-| `dq_flags.parquet` | none yet | norn's proposed columns for the bulk DQ read duk lacks; every flag, any severity |
+| `dq_flags.parquet` | `panel_dq_flags` | every flag, any severity; the read keeps error level |
 | `factor_specific.parquet` | `factor_specific` | an extract: 1005's last five rows and fu's imputed return |
 | `classification.parquet` | `panel_classification` | read only behind the sectors gate |
 

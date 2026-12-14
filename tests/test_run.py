@@ -166,12 +166,12 @@ def test_every_read_is_recorded_once_with_the_dq_flags_behind_input_dq(
     inputs = runs["one"].manifest["inputs"]
     reads = {i["read"] for i in inputs}
     assert reads >= {
-        "calendar_days", "panel_universe", "panel_prices", "panel_bars", "panel_rates",
-        "panel_attribute_snapshots", "dq_flags",
+        "panel_calendar", "panel_universe", "panel_prices", "panel_bars", "panel_rates",
+        "panel_attribute_snapshots", "panel_dq_flags",
     }  # fmt: skip
     keys = [json.dumps(RUN.fingerprint(i), sort_keys=True) for i in inputs]
     assert len(keys) == len(set(keys))
-    (dq,) = [i for i in inputs if i["read"] == "dq_flags"]
+    (dq,) = [i for i in inputs if i["read"] == "panel_dq_flags"]
     # Backfilled: today's queue. 1008's flag of February is resolved, 1007's are on bars
     # after February: nothing is flagged (the night below flags 1007, live).
     assert dq["flag_ids"] == {}
@@ -235,7 +235,7 @@ def test_daily_runs_from_the_state_are_live(runs: dict[str, Any]) -> None:
     m = night.manifest
     assert m["provenance"] == "live" and m["origins"]["date_to"] == "2024-03-12"
     assert m["inputs"][0]["session"] == LAST.isoformat()
-    (dq,) = [i for i in m["inputs"] if i["read"] == "dq_flags"]
+    (dq,) = [i for i in m["inputs"] if i["read"] == "panel_dq_flags"]
     assert dq["flag_ids"] == {"1007": [1, 2]}
     state = _tables(night)["security_state"]
     flagged = state.filter(state["input_dq"])

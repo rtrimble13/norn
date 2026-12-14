@@ -21,8 +21,8 @@ They are the series library's (A6-6, norn#29); nothing here guesses them.
 
 **input_dq** is supplied by the caller as the (origin, security) pairs flagged by an
 open error-level DQ flag in the fit window or at the origin (ADR 0006 decision 2); a
-pair not in it is ``false``. The caller cannot supply it without the bulk DQ read,
-which ``duk`` lacks (fafnir#395): a run without it refuses (exit 3) in ``norn.data``.
+pair not in it is ``false``. The caller supplies it from the bulk DQ read, ``duk``'s
+``panel_dq_flags`` (fafnir#395).
 """
 
 from __future__ import annotations
