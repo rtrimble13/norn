@@ -24,8 +24,14 @@ tables. This module is norn's side of that layout, stated once:
 (``<code>__var_h1``) and every parameter float64; small tables float64 (migration
 0059's ``double precision``).
 
-``asset_class_covariance`` holds a packed upper triangle; its file layout is fixed with
-the covariance itself (VM-A5) and is refused until then.
+``asset_class_covariance`` (A5-4, norn#22) holds each matrix's packed upper triangle as
+rows, not an array column: per series and origin, one row per cell, ``position`` its
+index in the packing ((0,0), (0,1) … (0,n−1), (1,1) …), ``row_class_code`` and
+``col_class_code`` its classes, and the matrix's ``n_classes``, ``n_months``,
+``shrinkage`` (Ledoit–Wolf only) and ``psd_min_eig`` on every row. Every column is flat,
+as the manifest's column types are; fafnir's loader gathers a matrix's rows, in
+``position`` order, into ``packed_upper``, and its classes, in the order of the
+diagonal's rows, into ``classes``. Values are covariances of monthly log returns.
 """
 
 from __future__ import annotations
@@ -170,6 +176,20 @@ SPECS: dict[str, Spec] = {
             not_null=("series_code", "value", "assumptions"),
         ),
         _spec(
+            "asset_class_covariance",
+            "small",
+            ("series_code", "origin_date", "position"),
+            "origin_date",
+            not_null=(
+                "row_class_code",
+                "col_class_code",
+                "value",
+                "n_classes",
+                "n_months",
+                "psd_min_eig",
+            ),
+        ),  # fmt: skip
+        _spec(
             "aggregate_target",
             "small",
             ("level", "entity_code", "origin_date", "horizon_sessions"),
@@ -215,7 +235,7 @@ SPECS: dict[str, Spec] = {
 }
 
 #: The datasets whose layout is not fixed yet, with the milestone that fixes it.
-PLANNED = {"asset_class_covariance": ("VM-A5", "The asset-class covariance's file layout", 22)}
+PLANNED: dict[str, tuple[str, str, int]] = {}
 
 
 def _schema(*fields: tuple[str, pa.DataType]) -> pa.Schema:
@@ -313,6 +333,18 @@ _FIXED: dict[str, pa.Schema] = {
         ("statistic", STR),
         ("value", F64),
         ("assumptions", STR),
+    ),  # fmt: skip
+    "asset_class_covariance": _schema(
+        ("series_code", STR),
+        ("origin_date", DATE),
+        ("position", I32),
+        ("row_class_code", STR),
+        ("col_class_code", STR),
+        ("value", F64),
+        ("n_classes", I32),
+        ("n_months", I32),
+        ("shrinkage", F64),
+        ("psd_min_eig", F64),
     ),  # fmt: skip
     "aggregate_target": _schema(
         ("level", STR),

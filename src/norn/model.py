@@ -724,6 +724,37 @@ ASSET_CLASSES_V1 = AssetClassesConfig(
 
 
 @dataclass(frozen=True)
+class CovarianceConfig:
+    """The asset-class covariance (methodology §8.7, Appendix A): who is in it, the
+    EWMA challenger's decay and the PSD tolerance. Part of ``us_cma_v1``'s hash."""
+
+    #: `cov_min_months` (§8.7): a present class with fewer monthly returns, up to the
+    #: origin, is excluded from the matrix and listed.
+    cov_min_months: int
+    #: `cov_ewma_lambda` (§8.7): the monthly decay of the EWMA challenger.
+    cov_ewma_lambda: float
+    #: `psd_tol` (§8.7): the matrix is refused when its smallest eigenvalue is below
+    #: −psd_tol × its largest. float64 noise, never a repair.
+    psd_tol: float
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if self.cov_min_months < 2:
+            problems.append("cov_min_months must be at least 2")
+        if not 0.0 < self.cov_ewma_lambda < 1.0:
+            problems.append("cov_ewma_lambda must be in (0, 1)")
+        if not 0.0 <= self.psd_tol < 1e-6:
+            problems.append("psd_tol must be in [0, 1e-6): a tolerance for noise, not a repair")
+        if problems:
+            raise ValueError("CovarianceConfig: " + "; ".join(problems))
+
+
+#: Version 1 (methodology §8.7, Appendix A): the brief's 60 months, RiskMetrics'
+#: monthly 0.97 and float64 noise.
+COVARIANCE_V1 = CovarianceConfig(cov_min_months=60, cov_ewma_lambda=0.97, psd_tol=1e-12)
+
+
+@dataclass(frozen=True)
 class WalkForwardConfig:
     """The walk-forward schedule and the fallback rule, with the sections they drive.
 
