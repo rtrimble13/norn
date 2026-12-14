@@ -470,10 +470,15 @@ reported beside the CMAs.
 - Goal: Ledoit–Wolf and EWMA covariance over the classes present, PSD or refused.
 - RV-IDs: RV1, RV13. ADRs: 0003, 0004. Blocked by: A5-2.
 - Acceptance:
-  - [ ] computed over the window in which every present class has data
-  - [ ] the Ledoit–Wolf shrinkage intensity matches a hand computation on a small example
-  - [ ] a planted non-PSD input is refused (exit 4), never repaired
-  - [ ] symmetric to machine precision; packed upper triangle in the artifact
+  - [x] computed over the window in which every present class has data
+  - [x] the Ledoit–Wolf shrinkage intensity matches a hand computation on a small example
+  - [x] a planted non-PSD input is refused (exit 4), never repaired
+  - [x] symmetric to machine precision; packed upper triangle in the artifact
+  (0.21.0: `norn.covariance`, Ledoit–Wolf and EWMA over the classes present at each
+  origin, with the exclusions and the window of methodology §8.7's A5-4 note;
+  `COVARIANCE_V1` holds `cov_min_months`, `cov_ewma_lambda` and `psd_tol`, the section
+  `us_cma_v1` will hold; the flat `asset_class_covariance` dataset, monthly, one row per
+  packed cell. Wired into a run with `us_cma_v1`, after A5-3)
 
 **A5-5 — Reverse-optimization cross-check and long-horizon volatility** ([norn#23](https://github.com/rtrimble13/norn/issues/23))
 - Labels: `op-forecasts`, `milestone:VM-A5`

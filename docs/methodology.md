@@ -977,6 +977,31 @@ and listed; the window is common, from the latest inception among those included
 
 Its diagonal and §8.5's volatilities are different estimates; their ratio is reported.
 
+*Made exact at A5-4 (norn#22):*
+
+- **The window.** A present class other than cash with fewer than `cov_min_months` (60)
+  monthly returns up to t is excluded (`short_history`). The window runs from the latest
+  first return among the classes kept to t; a month in which any kept class has no return
+  is dropped and counted, never filled. Fewer than `cov_min_months` months left, or no
+  class kept, and no matrix is made at t (`short_window`, `no_class`), listed. A return
+  after t is never read.
+- **Ledoit–Wolf** is as written above, with r̄ the mean of the off-diagonal sample
+  correlations. With one class, γ̂ = 0 and δ* = 0; a class whose returns do not vary over
+  the window is refused as input (exit 3).
+- **EWMA** weights the latest month 1 and each earlier one λ_m times the next, over the
+  window's T months, normalized; the mean is the same weighted mean.
+- **PSD is an invariant, not a data condition.** S and Σ̂_E are weighted Gram matrices and
+  Σ̂_LW a convex combination of S and a PSD target, so a matrix that fails the check is a
+  defect: the run stops with exit 4 rather than counting the origin as refused. The check
+  also refuses a non-symmetric matrix and a variance that is not positive.
+- **Units and layout.** The artifact holds the **monthly** covariance, as fafnir stores it
+  (`forecast.asset_class_covariance`, annualized ×12 by its reader); the ×12 matrix is
+  computed for §8.5's ratio and §8.8. The dataset `asset_class_covariance` is flat: one row
+  per cell of the packed upper triangle, row-major in class order, (0,0), (0,1) … (0,n−1),
+  (1,1) …, keyed by series (`ac_cov_lw`, `ac_cov_ewma`), origin and position, each row
+  with its two class codes, the number of classes and months, the shrinkage δ* (LW only)
+  and the smallest eigenvalue.
+
 ### 8.8 Reverse-optimization cross-check
 
 Π = δ_RO Σ̂_LW w_ref, the annual arithmetic excess returns that make the reference weights

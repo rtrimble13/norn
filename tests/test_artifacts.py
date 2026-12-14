@@ -445,9 +445,10 @@ def test_a_model_dataset_needs_a_model(tmp_path: Path) -> None:
         write(tmp_path, model=None)
 
 
-def test_the_covariance_layout_is_planned() -> None:
-    with pytest.raises(NotImplementedError, match="VM-A5"):
-        D.fixed_schema("asset_class_covariance")
+def test_the_covariance_layout_is_flat_and_keyed_by_its_packing() -> None:
+    schema = D.fixed_schema("asset_class_covariance")
+    assert all(not pa.types.is_nested(f.type) for f in schema)
+    assert D.SPECS["asset_class_covariance"].key == ("series_code", "origin_date", "position")
 
 
 def test_a_dictionary_encoded_file_is_refused(tmp_path: Path) -> None:

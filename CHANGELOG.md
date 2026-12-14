@@ -7,6 +7,23 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-14
+
+- The asset-class covariance (roadmap milestone VM-A5, issue A5-4, norn#22; ADRs 0003,
+  0004; methodology §8.7 and its A5-4 note). No computed value of `us_vol_v1` changes.
+  - `norn.covariance`: the Ledoit–Wolf constant-correlation covariance (the benchmark,
+    with its shrinkage intensity) and the finite-window EWMA covariance (the challenger),
+    over the classes present at each origin except cash. A class with fewer than
+    `cov_min_months` returns is excluded and listed; the window starts at the latest first
+    return among those kept, and a month without a return for every kept class is dropped
+    and counted, never filled.
+  - PSD is checked, never repaired: a matrix with an eigenvalue below −`psd_tol` × the
+    largest, a variance that is not positive or an asymmetry stops the run with exit 4.
+  - `CovarianceConfig` (`COVARIANCE_V1`: 60 months, λ 0.97, 10⁻¹²), the section
+    `us_cma_v1` will hold; `norn.errors.CovarianceRefusal`.
+  - The `asset_class_covariance` dataset: monthly covariance, as fafnir stores it, one row
+    per cell of the packed upper triangle, for the series `ac_cov_lw` and `ac_cov_ewma`.
+
 ## [0.20.0] - 2026-12-13
 
 - The asset classes and their proxies (roadmap milestone VM-A5, issue A5-2, norn#20;

@@ -197,3 +197,18 @@ class ClassAbsence(StrEnum):
     DELISTED = "delisted"  # the proxy's delisting is known on or before the origin
     CURVE_MISSING = "curve_missing"  # no curve as of t, or one that cannot give M and M − 1
     RATE_MISSING = "rate_missing"  # no DTB3 rate in force on the origin
+
+
+# ---------------------------------------------------------------------------------------
+# Why a class is left out of the asset-class covariance, or the matrix is not made
+# (VM-A5: A5-4, norn#22; methodology §8.7).
+# ---------------------------------------------------------------------------------------
+
+
+class CovarianceRefusal(StrEnum):
+    """Why a present class is excluded from an origin's covariance, or why no matrix is
+    made at it: a closed list, each listed with the origin, never a zero."""
+
+    SHORT_HISTORY = "short_history"  # a class: under cov_min_months returns up to the origin
+    SHORT_WINDOW = "short_window"  # the matrix: under cov_min_months months common to all
+    NO_CLASS = "no_class"  # the matrix: no present class but cash has the history

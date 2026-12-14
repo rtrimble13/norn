@@ -20,7 +20,6 @@ ROOT = Path(norn.__file__).parent
 
 #: The module layout of CLAUDE.md ("Where things go"), every module planned until built.
 STUB_MODULES = [
-    "norn.covariance",
     "norn.evaluation.generic",
     "norn.evaluation.model",
 ]
@@ -135,15 +134,6 @@ def test_unbuilt_target_aggregate_still_raises() -> None:
 
     with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
         target_aggregate()
-
-
-def test_unbuilt_artifact_functions_still_raise() -> None:
-    """The contract, the model hash (A6-1), the writer and the manifest (A6-2) and the
-    registry file (A6-6) are built; the covariance's file layout waits on VM-A5."""
-    from norn.artifacts.datasets import fixed_schema
-
-    with pytest.raises(NotImplementedError, match=r"milestone VM-A5 \(norn#22"):
-        fixed_schema("asset_class_covariance")
 
 
 @pytest.mark.parametrize(("spec", "issue"), [("us_ret_v1@1", 21), ("us_cma_v1@1", 21)])
