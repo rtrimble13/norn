@@ -890,7 +890,7 @@ fafnir), counted. A block whose members with a value hold less than `cma_min_cap
 **Fixed assumptions**, stated in every CMA table as assumptions, not data, set by the
 owner at VM-A5, each change a new model version: π, inflation, `cma_inflation` = 0.025,
 and g, real growth of **aggregate** earnings (the share count is in NBY),
-`cma_real_growth` = 0.020 — **both PLACEHOLDERS, not recommendations**.
+`cma_real_growth` = 0.020, both confirmed by the owner on 2026-12-14.
 
 **Valuation.** fafnir holds no CPI, so the earnings yield uses **nominal** ten-year
 average earnings, scaled to the total-return index as in Jivraj and Shiller's total-return
@@ -933,8 +933,8 @@ accrued coupon included; return = dirty price − 1 (after Swinkels 2019).
 
 r₀ = ln(1/P_t) · 365/91 from the DTB3 rate in force at t (§7.1), reverting exponentially
 to r_LR with time constant τ_c: μ_Y = r_LR + (r₀ − r_LR)(τ_c/Y)(1 − e^{−Y/τ_c}), with r_LR
-= `cma_cash_long_run` = 0.030 and τ_c = `cma_cash_tau_years` = 2.0 — **PLACEHOLDERS for
-the owner at VM-A5**. The matching-maturity DGS yield is shown beside it. Cash's monthly
+= `cma_cash_long_run` = 0.030 and τ_c = `cma_cash_tau_years` = 2.0, both confirmed by the
+owner on 2026-12-14. The matching-maturity DGS yield is shown beside it. Cash's monthly
 return is ∏(1 + `rf_return`) − 1.
 
 ### 8.5 Long-horizon volatility
@@ -955,6 +955,56 @@ lognormal returns, Q_p = exp(μ_Y + z_p s_Y/√Y) − 1 for p ∈ {0.05, 0.25, 0
 μ_Y; and **assumption bands**, the range of G_Y as π and g each move by
 ±`cma_assumption_band` (0.01) and the valuation term runs from none to full, with the
 setting behind each end.
+
+*Made exact at A5-3 (norn#21), the figures, forms and bands:*
+
+- **Every figure is an annualized log return** μ_Y at Y ∈ `cma_horizons`, horizon 252·Y
+  sessions. A rate is a log rate before it is summed (§2.7): ln(1 + π), ln(1 + g),
+  ln(1 + DY_t), −ln(1 − NBY_t), and for cash r_LR = ln(1 + `cma_cash_long_run`), so r₀ and
+  the level it reverts to are in one unit.
+- **A Treasury bucket** takes y_M and y_{M−1} from the curve as known at t (§8.1's note),
+  linear in maturity between the tenors present; a curve that gives neither is the
+  bucket's absence (`curve_missing`). D_M at y_M = 0 is its limit M. y_cc + RD_M sums a log
+  yield and a price gain, as written: part of the approximation, labelled. The figure
+  lists y_M, y_{M−1}, D_M, y_cc and RD_M.
+- **Cash's** matching DGS yield at Y years is shown as a log rate, 2 ln(1 + y/2), when the
+  curve as known at t reaches Y; otherwise nothing is shown beside it.
+- **Equity's** two totals share every block; the full total adds v_Y. Without EY10 or EY*
+  only the ex-valuation total is made, and the full total's refusal
+  (`valuation_history_short`, `norn.errors.CmaRefusal`) is listed. Each figure lists its
+  blocks as log terms and states π and g as assumptions.
+- **z_p** is the standard normal quantile, computed in the standard library
+  (`statistics.NormalDist`), so the same on every CPU.
+- **The assumption band** is the lowest and highest G_Y over every corner of π ± b, g ± b
+  (b = `cma_assumption_band`) and the valuation term none or full. μ is monotone in each,
+  so the low end is π − b, g − b and the valuation term if it is negative (none if
+  positive), and the high end the opposite. Each end names its setting. Without EY10 or
+  EY* the valuation term is none at both ends, and the band says so. It is equity's
+  alone: cash and the buckets have no π or g.
+- The arithmetic form and the outcome bands take s²_Y from §8.5, built at A5-5.
+- **The version in force** at t is §3.5's: `known_from` ≤ t < `known_to`, the latest
+  `known_from`, then the highest `version_no`. fu reads the latest `known_from` ≤ t and
+  never `known_to`; the two differ only for a version withdrawn without a successor.
+- **The TTM** is fu's rule: the four latest quarters in force, when all have a value and
+  each ends 60 to 120 days after the one before; else, or when it ends later, the latest
+  fiscal year with a value; a missing quarter is never filled. A member then has none,
+  counted by reason (`norn.errors.TtmExclusion`), when there is neither (`no_ttm`), when a
+  value it sums is not in USD (`non_usd`) or when it ends more than
+  `ttm_max_age_months` before t (`ttm_stale`, same day 15 months earlier). Checked against
+  fu's `_ttm` at A5-3: all 4,320 cases of the golden fixture agree.
+- **The members** at month-end t are the market's members for the next session as known
+  at t's close, with their caps then: the size buckets' review (§4.3). A member's
+  statements are read under its `statements_security_id`. Each block is refused at t
+  (`cap_coverage`, or `no_members`) on its own; without DY or NBY there are no blocks at
+  t.
+- **The index** I is the input market's: its month is ∑ ln(1 + R_s) over the month's
+  sessions, and none when a session has no return. EY10_t needs EY_m at every one of the
+  last `ey_window_months` month-ends and the market's return in every month after the
+  first of them through t; otherwise there is none (`valuation_history_short`), and a
+  non-positive one is refused (`earnings_not_positive`). EY*_t averages ln EY10 over the
+  month-ends on or before t that have one, at least `ey_lr_min_months` of them; the
+  history starts at the first month-end the run's history holds, so a run computes it
+  from the same first month every time.
 
 ### 8.7 Asset-class covariance
 
@@ -1374,8 +1424,8 @@ recommendation and is never published as one.
 | `return_sd_source` | `us_vol_v1` GARCH-t as served | ret | §7.5 | fixed, not "the promoted model" |
 | `return_horizons` | 21, 63, 126, 252 | ret | §7 | the catalog |
 | `cma_horizons` | 3, 5, 10 years | cma | §8 | the catalog |
-| `cma_inflation` | 0.025 **PLACEHOLDER** | cma | §8.2 | owner at VM-A5; Phase C replaces it |
-| `cma_real_growth` | 0.020 **PLACEHOLDER** | cma | §8.2 | owner at VM-A5; aggregate, not per share |
+| `cma_inflation` | 0.025 | cma | §8.2 | confirmed by the owner, 2026-12-14; Phase C replaces it |
+| `cma_real_growth` | 0.020 | cma | §8.2 | confirmed by the owner, 2026-12-14; aggregate, not per share |
 | `cma_min_cap_coverage` | 0.90 | cma | §8.2 | a block from a tenth of the market is refused |
 | `ttm_max_age_months` | 15 | cma | §8.2 | fu's rule, re-implemented |
 | `ey_window_months` | 120 | cma | §8.2 | the ten-year average of CAPE |
@@ -1385,8 +1435,8 @@ recommendation and is never published as one.
 | `asset_classes` | equity, three buckets, cash, EFA, EEM, LQD, HYG, TIP, IYR, DBC by `security_id` | cma | §8.1 | ADR 0004 decision 8; the ETFs' ids and first bars confirmed through `duk` at A5-2 |
 | `class_warmup_sessions` | 504 | cma | §8.1 | an ETF class's warm-up: ADR 0004 decision 10's two years, `history_min_garch`; set at A5-2, confirmed by the owner, 2026-12-13 |
 | `curve_max_age_days` | 7 calendar days | cma | §8.1, §8.3 | a curve older than a week is stale, not the curve as known at t; set at A5-2, confirmed by the owner, 2026-12-13 |
-| `cma_cash_long_run` | 0.030 **PLACEHOLDER** | cma | §8.4 | owner at VM-A5 |
-| `cma_cash_tau_years` | 2.0 **PLACEHOLDER** | cma | §8.4 | owner at VM-A5 |
+| `cma_cash_long_run` | 0.030 | cma | §8.4 | confirmed by the owner, 2026-12-14 |
+| `cma_cash_tau_years` | 2.0 | cma | §8.4 | confirmed by the owner, 2026-12-14 |
 | `cma_band_probs` | 0.05, 0.25, 0.75, 0.95 | cma | §8.6 | central 50% and 90% outcome bands |
 | `cma_assumption_band` | ±0.01 | cma | §8.6 | one point on π and g |
 | `cov_min_months` | 60 | cma | §8.7 | the brief's minimum; fewer is excluded and disclosed |

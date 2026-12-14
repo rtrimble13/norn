@@ -67,6 +67,7 @@ CONSUMED = frozenset(
         "calendar",
         "dq_flags",
         "treasury_curve",
+        "statements",
     }
 )
 #: The asset classes over the fixture (A5-2): the fixture's ETFs stand in for the
@@ -275,6 +276,7 @@ def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
     agg = A.aggregates(source, START, END)
     walk = W.run(source, START, END, security_ids=WALK_IDS)
     classes = CMA.asset_class_returns(source, START, END, CLASSES)
+    equity = CMA.equity_months(source, START, END)
     return {
         "coverage.covered": (cov.covered, "origin"),
         "coverage.counts": (cov.counts, "origin"),
@@ -295,6 +297,7 @@ def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
         "run.input_dq": (input_dq(source), "origin"),
         "cma.class_returns": (classes.returns, "month_end"),
         "cma.class_presence": (classes.presence, "origin"),
+        "cma.equity_months": (equity.table(), "month_end"),
     }
 
 
