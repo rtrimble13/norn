@@ -1,6 +1,10 @@
 # ADR 0003: The catalog by phase, each family's benchmark, and how a model is promoted
 
 - Status: Accepted (G1, 2026-12-06)
+- Status note (2026-12-15, norn#23): the long-horizon volatilities are built (norn
+  0.24.0), each labelled a track record with no claim of significance, and the
+  reverse-optimization implied returns are reported beside the CMAs, labelled implied,
+  never in a CMA's place.
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q12 option 1, Q2 catalog 1, Q7 option 1, Q11 (a),
   Q11b option 1, Q13 option 1)

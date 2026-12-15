@@ -268,10 +268,14 @@ def test_the_same_configuration_hashes_the_same_and_holds_every_section() -> Non
         cma=dataclasses.replace(CMA_V1),
         asset_classes=US_CMA_CONFIG_V1.asset_classes,
         covariance=US_CMA_CONFIG_V1.covariance,
+        long_volatility=US_CMA_CONFIG_V1.long_volatility,
+        reverse_optimization=US_CMA_CONFIG_V1.reverse_optimization,
     )
     assert config_hash(document(copy)) == config_hash(document(US_CMA_CONFIG_V1))
     plain = cma_config_to_dict(US_CMA_CONFIG_V1)
-    assert set(plain) == {"cma", "asset_classes", "covariance"}
+    assert set(plain) == {
+        "cma", "asset_classes", "covariance", "long_volatility", "reverse_optimization",
+    }  # fmt: skip
     assert plain["cma"]["cma_inflation"] == 0.025
 
 

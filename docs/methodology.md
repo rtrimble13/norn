@@ -946,6 +946,32 @@ long-history variance with the current state decaying into it. Treasury buckets 
 12 × the sample variance of monthly log returns, expanding. s²_Y = 252 · V_t(h)/h. No
 serial correlation over years is assumed (§14).
 
+*Made exact at A5-5 (norn#23):*
+
+- **The source** is `long_vol_source`, `us_vol_v1@1`'s `sec_vol_gjr_skewt`, fixed as
+  `return_sd_source` is: its row at month-end t gives σ²_{t+1|t}, φ = α + β + γκ and ω of
+  the parameters in force, and a fallback row φ = 1 and ω = 0. The cap, the blend and
+  V̄'s minimum are that model version's (§6.6, §6.10), so in its hash; `us_cma_v1`'s
+  configuration names the version and series.
+- **V̄** is V^LR over every valid one-session excess log return from the proxy's first to
+  t (`lr_window_aggregate`): no peer, so no shrinkage. For an aggregate it is the anchor
+  its served row already holds; for an ETF it is not the served one, which is over the
+  fit window. Fewer than `history_min_lr` returns (`short_history`), a stale price in the
+  window (`stale_input`, §3.4) or a V^LR that is not positive and finite (`non_finite`)
+  and there is no figure at t, listed by its code.
+- **V_t(h)** at h = 252·Y for each Y in `cma_horizons` is §6.6's closed form, unchanged;
+  s²_Y = 252·V_t(h)/h. A fallback row takes φ_d = `phi_cap` and V_{L,d} = V̄, and every
+  figure says whether the row was a fallback and whether the cap bound.
+- **A Treasury bucket and cash:** 12 × the sample variance, divisor n − 1, of the class's
+  monthly log returns (§8.1's A5-2 note) from its first through t, a month without a
+  return left out and never filled; fewer than `cov_min_months` (60) returns, the
+  covariance's minimum and one number with it, and it is refused (`short_history`). The
+  same s²_Y at every Y.
+- **Labelled.** Every figure carries the label "track record; no claim of significance"
+  (ADR 0003): it is scored by its record, not tested. The ratio to §8.7's diagonal is
+  s²_Y over 12 × the class's monthly Ledoit–Wolf variance at the same origin, none when
+  the matrix does not hold the class.
+
 ### 8.6 Geometric, arithmetic and bands
 
 G_Y and A_Y per §2.7. **Bands**, two kinds, never merged: **outcome bands**, the quantiles
@@ -981,7 +1007,7 @@ setting behind each end.
   positive), and the high end the opposite. Each end names its setting. Without EY10 or
   EY* the valuation term is none at both ends, and the band says so. It is equity's
   alone: cash and the buckets have no π or g.
-- The arithmetic form and the outcome bands take s²_Y from §8.5, built at A5-5.
+- The arithmetic form and the outcome bands take s²_Y from §8.5 (made exact at A5-5).
 - **The version in force** at t is §3.5's: `known_from` ≤ t < `known_to`, the latest
   `known_from`, then the highest `version_no`. fu reads the latest `known_from` ≤ t and
   never `known_to`; the two differ only for a version withdrawn without a successor.
@@ -1056,10 +1082,26 @@ Its diagonal and §8.5's volatilities are different estimates; their ratio is re
 
 Π = δ_RO Σ̂_LW w_ref, the annual arithmetic excess returns that make the reference weights
 mean-variance optimal (Black and Litterman 1992; He and Litterman 1999). `ro_delta` (2.5)
-and `ro_reference_weights` are **PLACEHOLDERS for the owner at VM-A5**: fafnir has no
-asset-class market caps. Absent classes are dropped and the weights renormalized,
+and `ro_reference_weights` were confirmed by the owner on 2026-12-15: fafnir has no
+asset-class market caps, so the weights are stated. Absent classes are dropped and the weights renormalized,
 disclosed. Π is reported **beside** each class's A_Y − A_cash, never in its place, with
 the CMA's own implied δ, (A_equity − A_cash)/s²_equity.
+
+*Made exact at A5-5 (norn#23):*
+
+- **Σ̂_LW** is §8.7's annualized matrix, 12 × the monthly one, at the same origin, over the
+  classes it holds (cash never). The weights are the stated ones of those classes divided
+  by their sum; every stated class the matrix does not hold, absent or excluded, is
+  listed. `ro_reference_weights` names every class but cash once, each non-negative,
+  summing to one (within 10⁻⁹).
+- **Refused, never zero:** no Π at t when the matrix is refused (`no_covariance`, with its
+  own reason) or the classes it holds all have weight zero (`no_reference_weight`)
+  (`norn.errors.ReverseOptimizationRefusal`).
+- **Beside, never instead.** Each class's row holds its weight, Π_i and, where it has a
+  CMA at t and Y (US equity, the buckets), A_Y − A_cash; an ETF class's row holds Π_i
+  alone. Every row and table is labelled implied, never a CMA, and names the stated
+  weights. The CMA's δ uses equity's s²_Y from §8.5 at the same Y; without equity's or
+  cash's A_Y there is none.
 
 ## 9. Scoring and evaluation
 
@@ -1350,8 +1392,8 @@ The contents of each model's configuration. **Scope:** `def` — a realized-esti
 target definition (`definition_version`); `vol`, `ret`, `cma` — in the hash of
 `us_vol_v1`, `us_ret_v1`, `us_cma_v1`; `eval` — evaluation configuration, outside every
 model hash. A change to any `def` or model-scoped value is a new definition or model
-version (ADR 0008). **PLACEHOLDER** marks a value the owner sets at VM-A5; it is not a
-recommendation and is never published as one.
+version (ADR 0008). No value is a placeholder any more: the last ones, set by the owner
+at VM-A5, were confirmed by 2026-12-15.
 
 | Name | Value | Scope | Where used | Rationale |
 |---|---|---|---|---|
@@ -1401,6 +1443,7 @@ recommendation and is never published as one.
 | `peer_min` | 5 peers | vol | §6.10 | a median and a variance of logs from fewer are noise; confirmed by the owner, 2026-12-09 |
 | `lr_window_security` | the fit window (≤ 2,520) | vol | §6.10 | the same history the fit uses |
 | `lr_window_aggregate` | expanding from first return | vol, cma | §6.10, §8.5 | long horizons want all history |
+| `long_vol_source` | `us_vol_v1@1` `sec_vol_gjr_skewt`, as served | cma | §8.5 | fixed, not "the promoted model"; set at A5-5 |
 | `peer_group` | size bucket (sector after ADR 0028) | vol, ret | §6.10, §7.2 | Q6 |
 | `har_lags` | 1, 5, 22 | vol | §6.8 | Corsi (2009) |
 | `har_horizons` | 1, 5, 21 daily; 63, 126, 252 month-end | vol | §6.8 | fafnir ADR 0038 |
@@ -1442,8 +1485,8 @@ recommendation and is never published as one.
 | `cov_min_months` | 60 | cma | §8.7 | the brief's minimum; fewer is excluded and disclosed |
 | `cov_ewma_lambda` | 0.97 monthly | cma | §8.7 | RiskMetrics monthly; half-life about 23 months |
 | `psd_tol` | 10⁻¹² relative | cma | §8.7 | float64 noise, not a repair |
-| `ro_delta` | 2.5 **PLACEHOLDER** | cma | §8.8 | He and Litterman's value; owner at VM-A5 |
-| `ro_reference_weights` | US equity 0.40, intl developed 0.15, emerging 0.05, Treasuries 0.05 / 0.10 / 0.05 (short / intermediate / long), IG credit 0.10, high yield 0.03, TIPS 0.03, REITs 0.02, commodities 0.02 — **PLACEHOLDER** | cma | §8.8 | owner at VM-A5; fafnir has no class market caps |
+| `ro_delta` | 2.5 | cma | §8.8 | He and Litterman's value; confirmed by the owner, 2026-12-15 |
+| `ro_reference_weights` | US equity 0.40, intl developed 0.15, emerging 0.05, Treasuries 0.05 / 0.10 / 0.05 (short / intermediate / long), IG credit 0.10, high yield 0.03, TIPS 0.03, REITs 0.02, commodities 0.02 | cma | §8.8 | fafnir has no class market caps; confirmed by the owner, 2026-12-15 |
 | `target_min_coverage` | 0.90 | def | §9.1 | a variance target mostly missing is refused |
 | `es_sim_draws` | 10,000, seed recorded | eval | §9.4 | Z2 p-values |
 | `lb_lags` | 10, 22 | eval | §10 | two weeks and a month |

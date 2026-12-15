@@ -3,9 +3,16 @@ reverse-optimization cross-check (ADR 0003, ADR 0004; methodology §8).
 
 Built: the asset classes' proxy return series and which classes are present on each
 origin (A5-2, norn#20); the CMAs' figures, US equity's blocks from the statements,
-their geometric and arithmetic forms and their bands (A5-3, norn#21). The
-reverse-optimization cross-check (A5-5, norn#23) is not: it raises
-``NotImplementedError`` naming its milestone and issue.
+their geometric and arithmetic forms and their bands (A5-3, norn#21); long-horizon
+volatility and the reverse-optimization cross-check (A5-5, norn#23).
+
+**Long-horizon volatility** (§8.5, as the A5-5 note makes it exact) is s²_Y at each Y,
+labelled a track record: for US equity, the aggregates and the ETF classes, 252·V_t(h)/h
+from ``us_vol_v1@1``'s served GJR-skew-t state, capped and blended by §6.6 with V̄ over
+an expanding window and no peer; for a Treasury bucket and cash, 12 × the sample
+variance of the monthly log returns, expanding. **The cross-check** (§8.8) is
+Π = δ_RO Σ̂_LW w_ref over the classes the covariance holds, the stated weights
+renormalized, reported beside each CMA's A_Y − A_cash and never in its place.
 
 **The CMAs** (§8.2-§8.6, as the A5-3 note makes them exact) are annualized log returns
 μ_Y, a rate taken as ln(1 + rate) before it is summed (§2.7): a Treasury bucket's yield
@@ -49,32 +56,47 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from statistics import NormalDist
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 from numpy.typing import NDArray
 
-from norn._planned import planned
 from norn.aggregates import MARKET, aggregates
+from norn.covariance import OriginCovariance, annualized
 from norn.data import Source
-from norn.errors import ClassAbsence, CmaRefusal, InputError, OutputInvariantError, TtmExclusion
+from norn.errors import (
+    ClassAbsence,
+    CmaRefusal,
+    FallbackReason,
+    InputError,
+    OutputInvariantError,
+    ReverseOptimizationRefusal,
+    TtmExclusion,
+)
 from norn.model import (
     AGGREGATES_V1,
     ASSET_CLASSES_V1,
     CMA_V1,
     REALIZED_V1,
     UNIVERSE_V1,
+    US_CMA_CONFIG_V1,
     AggregatesConfig,
     AssetClass,
     AssetClassesConfig,
     CmaConfig,
+    GarchConfig,
+    LongRunConfig,
     RealizedConfig,
     UniverseConfig,
+    UsCmaConfig,
+    resolve_model,
 )
-from norn.realized import classify, per_security, session_inputs
+from norn.realized import Returns, classify, longest_zero_run, per_security, session_inputs
 from norn.returns import monthly_returns
+from norn.volatility.garch import horizon_variance, persistence_capped
+from norn.volatility.longrun import OwnLongRun, own_long_run
 from norn.walkforward import Calendar
 
 FloatArray = NDArray[np.float64]
@@ -1206,10 +1228,356 @@ def equity_blocks(
 
 
 # ---------------------------------------------------------------------------------------
-# Not built yet
+# Long-horizon volatility (§8.5; A5-5)
 # ---------------------------------------------------------------------------------------
 
+#: The label every long-horizon volatility carries (ADR 0003): the figures are scored
+#: as a track record, and nothing about them is claimed as significant.
+TRACK_RECORD = "track record; no claim of significance"
+#: How each proxy's long-horizon variance is made (§8.5): from a served GARCH state,
+#: or 12 × the sample variance of its monthly log returns.
+LONG_VOL_METHOD: dict[str, Literal["garch", "monthly"]] = {
+    "market_aggregate": "garch",
+    "etf": "garch",
+    "treasury_curve": "monthly",
+    "dtb3": "monthly",
+}
 
-def reverse_optimization() -> NoReturn:
-    """Planned: the reverse-optimization cross-check (VM-A5, norn#23)."""
-    planned("VM-A5", "The reverse-optimization cross-check", 23)
+
+@dataclass(frozen=True)
+class ServedState:
+    """A served row's state at the close of month-end ``origin``: σ²_{t+1|t}, the
+    persistence φ = α + β + γκ and the intercept ω of the parameters in force. A row
+    carrying the EWMA state (a fallback) has φ = 1 and ω = 0 (§6.6, "Which rows")."""
+
+    series_code: str
+    origin: date
+    variance_next: float
+    phi: float
+    omega: float
+
+    @property
+    def fallback(self) -> bool:
+        return self.phi == 1.0
+
+
+@dataclass(frozen=True)
+class LongVolatility:
+    """A class's or an aggregate's s²_Y at one month-end and horizon (§8.5).
+
+    ``variance`` is s²_Y, the annualized variance of log returns over Y years;
+    ``method`` how it was made: ``garch``, 252·V_t(h)/h from ``source`` (the model
+    version and series) with V̄ = ``long_run_variance`` per session over an expanding
+    window of ``n_obs`` valid returns; or ``monthly``, 12 × the sample variance of
+    ``n_obs`` monthly log returns, the same at every Y. ``label`` says it is a track
+    record, without significance claims."""
+
+    code: str
+    month_end: date
+    years: int
+    method: Literal["garch", "monthly"]
+    variance: float
+    n_obs: int
+    source: str | None
+    long_run_variance: float | None
+    persistence_capped: bool | None
+    fallback: bool | None
+    label: str = TRACK_RECORD
+
+    @property
+    def horizon_sessions(self) -> int:
+        return SESSIONS_PER_YEAR * self.years
+
+    @property
+    def volatility(self) -> float:
+        return math.sqrt(self.variance)
+
+
+@dataclass(frozen=True)
+class LongVolatilityRefused:
+    """No long-horizon volatility for a class or aggregate at a month-end, and why
+    (§6.10's codes for V̄; ``short_history`` for too few months)."""
+
+    code: str
+    month_end: date
+    reason: FallbackReason
+    detail: str
+    n_obs: int
+
+
+def served_configs(config: UsCmaConfig = US_CMA_CONFIG_V1) -> tuple[GarchConfig, LongRunConfig]:
+    """The cap and blend, and V̄'s rules, of the model version the long-horizon figures
+    are read from (``long_volatility.source_model``), which must hold the series."""
+    source = config.long_volatility
+    model = resolve_model(source.source_model)
+    if source.source_series not in {s.code for s in model.series}:
+        raise InputError(
+            f"{source.source_model} has no series {source.source_series}",
+            model=source.source_model,
+        )
+    return model.config.garch, model.config.long_run
+
+
+def expanding_anchor(
+    code: str,
+    ret: Returns,
+    sessions: Sequence[date],
+    t: date,
+    long_run: LongRunConfig,
+    realized: RealizedConfig = REALIZED_V1,
+) -> OwnLongRun | LongVolatilityRefused:
+    """V^LR over the expanding window, from the first session of ``sessions`` to
+    month-end ``t`` (``lr_window_aggregate``, §6.10, §8.5): every valid excess log
+    return there is, no peer, so V̄ = V^LR. ``ret`` and ``sessions`` must start at the
+    proxy's first return; nothing after ``t`` is read. A window holding a stale price
+    (§3.4) is refused ``stale_input``, as V̄ is."""
+    if len(sessions) != ret.x.size or list(sessions) != sorted(set(sessions)):
+        raise InputError(f"{code}: one return a session, sessions increasing")
+    i = bisect.bisect_right(list(sessions), t) - 1
+    if i < 0 or sessions[i] != t:
+        raise InputError(f"{code}: month-end {t} is not a session of its returns")
+    run = longest_zero_run(ret, 0, i)
+    stale = (
+        None
+        if run <= realized.stale_run_max
+        else f"{run} consecutive zero returns up to {t}, over stale_run_max = "
+        f"{realized.stale_run_max}: a stale price (§3.4)"
+    )
+    got = own_long_run(ret.valid_x[: i + 1], sessions[: i + 1], long_run, stale)
+    if isinstance(got, OwnLongRun):
+        return got
+    reason, detail, n, _ = got
+    return LongVolatilityRefused(code, t, reason, detail, n)
+
+
+def garch_long_volatility(
+    code: str,
+    state: ServedState,
+    anchor: OwnLongRun | LongVolatilityRefused,
+    config: UsCmaConfig = US_CMA_CONFIG_V1,
+) -> tuple[LongVolatility, ...] | LongVolatilityRefused:
+    """US equity's, an aggregate's or an ETF class's s²_Y at each Y of ``cma_horizons``
+    (§8.5): V_t(h) at h = 252·Y by §6.6 from the served state, with V̄ the expanding
+    anchor, and s²_Y = 252·V_t(h)/h. A fallback row's φ = 1 takes φ_d = ``phi_cap``,
+    as §6.6 says. No serial correlation over years is assumed (§14)."""
+    garch, _ = served_configs(config)
+    source = config.long_volatility
+    if state.series_code != source.source_series:
+        raise InputError(
+            f"{code}: long-horizon volatility reads {source.source_series}, not {state.series_code}"
+        )
+    if isinstance(anchor, LongVolatilityRefused):
+        return anchor
+    if anchor.training_end != state.origin:
+        raise InputError(
+            f"{code}: the anchor ends {anchor.training_end}, the served state is {state.origin}'s"
+        )
+    capped = persistence_capped(state.phi, garch)
+    out = []
+    for years in config.cma.cma_horizons:
+        h = SESSIONS_PER_YEAR * years
+        v = horizon_variance(state.variance_next, state.phi, state.omega, h, anchor.variance, garch)
+        s2 = SESSIONS_PER_YEAR * v / h
+        if not (math.isfinite(s2) and s2 > 0.0):
+            raise OutputInvariantError(f"{code}: s²_{years} = {s2!r} at {state.origin}")
+        out.append(
+            LongVolatility(
+                code,
+                state.origin,
+                years,
+                "garch",
+                s2,
+                anchor.n_obs,
+                f"{source.source_model}/{source.source_series}",
+                anchor.variance,
+                capped,
+                state.fallback,
+            )  # fmt: skip
+        )
+    return tuple(out)
+
+
+def monthly_long_volatility(
+    returns: ClassReturns, t: date, config: UsCmaConfig = US_CMA_CONFIG_V1
+) -> tuple[LongVolatility, ...] | LongVolatilityRefused:
+    """A Treasury bucket's or cash's s²_Y (§8.5): 12 × the sample variance (divisor
+    n − 1) of its monthly log returns from the first through ``t``, expanding, the same
+    at every Y. A month without a return is left out, never filled; fewer than
+    ``cov_min_months`` returns and it is refused (``short_history``)."""
+    proxy = {c.code: c.proxy for c in config.asset_classes.classes}.get(returns.code)
+    if proxy is None or LONG_VOL_METHOD[proxy] != "monthly":
+        raise InputError(f"{returns.code} does not take the monthly long-horizon variance")
+    r = [
+        float(v)
+        for m, v in zip(returns.month_end, returns.r, strict=True)
+        if m <= t and not math.isnan(v)
+    ]
+    n = len(r)
+    need = config.covariance.cov_min_months
+    if n < need:
+        return LongVolatilityRefused(
+            returns.code, t, FallbackReason.SHORT_HISTORY,
+            f"{n} monthly returns up to {t}, under cov_min_months = {need}", n,
+        )  # fmt: skip
+    mean = math.fsum(r) / n
+    s2 = _MONTHS_PER_YEAR * math.fsum((v - mean) ** 2 for v in r) / (n - 1)
+    if not (math.isfinite(s2) and s2 > 0.0):
+        return LongVolatilityRefused(
+            returns.code, t, FallbackReason.NON_FINITE, f"the variance {s2!r} is not positive", n
+        )
+    return tuple(
+        LongVolatility(returns.code, t, years, "monthly", s2, n, None, None, None, None)
+        for years in config.cma.cma_horizons
+    )
+
+
+def covariance_ratio(vol: LongVolatility, cov: OriginCovariance) -> float | None:
+    """§8.7's diagonal against §8.5's volatility: s²_Y over the class's annualized
+    Ledoit–Wolf variance at the same origin, reported, never used to replace either.
+    None when the class is not in the matrix or no matrix was made."""
+    if cov.origin != vol.month_end:
+        raise InputError(f"{vol.code}: a {vol.month_end} volatility and a {cov.origin} matrix")
+    if cov.refused is not None or vol.code not in cov.classes:
+        return None
+    i = cov.classes.index(vol.code)
+    return vol.variance / float(annualized(cov.monthly["lw"])[i, i])
+
+
+# ---------------------------------------------------------------------------------------
+# The reverse-optimization cross-check (§8.8; A5-5)
+# ---------------------------------------------------------------------------------------
+
+#: What a reverse-optimization figure is, in every output (§8.1, §8.8).
+IMPLIED = "implied by the reference weights; a cross-check, never a CMA"
+
+
+@dataclass(frozen=True)
+class ReverseOptimization:
+    """Π = δ_RO Σ̂_LW w at one origin (§8.8): the annual arithmetic excess returns that
+    make the weights mean-variance optimal, over the covariance's ``classes`` in class
+    order. ``weights`` are the stated ``reference`` weights of those classes,
+    renormalized; ``dropped`` the stated classes the matrix does not hold (absent or
+    excluded), disclosed. ``label`` says it is implied."""
+
+    origin: date
+    delta: float
+    classes: tuple[str, ...]
+    weights: tuple[float, ...]
+    implied: tuple[float, ...]
+    reference: tuple[tuple[str, float], ...]
+    dropped: tuple[str, ...]
+    label: str = IMPLIED
+
+    def of(self, code: str) -> float | None:
+        """Π of ``code``, or None when the matrix does not hold it."""
+        return self.implied[self.classes.index(code)] if code in self.classes else None
+
+
+@dataclass(frozen=True)
+class ReverseOptimizationRefused:
+    """No implied returns at an origin, and why; ``detail`` names the covariance's own
+    refusal under ``no_covariance``."""
+
+    origin: date
+    reason: ReverseOptimizationRefusal
+    detail: str
+
+
+def reverse_optimization(
+    cov: OriginCovariance, config: UsCmaConfig = US_CMA_CONFIG_V1
+) -> ReverseOptimization | ReverseOptimizationRefused:
+    """The implied returns at ``cov``'s origin from its annualized Ledoit–Wolf matrix
+    (12 × the monthly one, §8.7) and the stated weights of the classes it holds,
+    renormalized to one (§8.8)."""
+    ro = config.reverse_optimization
+    if cov.refused is not None:
+        return ReverseOptimizationRefused(
+            cov.origin, ReverseOptimizationRefusal.NO_COVARIANCE, cov.refused.value
+        )
+    stated = dict(ro.ro_reference_weights)
+    unknown = [c for c in cov.classes if c not in stated]
+    if unknown:
+        raise InputError(f"the covariance holds classes with no stated weight: {unknown}")
+    raw = [stated[c] for c in cov.classes]
+    total = math.fsum(raw)
+    if total <= 0.0:
+        return ReverseOptimizationRefused(
+            cov.origin,
+            ReverseOptimizationRefusal.NO_REFERENCE_WEIGHT,
+            f"the stated weights of {list(cov.classes)} sum to {total!r}",
+        )
+    w = np.array([x / total for x in raw], dtype=np.float64)
+    pi = ro.ro_delta * (annualized(cov.monthly["lw"]) @ w)
+    if not np.all(np.isfinite(pi)):
+        raise OutputInvariantError(f"a non-finite implied return at {cov.origin}")
+    order = [c.code for c in config.asset_classes.classes]
+    dropped = tuple(sorted((c for c in stated if c not in cov.classes), key=order.index))
+    return ReverseOptimization(
+        cov.origin, ro.ro_delta, cov.classes, tuple(w.tolist()), tuple(pi.tolist()),
+        ro.ro_reference_weights, dropped,
+    )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class ImpliedBeside:
+    """One class's implied return beside its CMA at horizon Y (§8.8): Π_i, the CMA's
+    own excess A_Y − A_cash where the class has a CMA (None for an ETF class, or
+    without cash), and the weight it was given. Never a CMA figure."""
+
+    code: str
+    weight: float
+    implied: float
+    cma_excess: float | None
+    label: str = IMPLIED
+
+
+@dataclass(frozen=True)
+class ImpliedTable:
+    """The cross-check at an origin and horizon: each class's row, and the CMA's own
+    implied δ = (A_equity − A_cash)/s²_equity, None when one of them is missing."""
+
+    origin: date
+    years: int
+    rows: tuple[ImpliedBeside, ...]
+    cma_delta: float | None
+    reference: tuple[tuple[str, float], ...]
+    dropped: tuple[str, ...]
+
+
+def cma_implied_delta(a_equity: float, a_cash: float, s2_equity: float) -> float:
+    """The risk aversion the CMAs imply (§8.8): (A_equity − A_cash)/s²_equity, with
+    s²_equity equity's s²_Y (§8.5) at the same Y."""
+    if not (math.isfinite(s2_equity) and s2_equity > 0.0):
+        raise InputError(f"equity's s²_Y of {s2_equity!r} is not a positive variance")
+    return (a_equity - a_cash) / s2_equity
+
+
+def implied_beside(
+    ro: ReverseOptimization,
+    years: int,
+    arithmetic_by_class: Mapping[str, float],
+    s2_equity: float | None,
+    equity: str = "us_equity",
+    cash: str = "cash",
+) -> ImpliedTable:
+    """Π beside each class's A_Y − A_cash (§8.8). ``arithmetic_by_class``: A_Y of every
+    class that has a CMA at the origin and Y, cash included. Π never replaces one."""
+    a_cash = arithmetic_by_class.get(cash)
+    rows = tuple(
+        ImpliedBeside(
+            code,
+            weight,
+            pi,
+            None
+            if a_cash is None or code not in arithmetic_by_class
+            else arithmetic_by_class[code] - a_cash,
+        )
+        for code, weight, pi in zip(ro.classes, ro.weights, ro.implied, strict=True)
+    )
+    a_eq = arithmetic_by_class.get(equity)
+    delta = (
+        None
+        if a_eq is None or a_cash is None or s2_equity is None
+        else cma_implied_delta(a_eq, a_cash, s2_equity)
+    )
+    return ImpliedTable(ro.origin, years, rows, delta, ro.reference, ro.dropped)

@@ -856,18 +856,121 @@ CMA_V1 = CmaConfig(
 
 
 @dataclass(frozen=True)
+class LongVolatilityConfig:
+    """Long-horizon volatility (methodology §8.5; A5-5, norn#23).
+
+    US equity's, the aggregates' and the ETF classes' V_t(h) is made from a served
+    series' state, so the cap, the blend and V̄'s minimum are that model version's, in
+    its hash; this section names it. A Treasury bucket's and cash's variance needs
+    ``cov_min_months`` monthly returns, the covariance's minimum: one number.
+    """
+
+    #: `long_vol_source` (§8.5): the model version whose served state is read, fixed
+    #: (as `return_sd_source` is), never "the promoted model".
+    source_model: str
+    #: `long_vol_source` (§8.5): the series of that model version, GJR-skew-t.
+    source_series: str
+
+    def __post_init__(self) -> None:
+        name, at, version = self.source_model.partition("@")
+        if not (name and at and version) or not self.source_series:
+            raise ValueError("LongVolatilityConfig: source_model is NAME@VERSION and a series")
+
+
+#: Version 1 (methodology §8.5, Appendix A): us_vol_v1@1's GJR-skew-t challenger.
+LONG_VOLATILITY_V1 = LongVolatilityConfig(
+    source_model="us_vol_v1@1", source_series="sec_vol_gjr_skewt"
+)
+
+#: The reference weights must sum to one within this: float64 noise in a sum of a
+#: dozen stated decimals, not a tolerance on the weights.
+RO_WEIGHT_SUM_TOL = 1e-9
+
+
+@dataclass(frozen=True)
+class ReverseOptimizationConfig:
+    """The reverse-optimization cross-check (methodology §8.8; A5-5, norn#23):
+    Π = δ_RO Σ̂_LW w_ref. fafnir has no asset-class market caps, so the weights are
+    stated, one per class but cash, and named in every output."""
+
+    #: `ro_delta` (§8.8): the risk aversion δ_RO.
+    ro_delta: float
+    #: `ro_reference_weights` (§8.8): (class code, weight), every class but cash once,
+    #: each weight non-negative, summing to one.
+    ro_reference_weights: tuple[tuple[str, float], ...]
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if not (math.isfinite(self.ro_delta) and self.ro_delta > 0.0):
+            problems.append("ro_delta must be positive and finite")
+        codes = [c for c, _ in self.ro_reference_weights]
+        weights = [w for _, w in self.ro_reference_weights]
+        if not codes or len(set(codes)) != len(codes):
+            problems.append("ro_reference_weights must name each class once")
+        if not all(math.isfinite(w) and w >= 0.0 for w in weights):
+            problems.append("ro_reference_weights must be non-negative and finite")
+        elif abs(math.fsum(weights) - 1.0) > RO_WEIGHT_SUM_TOL:
+            problems.append(f"ro_reference_weights sum to {math.fsum(weights)!r}, not one")
+        if problems:
+            raise ValueError("ReverseOptimizationConfig: " + "; ".join(problems))
+
+    def weight(self, code: str) -> float | None:
+        """The stated weight of ``code``, or None when the weights do not name it."""
+        return dict(self.ro_reference_weights).get(code)
+
+
+#: Version 1 (methodology §8.8, Appendix A): He and Litterman's δ and the stated
+#: weights, confirmed by the owner on 2026-12-15.
+REVERSE_OPTIMIZATION_V1 = ReverseOptimizationConfig(
+    ro_delta=2.5,
+    ro_reference_weights=(
+        ("us_equity", 0.40),
+        ("ust_short", 0.05),
+        ("ust_intermediate", 0.10),
+        ("ust_long", 0.05),
+        ("intl_developed", 0.15),
+        ("emerging", 0.05),
+        ("ig_credit", 0.10),
+        ("high_yield", 0.03),
+        ("tips", 0.03),
+        ("reits", 0.02),
+        ("commodities", 0.02),
+    ),
+)
+
+
+@dataclass(frozen=True)
 class UsCmaConfig:
-    """``us_cma_v1``'s whole configuration: the CMAs, the asset classes and the
-    covariance (ADR 0008 decision 4). Every number that changes one of its outputs is
-    here, so in its model document and its hash (:func:`cma_config_to_dict`)."""
+    """``us_cma_v1``'s whole configuration: the CMAs, the asset classes, the
+    covariance, long-horizon volatility and the reverse-optimization cross-check (ADR
+    0008 decision 4). Every number that changes one of its outputs is here, so in its
+    model document and its hash (:func:`cma_config_to_dict`)."""
 
     cma: CmaConfig
     asset_classes: AssetClassesConfig
     covariance: CovarianceConfig
+    long_volatility: LongVolatilityConfig
+    reverse_optimization: ReverseOptimizationConfig
+
+    def __post_init__(self) -> None:
+        risky = [c.code for c in self.asset_classes.classes if c.proxy != "dtb3"]
+        stated = [c for c, _ in self.reverse_optimization.ro_reference_weights]
+        if sorted(stated) != sorted(risky):
+            raise ValueError(
+                "UsCmaConfig: ro_reference_weights must name every class but cash, once: "
+                f"missing {sorted(set(risky) - set(stated))}, "
+                f"unknown {sorted(set(stated) - set(risky))}"
+            )
 
 
 #: Version 1 (methodology Appendix A).
-US_CMA_CONFIG_V1 = UsCmaConfig(cma=CMA_V1, asset_classes=ASSET_CLASSES_V1, covariance=COVARIANCE_V1)
+US_CMA_CONFIG_V1 = UsCmaConfig(
+    cma=CMA_V1,
+    asset_classes=ASSET_CLASSES_V1,
+    covariance=COVARIANCE_V1,
+    long_volatility=LONG_VOLATILITY_V1,
+    reverse_optimization=REVERSE_OPTIMIZATION_V1,
+)
 
 
 @dataclass(frozen=True)

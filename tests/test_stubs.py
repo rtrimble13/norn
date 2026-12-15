@@ -44,19 +44,6 @@ def test_every_planned_function_raises_naming_its_milestone(module_name: str) ->
         assert re.search(r"VM-[ABC]\d+, norn#\d+", fn.__doc__ or ""), name
 
 
-@pytest.mark.parametrize(
-    ("name", "issue"),
-    [("reverse_optimization", 23)],
-)
-def test_unbuilt_cma_functions_still_raise(name: str, issue: int) -> None:
-    """The asset-class proxies (A5-2) and the CMAs (A5-3) are built; the
-    reverse-optimization cross-check (A5-5) is not."""
-    import norn.cma as cma
-
-    with pytest.raises(NotImplementedError, match=rf"milestone VM-A5 \(norn#{issue}"):
-        getattr(cma, name)()
-
-
 def test_generic_evaluation_layer_imports_nothing_from_norn() -> None:
     """ADR 0007: norn.evaluation.generic can be lifted out as its own package."""
     import norn.evaluation.generic as generic
