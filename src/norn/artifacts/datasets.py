@@ -171,9 +171,16 @@ SPECS: dict[str, Spec] = {
         _spec(
             "cma",
             "small",
-            ("asset_class_code", "origin_date", "horizon_sessions", "statistic"),
+            ("series_code", "asset_class_code", "origin_date", "horizon_sessions", "statistic"),
             "origin_date",
-            not_null=("series_code", "value", "assumptions"),
+            not_null=("value", "assumptions"),
+        ),
+        _spec(
+            "cma_implied",
+            "small",
+            ("series_code", "asset_class_code", "origin_date"),
+            "origin_date",
+            not_null=("reference_weight", "in_matrix", "delta"),
         ),
         _spec(
             "asset_class_covariance",
@@ -333,6 +340,16 @@ _FIXED: dict[str, pa.Schema] = {
         ("statistic", STR),
         ("value", F64),
         ("assumptions", STR),
+    ),  # fmt: skip
+    "cma_implied": _schema(
+        ("series_code", STR),
+        ("asset_class_code", STR),
+        ("origin_date", DATE),
+        ("reference_weight", F64),
+        ("in_matrix", BOOL),
+        ("weight", F64),
+        ("implied_excess", F64),
+        ("delta", F64),
     ),  # fmt: skip
     "asset_class_covariance": _schema(
         ("series_code", STR),

@@ -36,9 +36,10 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
 
-from golden import READS_DIR
+from golden import READS_DIR, golden_cma_model
 from norn import aggregates as A
 from norn import cma as CMA
+from norn import cma_run as CR
 from norn import realized as R
 from norn import run as RUN
 from norn import universe as U
@@ -277,6 +278,10 @@ def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
     walk = W.run(source, START, END, security_ids=WALK_IDS)
     classes = CMA.asset_class_returns(source, START, END, CLASSES)
     equity = CMA.equity_months(source, START, END)
+    cma_config = golden_cma_model().config
+    assert isinstance(cma_config, CMA.UsCmaConfig)
+    # us_cma_v1's run (A5-3, norn#21): its history, the in-run walk and every dataset.
+    run = CR.compute_tables(source, cma_config, START, END, live=True).made.tables
     return {
         "coverage.covered": (cov.covered, "origin"),
         "coverage.counts": (cov.counts, "origin"),
@@ -298,6 +303,7 @@ def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
         "cma.class_returns": (classes.returns, "month_end"),
         "cma.class_presence": (classes.presence, "origin"),
         "cma.equity_months": (equity.table(), "month_end"),
+        **{f"cma_run.{name}": (t, "origin_date") for name, t in sorted(run.items())},
     }
 
 
@@ -352,6 +358,9 @@ def test_the_perturbation_reaches_the_outputs_after_t(
         "walkforward.anchors",
         "run.input_dq",
         "cma.class_returns",
+        "cma_run.cma",
+        "cma_run.aggregate_forecast",
+        "cma_run.asset_class_covariance",
     ):
         table, column = baseline[name]
         other, _ = perturbed[name]

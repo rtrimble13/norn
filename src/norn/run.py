@@ -73,7 +73,7 @@ from norn.artifacts.manifest import (
 from norn.artifacts.registry import canonical_json
 from norn.data import READ_BATCH_SIZE, DukSource, FixtureSource, Source, batches
 from norn.errors import InputError, UsageError
-from norn.model import REALIZED_V1, UNIVERSE_V1, ModelVersion, WalkForwardConfig
+from norn.model import REALIZED_V1, UNIVERSE_V1, ModelVersion, UsCmaConfig, WalkForwardConfig
 from norn.state import FILE_NAME as STATE_FILE
 from norn.state import (
     discard_state,
@@ -487,6 +487,16 @@ def compute(
         if state_dir is not None or state_out is not None:
             raise UsageError("the realized set keeps no state: --state-dir is for a model run")
         return _realized_set(start, end, source(), out, run_type, git_sha, started, batch_size)
+    if isinstance(model.config, UsCmaConfig):
+        if state_dir is not None or state_out is not None:
+            raise UsageError(
+                f"{model.spec} keeps no state: every run reads its history from "
+                "history_start, and --state-dir is for a volatility model's run",
+                model=model.spec,
+            )
+        from norn import cma_run
+
+        return cma_run.compute(model, start, end, source, out, run_type, git_sha, started)
     if state_dir is None:
         raise UsageError("a model run reads and leaves its state: --state-dir is required")
     return _model_run(
@@ -521,6 +531,7 @@ def _model_run(
 ) -> RunResult:
     ref = ModelRef(model.name, model.version, model.model_family, model.checked())
     config = model.config
+    assert isinstance(config, WalkForwardConfig)  # compute sends a CMA model elsewhere
     window = config.garch.fit_window_max
     source = factory()
     sessions, calendar_lineage = _sessions(source, start, end, window)
@@ -957,6 +968,12 @@ def backfill(
     _check_args("backfill", False, workers, batch_size)
     if end < start:
         raise UsageError(f"--to {end} precedes --from {start}")
+    if model is not None and isinstance(model.config, UsCmaConfig):
+        raise UsageError(
+            f"{model.spec} keeps no state, so its backfill is one norn compute over the "
+            "range (--run-type backfill): norn backfill chunks a volatility model's walk",
+            model=model.spec,
+        )
     if model is None and state_dir is not None:
         raise UsageError("the realized set keeps no state: --state-dir is for a model run")
     if model is not None and state_dir is None:

@@ -58,6 +58,9 @@ from norn.model import (
     Status,
     Target,
     Unit,
+    UsCmaConfig,
+    WalkForwardConfig,
+    cma_config_from_dict,
     config_from_dict,
     config_to_dict,
     definition_from_dict,
@@ -241,8 +244,199 @@ def realized_series(config: RealizedConfig = REALIZED_V1) -> tuple[SeriesDefinit
     return tuple(out)
 
 
+#: The horizons of ``us_cma_v1``'s series (methodology §8): 3, 5 and 10 years.
+_CMA_HORIZONS = tuple(252 * y for y in (3, 5, 10))
+#: What a class's monthly returns read (§8.1): prices for equity and the ETFs, the
+#: rates for cash, the curve for the buckets.
+_CLASSES = (*_PRICES, "panel_attribute_snapshots", "panel_treasury_rates")
+
+
+def _cma(
+    code: str,
+    name: str,
+    description: str,
+    target: Target,
+    level: Level,
+    method: str,
+    unit: Unit,
+    horizons: tuple[int, ...],
+    reads: tuple[str, ...],
+    bench: str | None,
+) -> SeriesDefinition:
+    return SeriesDefinition(
+        code=code,
+        name=name,
+        description=description,
+        target=target,
+        level=level,
+        method=method,
+        unit=unit,
+        horizons=horizons,
+        stored_horizons=horizons,
+        cadence="month_end",
+        definition_ref="norn.cma",
+        definition_version="1",
+        reads=reads,
+        min_history_sessions=None,
+        benchmark=bench,
+    )
+
+
+_TRAILING = "ac_cma_trailing"
+#: ``us_cma_v1``'s series (ADR 0003's long-horizon row; methodology §8): the CMAs and
+#: their benchmark, the classes' and aggregates' long-horizon volatility, the covariance
+#: and the reverse-optimization cross-check. Every one month-end, stored.
+CMA_SERIES: tuple[SeriesDefinition, ...] = (
+    _cma(
+        _TRAILING,
+        "Asset class, trailing history",
+        "Each class's annualized geometric return and volatility over its last 3, 5 or 10 "
+        "years of monthly log total returns: the benchmark of the CMAs and the long "
+        "horizons, a track record (ADR 0003; methodology §8.9).",
+        "cma",
+        "asset_class",
+        "trailing",
+        "annual_rate",
+        _CMA_HORIZONS,
+        _CLASSES,
+        None,
+    ),  # fmt: skip
+    _cma(
+        "ac_cma_building_block",
+        "US equity CMA, building blocks",
+        "Grinold-Kroner: dividend and net buyback yields, real earnings growth, inflation "
+        "and the valuation term, the full total (methodology §8.2).",
+        "cma",
+        "asset_class",
+        "building_block",
+        "annual_rate",
+        _CMA_HORIZONS,
+        (*_CLASSES, "panel_statements"),
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "ac_cma_building_block_exval",
+        "US equity CMA, building blocks without valuation",
+        "The building blocks' total without the valuation term, which exists from about "
+        "2014: the definition the ERP uses over the whole backfill (methodology §8.2).",
+        "cma",
+        "asset_class",
+        "building_block_exval",
+        "annual_rate",
+        _CMA_HORIZONS,
+        (*_CLASSES, "panel_statements"),
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "ac_cma_yield_rolldown",
+        "Treasury CMA, yield and roll-down",
+        "A constant-maturity bucket's yield plus its roll-down along the curve as known at "
+        "the origin, an approximation (methodology §8.3).",
+        "cma",
+        "asset_class",
+        "yield_rolldown",
+        "annual_rate",
+        _CMA_HORIZONS,
+        _CLASSES,
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "ac_cma_cash",
+        "Cash CMA, path to a long-run level",
+        "The 3-month bill rate reverting exponentially to a stated long-run level "
+        "(methodology §8.4).",
+        "cma",
+        "asset_class",
+        "cash_path",
+        "annual_rate",
+        _CMA_HORIZONS,
+        _CLASSES,
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "ac_vol_long_gjr_skewt",
+        "Asset class long-horizon volatility, GJR-skew-t",
+        "US equity's and the ETF classes' variance at 3, 5 and 10 years from us_vol_v1@1's "
+        "GJR-skew-t state, capped and blended toward an expanding V-bar (methodology §8.5).",
+        "variance",
+        "asset_class",
+        "gjr_skewt",
+        "variance_per_session",
+        _CMA_HORIZONS,
+        _CLASSES,
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "ac_vol_long_sample",
+        "Asset class long-horizon volatility, monthly sample",
+        "A Treasury bucket's and cash's variance at 3, 5 and 10 years: 12 times the sample "
+        "variance of the monthly log returns, expanding (methodology §8.5).",
+        "variance",
+        "asset_class",
+        "sample_monthly",
+        "variance_per_session",
+        _CMA_HORIZONS,
+        _CLASSES,
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "agg_vol_long_gjr_skewt",
+        "Aggregate long-horizon volatility, GJR-skew-t",
+        "The market's and the size buckets' variance at 3, 5 and 10 years from us_vol_v1@1's "
+        "GJR-skew-t state, capped and blended toward an expanding V-bar (methodology §8.5).",
+        "variance",
+        "aggregate",
+        "gjr_skewt",
+        "variance_per_session",
+        _CMA_HORIZONS,
+        (*_PRICES, "panel_attribute_snapshots"),
+        None,
+    ),  # fmt: skip
+    _cma(
+        "ac_cov_lw",
+        "Asset-class covariance, Ledoit-Wolf",
+        "Ledoit and Wolf's constant-correlation shrinkage of the monthly sample covariance, "
+        "positive semi-definite or refused: the covariance benchmark (methodology §8.7).",
+        "covariance",
+        "asset_class",
+        "lw",
+        "monthly_covariance",
+        (),
+        _CLASSES,
+        None,
+    ),  # fmt: skip
+    _cma(
+        "ac_cov_ewma",
+        "Asset-class covariance, EWMA",
+        "The finite-window normalized EWMA of monthly log returns, lambda 0.97 (methodology §8.7).",
+        "covariance",
+        "asset_class",
+        "ewma",
+        "monthly_covariance",
+        (),
+        _CLASSES,
+        "ac_cov_lw",
+    ),  # fmt: skip
+    _cma(
+        "ac_ro_implied",
+        "Reverse-optimization implied returns",
+        "Pi = delta Sigma w: the annual arithmetic excess returns that make the stated "
+        "reference weights mean-variance optimal, beside the CMAs and never in their place "
+        "(methodology §8.8).",
+        "cma",
+        "asset_class",
+        "reverse_optimization",
+        "annual_rate",
+        (),
+        _CLASSES,
+        None,
+    ),  # fmt: skip
+)
+
 #: Every series norn defines, by code.
-SERIES: dict[str, SeriesDefinition] = {s.code: s for s in (*VOLATILITY_SERIES, *realized_series())}
+SERIES: dict[str, SeriesDefinition] = {
+    s.code: s for s in (*VOLATILITY_SERIES, *CMA_SERIES, *realized_series())
+}
 
 
 def definition_of(model: ModelVersion, code: str) -> SeriesDefinition:
@@ -347,13 +541,19 @@ def load_model_file(path: str | Path) -> ModelVersion:
         raise InputError(f"{p}: unknown keys {extra} or missing {missing}", path=str(p))
     if data["status"] not in ("draft", "published"):
         raise InputError(f"{p}: status must be draft or published", path=str(p))
-    if data["model_family"] != "volatility":
-        raise InputError(f"{p}: only volatility models are built (VM-A5 builds the others)")
+    family = data["model_family"]
+    if family not in ("volatility", "cma"):
+        raise InputError(f"{p}: {family!r} models are not built (us_ret_v1 follows in VM-A5)")
     if not isinstance(data["config"], dict):
         raise InputError(f"{p}: config must be an object", path=str(p))
     engine = dict(data["config"])
-    research = _research(engine.pop(RESEARCH_SERIES, None), p)
-    config = config_from_dict(engine)
+    config: WalkForwardConfig | UsCmaConfig
+    if family == "cma":
+        research: tuple[SeriesDefinition, ...] = ()
+        config = cma_config_from_dict(engine)
+    else:
+        research = _research(engine.pop(RESEARCH_SERIES, None), p)
+        config = config_from_dict(engine)
     if data["start_date"] != config.forecast_origin_start.isoformat():
         raise InputError(
             f"{p}: start_date {data['start_date']} is not the configuration's "
@@ -385,7 +585,7 @@ def load_model_file(path: str | Path) -> ModelVersion:
     model = ModelVersion(
         name=data["name"],
         version=data["version"],
-        model_family="volatility",
+        model_family=family,
         status=data["status"],
         config=config,
         series=tuple(refs),
@@ -417,7 +617,10 @@ def registry_document(model: ModelVersion, git_sha: str) -> dict[str, Any]:
     model row; refused (exit 4) if fafnir's schema or its stated rules reject it."""
     series = [definition_of(model, s.code).row(series_status(model, s)) for s in model.series]
     realized = realized_status(model)
-    series += [d.row(realized) for d in realized_series(model.config.realized)]
+    if isinstance(model.config, WalkForwardConfig):
+        # The realized definitions travel with the volatility model, whose run makes
+        # them: a CMA model's file has none to state.
+        series += [d.row(realized) for d in realized_series(model.config.realized)]
     doc = {
         "registry_version": 1,
         "generated_by": {"tool": "norn", "version": __version__, "git_sha": git_sha},
@@ -718,6 +921,12 @@ def _parse_set(raw: str, current: Any, key: str) -> Any:
 def apply_sets(model: ModelVersion, sets: Sequence[str]) -> tuple[Any, dict[str, Any]]:
     """The configuration with ``SECTION.PARAM=VALUE`` (or a top-level ``PARAM=VALUE``)
     applied, read back by the configuration's own checks; and what was set."""
+    if not isinstance(model.config, WalkForwardConfig):
+        raise UsageError(
+            f"norn model new makes versions of us_vol_v1; a version of {model.name} is a "
+            "new built-in version for now (ADR 0008)",
+            model=model.spec,
+        )
     doc = config_to_dict(model.config)
     applied: dict[str, Any] = {}
     for item in sets:

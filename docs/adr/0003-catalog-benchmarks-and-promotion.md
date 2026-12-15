@@ -5,6 +5,10 @@
   0.24.0), each labelled a track record with no claim of significance, and the
   reverse-optimization implied returns are reported beside the CMAs, labelled implied,
   never in a CMA's place.
+- Status note (2026-12-15, norn#21): the CMAs' benchmark, "the class's trailing
+  historical figures", is computed in every `us_cma_v1` run as each class's μ and s²
+  over its last 3, 5 and 10 years of monthly returns (methodology §8.9, norn 0.25.0),
+  a track record; Ledoit–Wolf stays the covariance's benchmark.
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q12 option 1, Q2 catalog 1, Q7 option 1, Q11 (a),
   Q11b option 1, Q13 option 1)

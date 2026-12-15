@@ -1,6 +1,11 @@
 # ADR 0008: Model versions, the series registry and the lifecycle
 
 - Status: Accepted (G1, 2026-12-06)
+- Status note (2026-12-15, norn#21): `us_cma_v1@1` is a draft model version (norn
+  0.25.0) with its eleven series. Its run walks the market and the size buckets by
+  `us_vol_v1@1`'s configuration for the long horizons, and writes nothing of that walk:
+  the amendment's point 3 stands, and the aggregate series join `us_vol_v1`'s draft
+  when a `us_vol_v1` run walks the aggregates.
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q3 (e), series as registry definitions; Q10,
   names; Q9, fixed CMA assumptions)

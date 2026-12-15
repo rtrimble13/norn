@@ -51,6 +51,7 @@ known. Every absent class is listed with its reason (:class:`~norn.errors.ClassA
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -64,6 +65,7 @@ import pyarrow.compute as pc
 from numpy.typing import NDArray
 
 from norn.aggregates import MARKET, aggregates
+from norn.aggregates import names as agg_names
 from norn.covariance import OriginCovariance, annualized
 from norn.data import Source
 from norn.errors import (
@@ -73,6 +75,7 @@ from norn.errors import (
     InputError,
     OutputInvariantError,
     ReverseOptimizationRefusal,
+    TrailingRefusal,
     TtmExclusion,
 )
 from norn.model import (
@@ -91,6 +94,7 @@ from norn.model import (
     RealizedConfig,
     UniverseConfig,
     UsCmaConfig,
+    WalkForwardConfig,
     resolve_model,
 )
 from norn.realized import Returns, classify, longest_zero_run, per_security, session_inputs
@@ -302,6 +306,17 @@ class AssetClassReturns:
     returns: pa.Table
     presence: pa.Table
     lineage: list[dict[str, Any]] = field(default_factory=list)
+    #: The sessions from the history's first to ``end`` (a month-end only where the
+    #: published schedule says so), and on them each aggregate's (by name: the market
+    #: and the size buckets) and each ETF class's (by code) daily returns, from the
+    #: first session read: what the long horizons' expanding V̄ and the aggregates'
+    #: walk take (§8.5).
+    calendar: Calendar | None = None
+    daily: dict[str, Returns] = field(default_factory=dict)
+    #: At each month-end: the curve as known at its close (None when none is), and the
+    #: DTB3 rate in force (percent; None when none is): what §8.3 and §8.4 take.
+    curves: dict[date, Curve | None] = field(default_factory=dict)
+    rates: dict[date, float | None] = field(default_factory=dict)
 
     def series(self, code: str) -> ClassReturns:
         rows = [r for r in self.returns.to_pylist() if r["asset_class"] == code]
@@ -396,6 +411,10 @@ def asset_class_returns(
     if missing:
         raise InputError(f"the market aggregate does not cover {missing[0]}")
     m_ret = market.series(MARKET, realized)
+    daily: dict[str, Returns] = {}
+    take = np.array([at[d] for d in days[:last]], dtype=np.int64)
+    for name in agg_names(aggregates_config):
+        daily[name] = _slice_returns(market.series(name, realized), take)
     market_r = np.full(n, np.nan)
     market_has = np.zeros(n, dtype=bool)
     m_screened = np.zeros(n, dtype=bool)
@@ -431,6 +450,9 @@ def asset_class_returns(
             ret = classify(inputs, rho, realized)
             mo = monthly_returns(window, ret.r, inputs.has_bar, ret.screened, rho)
             series[f"etf:{sid}"] = (mo.month_end, mo.r, mo.reason)
+            for c in config.classes:
+                if c.security_id == sid:
+                    daily[c.code] = _slice_returns(ret, np.arange(last, dtype=np.int64))
 
     in_range = [m for m in month_ends if m >= start]
     out_rows: list[dict[str, Any]] = []
@@ -501,7 +523,28 @@ def asset_class_returns(
             ]
         ),
     )
-    return AssetClassReturns(returns, presence, lineage)
+    # The day before the next session, so that ``end`` is a month-end only if it is one.
+    through = days[last] - timedelta(days=1) if last < n else window.known_through
+    walked = Calendar(tuple(days[:last]), min(through, window.known_through))
+    return AssetClassReturns(
+        returns,
+        presence,
+        lineage,
+        walked,
+        daily,
+        {m: curves.get(m) for m in in_range},
+        {m: rate_pct.get(m) for m in in_range},
+    )
+
+
+def _slice_returns(ret: Returns, take: NDArray[np.int64]) -> Returns:
+    """``ret`` at the sessions ``take``, every per-session array taken alike."""
+    cut = {
+        f.name: getattr(ret, f.name)[take]
+        for f in dataclasses.fields(ret)
+        if isinstance(getattr(ret, f.name), np.ndarray)
+    }
+    return dataclasses.replace(ret, **cut)
 
 
 def _order(config: AssetClassesConfig, code: str) -> int:
@@ -1315,6 +1358,12 @@ def served_configs(config: UsCmaConfig = US_CMA_CONFIG_V1) -> tuple[GarchConfig,
             f"{source.source_model} has no series {source.source_series}",
             model=source.source_model,
         )
+    if not isinstance(model.config, WalkForwardConfig):
+        raise InputError(
+            f"{source.source_model} is not a volatility model: long-horizon volatility "
+            "reads a GARCH state",
+            model=source.source_model,
+        )
     return model.config.garch, model.config.long_run
 
 
@@ -1581,3 +1630,76 @@ def implied_beside(
         else cma_implied_delta(a_eq, a_cash, s2_equity)
     )
     return ImpliedTable(ro.origin, years, rows, delta, ro.reference, ro.dropped)
+
+
+# ---------------------------------------------------------------------------------------
+# The trailing-history benchmark (§8.9; A5-3, norn#21)
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Trailing:
+    """A class's trailing history at month-end ``month_end`` over Y = ``years``: μ, 12 ×
+    the mean, and s², 12 × the sample variance (divisor n − 1), of its last 12·Y monthly
+    log total returns, the window's months ``first_month`` … ``month_end``. The CMAs'
+    benchmark (ADR 0003): what the class did, stated in the CMAs' units."""
+
+    code: str
+    month_end: date
+    years: int
+    mu: float
+    variance: float
+    n_months: int
+    first_month: date
+    label: str = TRACK_RECORD
+
+    @property
+    def horizon_sessions(self) -> int:
+        return SESSIONS_PER_YEAR * self.years
+
+
+@dataclass(frozen=True)
+class TrailingRefused:
+    """No trailing history for a class at a month-end and horizon, and why."""
+
+    code: str
+    month_end: date
+    years: int
+    reason: TrailingRefusal
+    detail: str
+
+
+def trailing(returns: ClassReturns, t: date, years: int) -> Trailing | TrailingRefused:
+    """The trailing-history benchmark at month-end ``t`` over ``years`` (§8.9): every one
+    of the last 12·Y monthly returns up to ``t`` must exist. Fewer months since the
+    class's first return is ``short_history``; a month in the window without a return is
+    ``missing_month``, never filled. Nothing after ``t`` is read."""
+    need = _MONTHS_PER_YEAR * years
+    upto = [k for k, m in enumerate(returns.month_end) if m <= t]
+    if not upto or returns.month_end[upto[-1]] != t:
+        raise InputError(f"{returns.code}: {t} is not a month-end of its returns")
+    have = [k for k in upto if not math.isnan(returns.r[k])]
+
+    def refused(reason: TrailingRefusal, detail: str) -> TrailingRefused:
+        return TrailingRefused(returns.code, t, years, reason, detail)
+
+    window = upto[-need:]
+    if not have or len(window) < need or window[0] < have[0]:
+        n = 0 if not have else upto[-1] - have[0] + 1
+        return refused(
+            TrailingRefusal.SHORT_HISTORY,
+            f"{n} months from the first return to {t}, under 12 × {years} = {need}",
+        )
+    r = [float(returns.r[k]) for k in window]
+    gaps = [returns.month_end[k] for k, v in zip(window, r, strict=True) if math.isnan(v)]
+    if gaps:
+        return refused(
+            TrailingRefusal.MISSING_MONTH,
+            f"{len(gaps)} month(s) without a return in the window, the first {gaps[0]}",
+        )
+    mean = math.fsum(r) / need
+    s2 = _MONTHS_PER_YEAR * math.fsum((v - mean) ** 2 for v in r) / (need - 1)
+    if not (math.isfinite(mean) and math.isfinite(s2) and s2 > 0.0):
+        raise InputError(f"{returns.code}: a trailing variance of {s2!r} at {t}")
+    first = returns.month_end[window[0]]
+    return Trailing(returns.code, t, years, _MONTHS_PER_YEAR * mean, s2, need, first)

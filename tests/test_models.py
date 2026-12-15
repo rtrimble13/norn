@@ -36,6 +36,8 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 #: with any change to its configuration or series: update it deliberately, in the same
 #: commit, and say why. Once published it never moves again (ADR 0008 decision 5).
 US_VOL_V1_1_DRAFT_HASH = "2c5694cd1f4863d3a7cde583b920558796b712b77d20097263a7c8dfb25ce035"
+#: ``us_cma_v1@1``'s draft hash: a change to its configuration or series is seen here.
+US_CMA_V1_1_DRAFT_HASH = "e28d4bf5cfb8fe082eb2ec1feba910495654fb1ac57ccd55cd2f40aa34a96d4e"
 
 
 def _leaves(obj: Any) -> int:
@@ -134,6 +136,27 @@ def test_us_vol_v1_1_is_a_draft_with_its_benchmark_and_its_pinned_hash() -> None
         ("sec_vol_har_rv", "challenger"),
     ]
     assert model.computed_hash() == config_hash(model.document()) == US_VOL_V1_1_DRAFT_HASH
+
+
+def test_us_cma_v1_1_is_a_draft_on_its_configuration_with_its_benchmarks() -> None:
+    model = M.resolve_model("us_cma_v1@1")
+    assert model is M.US_CMA_V1_1 and model.status == "draft"
+    assert model.model_family == "cma" and model.config is M.US_CMA_CONFIG_V1
+    # One date with us_vol_v1's (Appendix A's forecast_origin_start).
+    assert model.start_date == M.WALK_FORWARD_V1.forecast_origin_start
+    roles = dict((s.code, s.role) for s in model.series)
+    assert {c for c, r in roles.items() if r == "benchmark"} == {"ac_cma_trailing", "ac_cov_lw"}
+    for s in model.series:
+        d = L.SERIES[s.code]
+        assert d.cadence == "month_end" and d.level in ("asset_class", "aggregate")
+        assert d.benchmark is None or roles[d.benchmark] == "benchmark"
+    assert model.computed_hash() == config_hash(model.document()) == US_CMA_V1_1_DRAFT_HASH
+    doc = L.registry_document(model, SHA)
+    assert schema_errors(doc, registry_schema()) == []
+    assert registry_rule_errors(doc) == []
+    # The realized definitions travel with the volatility model's file, not this one.
+    assert [s["code"] for s in doc["series"]] == [s.code for s in model.series]
+    assert doc["models"][0]["config"]["reverse_optimization"]["ro_delta"] == 2.5
 
 
 def test_a_published_version_edited_in_place_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -364,7 +387,7 @@ def test_registry_export_refuses_a_model_built_later(
     out = tmp_path / "r.json"
     assert (
         main(
-            ["--format", "json", "registry", "export", "--model", "us_cma_v1@1", "--out", str(out)]
+            ["--format", "json", "registry", "export", "--model", "us_ret_v1@1", "--out", str(out)]
         )
         == 1
     )

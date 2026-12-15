@@ -464,7 +464,7 @@ def _add_compute(top: Any) -> None:
         type=Path,
         metavar="DIR",
         help="the run state: read as of the session before --from, left as of --to "
-        "(a model run; required)",
+        "(a volatility model's run; required there; a CMA model keeps none)",
     )
     sub.add_argument(
         "--out", type=Path, required=True, metavar="DIR", help="where the artifact goes"

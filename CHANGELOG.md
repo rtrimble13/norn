@@ -7,6 +7,32 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-15
+
+- `us_cma_v1@1`, a draft, and its run (roadmap milestone VM-A5, issue A5-3's run,
+  norn#21; ADR 0003; methodology §8.9, §8.10). No computed value of `us_vol_v1` changes.
+  - `us_cma_v1@1` is a model version: its configuration, now with `history_start`
+    (1999-03-01, the first month every run reads), and eleven series, the trailing
+    history and Ledoit–Wolf its benchmarks (ADR 0003). It is a draft; publishing it is
+    the owner's decision.
+  - `norn compute --model us_cma_v1@1` makes the CMAs, the long horizons, the
+    covariance and the cross-check at every month-end from `--from` to `--to`. It keeps
+    no state: every run reads the history from `history_start`, and a run of one month
+    gives the rows a longer run gives at that month. `--state-dir` and `norn backfill`
+    are refused for it; `norn run reproduce` reproduces it.
+  - The market, the size buckets and the ETF proxies are walked in the run by
+    `us_vol_v1@1`'s configuration for the GJR-skew-t state the long horizons read; the
+    ETFs as `us_vol_v1`'s run reads them.
+  - The trailing-history benchmark (§8.9): each present class's μ and s² over its last
+    3, 5 and 10 years of monthly returns, refused (`short_history`, `missing_month`)
+    rather than shortened or filled.
+  - The datasets `cma` (fafnir 3.48.0's shape, migration 0068: two equity series, the
+    outcome quantiles and the assumption band as statistics), `cma_implied` (new in the
+    contract's dataset list), `asset_class_covariance` and `aggregate_forecast` (the
+    long horizons, cumulative). The vendored manifest schema is fafnir 3.48.0's.
+  - A CMA model file loads (`--model-file`); the fixture's `golden_cma@1` has an
+    expected run beside `golden_vol@1`'s. The leakage test covers the run.
+
 ## [0.24.1] - 2026-12-15
 
 - The series library names the calendar read by `duk`'s name, `panel_calendar`, in
