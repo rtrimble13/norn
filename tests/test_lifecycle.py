@@ -65,6 +65,25 @@ def _valid(doc: dict[str, Any], stored: set[str] | None = None) -> None:
 
 
 # ---------------------------------------------------------------------------------------
+# The series library
+# ---------------------------------------------------------------------------------------
+
+
+def test_every_library_series_reads_what_norn_reads_by_duks_names() -> None:
+    """A series' ``inputs.reads`` in the registry names ``duk`` reads that
+    ``norn.data.READS`` lists, so the registry never says a series reads something no
+    run reads (``calendar_days`` after 0.23.0 read ``panel_calendar``)."""
+    from norn.data import READS
+
+    duk_reads = {spec.duk_read for spec in READS}
+    for code, series in L.SERIES.items():
+        assert series.reads, code
+        assert set(series.reads) <= duk_reads, (code, sorted(set(series.reads) - duk_reads))
+        assert len(set(series.reads)) == len(series.reads), code
+        assert "panel_calendar" in series.reads, code
+
+
+# ---------------------------------------------------------------------------------------
 # norn series add
 # ---------------------------------------------------------------------------------------
 

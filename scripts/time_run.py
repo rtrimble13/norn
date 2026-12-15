@@ -344,7 +344,7 @@ class SyntheticSource:
 
     def dq_flags(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read:
         """No DQ flag: the synthetic data has no bad bar."""
-        return Read(_schema("dq_flags").empty_table(), self._lineage("dq_flags", start, end))
+        return Read(_schema("dq_flags").empty_table(), self._lineage("panel_dq_flags", start, end))
 
     def delisting_returns(
         self, security_ids: Sequence[int], start: date, end: date, model: str | None = None
@@ -364,7 +364,7 @@ class SyntheticSource:
             {"date": days, "is_open": [d in open_days for d in days]},
             schema=_schema("calendar"),
         )
-        block = self._lineage("calendar_days", start, end)
+        block = self._lineage("panel_calendar", start, end)
         block["args"]["exchange"] = CALENDAR_EXCHANGE
         return Read(table, block)
 
