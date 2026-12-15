@@ -33,6 +33,22 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
   - A CMA model file loads (`--model-file`); the fixture's `golden_cma@1` has an
     expected run beside `golden_vol@1`'s. The leakage test covers the run.
 
+## [0.24.1] - 2026-12-15
+
+- The series library names the calendar read by `duk`'s name, `panel_calendar`, in
+  place of `calendar_days`, the read 0.23.0 replaced (norn#79 left it for its own
+  registry change). No computed value and no model hash changes: a series' reads are
+  in its registry row, not in the model document.
+  - `norn registry export` now writes `inputs.reads` with `panel_calendar` for every
+    volatility and realized series. fafnir's `registry sync` updates `inputs` in place,
+    even for a series a published version names, so the next sync reports these series
+    as updated, not refused.
+  - A series file or a draft model file made before this release that defines a
+    research series is refused, since its reads are no longer what its method reads
+    (exit 3). Make it again with `norn series add` and `norn model new`.
+  - A test holds every library series' reads to the `duk` reads in `norn.data.READS`.
+  - `scripts/time_run.py` labels its synthetic calendar and DQ reads by `duk`'s names.
+
 ## [0.24.0] - 2026-12-15
 
 - Long-horizon volatility and the reverse-optimization cross-check (roadmap milestone

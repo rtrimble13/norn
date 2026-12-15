@@ -70,8 +70,10 @@ from norn.model import (
 #: with 10 for VaR and ES (methodology §6.11); every one derived on read from the state
 #: and parameters (fafnir ADR 0038 §3) but HAR's 63, 126 and 252, stored at month-ends.
 _VOL_HORIZONS = (1, 5, 10, 21, 63, 126, 252)
-_PRICES = ("panel_prices", "panel_universe", "panel_rates", "calendar_days")
-_BARS = ("panel_bars", "panel_universe", "calendar_days")
+#: What a series reads, by ``duk``'s names for those reads (``norn.data.READS``); a test
+#: holds every series to them.
+_PRICES = ("panel_prices", "panel_universe", "panel_rates", "panel_calendar")
+_BARS = ("panel_bars", "panel_universe", "panel_calendar")
 
 
 def _vol(
