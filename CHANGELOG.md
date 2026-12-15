@@ -7,6 +7,26 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-15
+
+- Long-horizon volatility and the reverse-optimization cross-check (roadmap milestone
+  VM-A5, issue A5-5, norn#23; ADR 0003; methodology §8.5, §8.8 and their A5-5 notes).
+  No computed value of `us_vol_v1` changes.
+  - `us_cma_v1`'s configuration gains two sections, so its hash changes (it is not
+    published): `long_volatility`, naming `us_vol_v1@1`'s `sec_vol_gjr_skewt` as the
+    series the long horizons are read from, and `reverse_optimization`, with `ro_delta`
+    (2.5) and `ro_reference_weights`, every class but cash once, summing to one, both
+    confirmed by the owner on 2026-12-15.
+  - `norn.cma` makes s²_Y at 3, 5 and 10 years: for US equity, the aggregates and the
+    ETF classes from the served GJR-skew-t state, capped and blended by §6.6 with V̄
+    over an expanding window and no peer; for the Treasury buckets and cash, 12 × the
+    sample variance of the monthly log returns. Each is labelled a track record, and
+    its ratio to the covariance's diagonal is reported.
+  - The implied returns Π = δ Σ̂_LW w over the classes the covariance holds, the stated
+    weights renormalized and the rest listed, are reported beside each CMA's
+    A_Y − A_cash with the CMA's own implied δ, labelled implied and never in a CMA's
+    place. A refused matrix or classes all weighted zero are refused, never zero.
+
 ## [0.23.0] - 2026-12-14
 
 - Every read through `duk`, with its own lineage block (ADR 0006; fafnir#395, #396).

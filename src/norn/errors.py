@@ -214,6 +214,14 @@ class CovarianceRefusal(StrEnum):
     NO_CLASS = "no_class"  # the matrix: no present class but cash has the history
 
 
+class ReverseOptimizationRefusal(StrEnum):
+    """Why no reverse-optimization implied return is made at an origin (methodology
+    §8.8): a closed list, listed with the origin, never a zero."""
+
+    NO_COVARIANCE = "no_covariance"  # the origin's covariance was refused (its reason listed)
+    NO_REFERENCE_WEIGHT = "no_reference_weight"  # the matrix's classes all have weight zero
+
+
 class CmaRefusal(StrEnum):
     """Why a CMA figure is not made at an origin: a closed list, each listed in the CMA
     table with the origin, never a zero (methodology §8.2)."""
