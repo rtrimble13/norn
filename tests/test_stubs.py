@@ -123,10 +123,10 @@ def test_unbuilt_target_aggregate_still_raises() -> None:
         target_aggregate()
 
 
-@pytest.mark.parametrize(("spec", "issue"), [("us_ret_v1@1", 21), ("us_cma_v1@1", 21)])
+@pytest.mark.parametrize(("spec", "issue"), [("us_ret_v1@1", 21)])
 def test_unbuilt_model_names_still_raise(spec: str, issue: int) -> None:
-    """ADR 0008's return and CMA models wait on VM-A5: no stand-in configuration. The
-    return benchmarks are built (A5-1); their model reads us_cma_v1's ERP (A5-3)."""
+    """ADR 0008's return model waits on VM-A5: no stand-in configuration. The return
+    benchmarks are built (A5-1); their model reads us_cma_v1's ERP, which is built."""
     from norn.model import resolve_model
 
     with pytest.raises(NotImplementedError, match=rf"milestone VM-A5 \(norn#{issue}"):

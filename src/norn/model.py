@@ -946,6 +946,9 @@ class UsCmaConfig:
     0008 decision 4). Every number that changes one of its outputs is here, so in its
     model document and its hash (:func:`cma_config_to_dict`)."""
 
+    #: `forecast_origin_start` (§6.9): one date with ``us_vol_v1``'s; the first origin
+    #: is the first month-end session on or after it.
+    forecast_origin_start: date
     cma: CmaConfig
     asset_classes: AssetClassesConfig
     covariance: CovarianceConfig
@@ -965,6 +968,7 @@ class UsCmaConfig:
 
 #: Version 1 (methodology Appendix A).
 US_CMA_CONFIG_V1 = UsCmaConfig(
+    forecast_origin_start=date(2001, 1, 2),
     cma=CMA_V1,
     asset_classes=ASSET_CLASSES_V1,
     covariance=COVARIANCE_V1,
@@ -1156,9 +1160,9 @@ def config_from_dict(data: Any) -> WalkForwardConfig:
 ModelFamily = Literal["volatility", "return", "cma"]
 ModelStatus = Literal["draft", "published"]
 Role = Literal["benchmark", "challenger"]
-Target = Literal["variance", "return", "realized"]
+Target = Literal["variance", "return", "realized", "cma", "covariance"]
 Level = Literal["security", "aggregate", "asset_class"]
-Unit = Literal["log_return", "variance_per_session"]
+Unit = Literal["log_return", "variance_per_session", "annual_rate", "monthly_covariance"]
 Status = Literal["research", "candidate", "active", "deprecated", "retired"]
 #: A series' statuses in the only order fafnir's registry sync lets them move.
 STATUSES: tuple[Status, ...] = ("research", "candidate", "active", "deprecated", "retired")
@@ -1331,7 +1335,7 @@ class ModelVersion:
     version: str
     model_family: ModelFamily
     status: ModelStatus
-    config: WalkForwardConfig
+    config: WalkForwardConfig | UsCmaConfig
     series: tuple[SeriesRef, ...]
     published_hash: str | None = None
     #: The definitions of the series ``norn series add`` defined and the library does
@@ -1401,6 +1405,8 @@ class ModelVersion:
     def config_document(self) -> dict[str, Any]:
         """The configuration as the document holds it: the engine's, and the research
         series' definitions when the version has any."""
+        if isinstance(self.config, UsCmaConfig):
+            return cma_config_to_dict(self.config)
         config = config_to_dict(self.config)
         if self.research:
             ordered = sorted(self.research, key=lambda d: d.code)
@@ -1452,14 +1458,43 @@ US_VOL_V1_1 = ModelVersion(
     series=_vol_series(),
 )
 
+
+def _cma_series(definition_version: str = "1") -> tuple[SeriesRef, ...]:
+    codes: tuple[tuple[str, Role], ...] = (
+        ("ac_cma_trailing", "benchmark"),
+        ("ac_cma_building_block", "challenger"),
+        ("ac_cma_building_block_exval", "challenger"),
+        ("ac_cma_yield_rolldown", "challenger"),
+        ("ac_cma_cash", "challenger"),
+        ("ac_vol_long_gjr_skewt", "challenger"),
+        ("ac_vol_long_sample", "challenger"),
+        ("agg_vol_long_gjr_skewt", "challenger"),
+        ("ac_cov_lw", "benchmark"),
+        ("ac_cov_ewma", "challenger"),
+        ("ac_ro_implied", "challenger"),
+    )
+    return tuple(SeriesRef(c, r, i, definition_version) for i, (c, r) in enumerate(codes))
+
+
+#: ``us_cma_v1@1`` (ADR 0003, ADR 0008 decision 1; methodology §8): the CMAs beside
+#: their benchmark, the long horizons, the covariance and the cross-check, on
+#: :data:`US_CMA_CONFIG_V1`. A draft until the owner publishes it.
+US_CMA_V1_1 = ModelVersion(
+    name="us_cma_v1",
+    version="1",
+    model_family="cma",
+    status="draft",
+    config=US_CMA_CONFIG_V1,
+    series=_cma_series(),
+)
+
 #: Every built-in model version, by ``NAME@VERSION``.
-MODELS: dict[str, ModelVersion] = {m.spec: m for m in (US_VOL_V1_1,)}
+MODELS: dict[str, ModelVersion] = {m.spec: m for m in (US_VOL_V1_1, US_CMA_V1_1)}
 
 #: Model names ADR 0008 defines and VM-A5 builds: (milestone, issue, what).
 PLANNED_MODELS: dict[str, tuple[str, int, str]] = {
     # The benchmarks are built (A5-1, norn#19); the model reads us_cma_v1's ERP (A5-3).
     "us_ret_v1": ("VM-A5", 21, "The security-return benchmarks' model, us_ret_v1"),
-    "us_cma_v1": ("VM-A5", 21, "The CMAs' model, us_cma_v1"),
 }
 
 

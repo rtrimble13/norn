@@ -57,6 +57,7 @@ import pyarrow.compute as pc
 from norn import library as L
 from norn import realized as R
 from norn import walkforward as W
+from norn._planned import planned
 from norn.artifacts import assemble as A
 from norn.artifacts import writer as WR
 from norn.artifacts.manifest import (
@@ -73,7 +74,7 @@ from norn.artifacts.manifest import (
 from norn.artifacts.registry import canonical_json
 from norn.data import READ_BATCH_SIZE, DukSource, FixtureSource, Source, batches
 from norn.errors import InputError, UsageError
-from norn.model import REALIZED_V1, UNIVERSE_V1, ModelVersion, WalkForwardConfig
+from norn.model import REALIZED_V1, UNIVERSE_V1, ModelVersion, UsCmaConfig, WalkForwardConfig
 from norn.state import FILE_NAME as STATE_FILE
 from norn.state import (
     discard_state,
@@ -487,6 +488,8 @@ def compute(
         if state_dir is not None or state_out is not None:
             raise UsageError("the realized set keeps no state: --state-dir is for a model run")
         return _realized_set(start, end, source(), out, run_type, git_sha, started, batch_size)
+    if isinstance(model.config, UsCmaConfig):
+        planned("VM-A5", "us_cma_v1's run", 21)
     if state_dir is None:
         raise UsageError("a model run reads and leaves its state: --state-dir is required")
     return _model_run(
@@ -521,6 +524,7 @@ def _model_run(
 ) -> RunResult:
     ref = ModelRef(model.name, model.version, model.model_family, model.checked())
     config = model.config
+    assert isinstance(config, WalkForwardConfig)  # compute sends a CMA model elsewhere
     window = config.garch.fit_window_max
     source = factory()
     sessions, calendar_lineage = _sessions(source, start, end, window)

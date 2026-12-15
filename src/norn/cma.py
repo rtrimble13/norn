@@ -91,6 +91,7 @@ from norn.model import (
     RealizedConfig,
     UniverseConfig,
     UsCmaConfig,
+    WalkForwardConfig,
     resolve_model,
 )
 from norn.realized import Returns, classify, longest_zero_run, per_security, session_inputs
@@ -1313,6 +1314,12 @@ def served_configs(config: UsCmaConfig = US_CMA_CONFIG_V1) -> tuple[GarchConfig,
     if source.source_series not in {s.code for s in model.series}:
         raise InputError(
             f"{source.source_model} has no series {source.source_series}",
+            model=source.source_model,
+        )
+    if not isinstance(model.config, WalkForwardConfig):
+        raise InputError(
+            f"{source.source_model} is not a volatility model: long-horizon volatility "
+            "reads a GARCH state",
             model=source.source_model,
         )
     return model.config.garch, model.config.long_run
