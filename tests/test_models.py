@@ -37,7 +37,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 #: commit, and say why. Once published it never moves again (ADR 0008 decision 5).
 US_VOL_V1_1_DRAFT_HASH = "2c5694cd1f4863d3a7cde583b920558796b712b77d20097263a7c8dfb25ce035"
 #: ``us_cma_v1@1``'s draft hash: a change to its configuration or series is seen here.
-US_CMA_V1_1_DRAFT_HASH = "428da8e597481d0acea0f95bd5d0826bb9a45aaff16f03775d271efb5a8a7b41"
+US_CMA_V1_1_DRAFT_HASH = "e28d4bf5cfb8fe082eb2ec1feba910495654fb1ac57ccd55cd2f40aa34a96d4e"
 
 
 def _leaves(obj: Any) -> int:

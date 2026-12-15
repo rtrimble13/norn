@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
-from norn.model import US_VOL_V1_1, ModelVersion
+from norn.model import US_CMA_V1_1, US_VOL_V1_1, AssetClass, ModelVersion, UsCmaConfig
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "golden"
 #: What norn.data.FixtureSource serves.
@@ -26,3 +26,43 @@ def golden_model() -> ModelVersion:
     series from the fixture's first origin, so the fixture's run is its model's first."""
     config = replace(US_VOL_V1_1.config, forecast_origin_start=FIRST_ORIGIN)
     return replace(US_VOL_V1_1, name="golden_vol", config=config)
+
+
+#: The fixture's ETF proxies (``tests/test_cma.py``): 1046 an international equity ETF,
+#: 1042 a bond ETF, 1043 an ETF that closes (last bar 2024-09-30, delisting known
+#: 2024-10-01).
+GOLDEN_ETFS = (
+    AssetClass("intl_developed", "International developed equity", "etf", None, 1046, "INTL"),
+    AssetClass("ig_credit", "US investment-grade credit", "etf", None, 1042, "BOND"),
+    AssetClass("reits", "US REITs", "etf", None, 1043, "SHUT"),
+)
+#: The fixture's history: its first prices are of 2022-01-03, a complete month before.
+GOLDEN_CMA_HISTORY = date(2022, 3, 1)
+
+
+def golden_cma_model() -> ModelVersion:
+    """``golden_cma@1``, the fixture's CMA model version: ``us_cma_v1@1``'s configuration
+    and series on the fixture's history, its first origin and its proxies, with the
+    covariance's minimum at 12 months so that the fixture's 34 months make a matrix.
+    The long horizons read ``us_vol_v1@1``'s GJR-skew-t, as ``us_cma_v1@1``'s do."""
+    base = US_CMA_V1_1.config
+    assert isinstance(base, UsCmaConfig)
+    classes = replace(base.asset_classes, classes=(*base.asset_classes.classes[:5], *GOLDEN_ETFS))
+    weights = (
+        ("us_equity", 0.45),
+        ("ust_short", 0.05),
+        ("ust_intermediate", 0.10),
+        ("ust_long", 0.05),
+        ("intl_developed", 0.20),
+        ("ig_credit", 0.10),
+        ("reits", 0.05),
+    )
+    config = replace(
+        base,
+        forecast_origin_start=FIRST_ORIGIN,
+        history_start=GOLDEN_CMA_HISTORY,
+        asset_classes=classes,
+        covariance=replace(base.covariance, cov_min_months=12),
+        reverse_optimization=replace(base.reverse_optimization, ro_reference_weights=weights),
+    )
+    return replace(US_CMA_V1_1, name="golden_cma", config=config)

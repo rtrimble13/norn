@@ -57,7 +57,6 @@ import pyarrow.compute as pc
 from norn import library as L
 from norn import realized as R
 from norn import walkforward as W
-from norn._planned import planned
 from norn.artifacts import assemble as A
 from norn.artifacts import writer as WR
 from norn.artifacts.manifest import (
@@ -489,7 +488,15 @@ def compute(
             raise UsageError("the realized set keeps no state: --state-dir is for a model run")
         return _realized_set(start, end, source(), out, run_type, git_sha, started, batch_size)
     if isinstance(model.config, UsCmaConfig):
-        planned("VM-A5", "us_cma_v1's run", 21)
+        if state_dir is not None or state_out is not None:
+            raise UsageError(
+                f"{model.spec} keeps no state: every run reads its history from "
+                "history_start, and --state-dir is for a volatility model's run",
+                model=model.spec,
+            )
+        from norn import cma_run
+
+        return cma_run.compute(model, start, end, source, out, run_type, git_sha, started)
     if state_dir is None:
         raise UsageError("a model run reads and leaves its state: --state-dir is required")
     return _model_run(
@@ -961,6 +968,12 @@ def backfill(
     _check_args("backfill", False, workers, batch_size)
     if end < start:
         raise UsageError(f"--to {end} precedes --from {start}")
+    if model is not None and isinstance(model.config, UsCmaConfig):
+        raise UsageError(
+            f"{model.spec} keeps no state, so its backfill is one norn compute over the "
+            "range (--run-type backfill): norn backfill chunks a volatility model's walk",
+            model=model.spec,
+        )
     if model is None and state_dir is not None:
         raise UsageError("the realized set keeps no state: --state-dir is for a model run")
     if model is not None and state_dir is None:

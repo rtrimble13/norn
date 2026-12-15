@@ -18,7 +18,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Literal, get_args, get_origin, get_type_hints
+from types import UnionType
+from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
 from norn._planned import planned
 from norn.errors import InputError
@@ -949,6 +950,12 @@ class UsCmaConfig:
     #: `forecast_origin_start` (§6.9): one date with ``us_vol_v1``'s; the first origin
     #: is the first month-end session on or after it.
     forecast_origin_start: date
+    #: `cma_history_start` (§8.10; A5-3, norn#21): the first month whose return every figure is
+    #: made from. Every run reads from it, whatever its first origin, so an expanding
+    #: window (V̄, the sample variances, EY*) begins in the same month at every origin.
+    #: The first day of a month, at least two months after the source model's
+    #: ``realized_start`` (a complete month before the first).
+    history_start: date
     cma: CmaConfig
     asset_classes: AssetClassesConfig
     covariance: CovarianceConfig
@@ -956,6 +963,11 @@ class UsCmaConfig:
     reverse_optimization: ReverseOptimizationConfig
 
     def __post_init__(self) -> None:
+        if self.history_start.day != 1 or self.history_start >= self.forecast_origin_start:
+            raise ValueError(
+                "UsCmaConfig: history_start is the first day of a month before "
+                "forecast_origin_start"
+            )
         risky = [c.code for c in self.asset_classes.classes if c.proxy != "dtb3"]
         stated = [c for c, _ in self.reverse_optimization.ro_reference_weights]
         if sorted(stated) != sorted(risky):
@@ -969,6 +981,7 @@ class UsCmaConfig:
 #: Version 1 (methodology Appendix A).
 US_CMA_CONFIG_V1 = UsCmaConfig(
     forecast_origin_start=date(2001, 1, 2),
+    history_start=date(1999, 3, 1),
     cma=CMA_V1,
     asset_classes=ASSET_CLASSES_V1,
     covariance=COVARIANCE_V1,
@@ -1100,6 +1113,11 @@ def _from_plain(tp: Any, value: Any, path: str) -> Any:
             return tp(**kwargs)  # type: ignore[operator]  # a dataclass type
         except ValueError as exc:
             raise _bad(path, f"is inconsistent: {exc}") from exc
+    if origin in (Union, UnionType):
+        given = [a for a in get_args(tp) if a is not type(None)]
+        if len(given) != 1 or len(get_args(tp)) != 2:
+            raise TypeError(f"{path}: {tp} has no reader")  # only X | None is read
+        return None if value is None else _from_plain(given[0], value, path)
     if origin is Literal:
         if value not in get_args(tp):
             raise _bad(path, f"must be one of {list(get_args(tp))}")
@@ -1154,6 +1172,14 @@ def config_from_dict(data: Any) -> WalkForwardConfig:
     """
     config = _from_plain(WalkForwardConfig, data, "config")
     assert isinstance(config, WalkForwardConfig)
+    return config
+
+
+def cma_config_from_dict(data: Any) -> UsCmaConfig:
+    """``us_cma_v1``'s configuration as a model document or a model file holds it, or
+    refused (exit 3), as strictly as :func:`config_from_dict` reads ``us_vol_v1``'s."""
+    config = _from_plain(UsCmaConfig, data, "config")
+    assert isinstance(config, UsCmaConfig)
     return config
 
 

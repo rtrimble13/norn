@@ -48,7 +48,7 @@ from norn.artifacts.registry import canonical_json
 from norn.artifacts.writer import sha256_file
 from norn.data import READ_BATCH_SIZE
 from norn.errors import InputError, NornError, ReproductionMismatch, UsageError
-from norn.model import ModelVersion
+from norn.model import ModelVersion, WalkForwardConfig
 from norn.run import NO_DIAGNOSTICS, SourceFactory, compute, identity
 from norn.state import FILE_NAME as STATE_FILE
 from norn.state import state_path
@@ -322,6 +322,8 @@ def reproduce(
             manifest=str(manifest_path),
             run_id=original["run_id"],
         )
+    # A CMA model version keeps no state (norn.cma_run): nothing to hand over or compare.
+    stateful = model is not None and isinstance(model.config, WalkForwardConfig)
     start = date.fromisoformat(original["origins"]["date_from"])
     end = date.fromisoformat(original["origins"]["date_to"])
     if work_dir is not None:
@@ -339,7 +341,7 @@ def reproduce(
             allow_dirty=allow_dirty,
             workers=workers,
             batch_size=batch_size,
-            state_out=None if model is None else where / "state",
+            state_out=where / "state" if stateful else None,
         )
         again = result.manifest
         problems: list[str] = []
@@ -361,8 +363,8 @@ def reproduce(
             rows += want.num_rows
             problems += _listed(compare_tables(key, theirs[key]["dataset"], want, got), key)
         leaving = None
-        if model is not None:
-            assert state_dir is not None and result.state is not None
+        if stateful:
+            assert model is not None and state_dir is not None and result.state is not None
             leaving, state_problems = _compare_leaving(
                 state_path(state_dir, model, end) / STATE_FILE,
                 result.state / STATE_FILE,

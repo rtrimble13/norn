@@ -232,6 +232,14 @@ class CmaRefusal(StrEnum):
     NO_MEMBERS = "no_members"  # the market has no member at the month-end
 
 
+class TrailingRefusal(StrEnum):
+    """Why a class has no trailing-history benchmark at an origin and horizon (methodology
+    §8.9): a closed list, counted, never a zero."""
+
+    SHORT_HISTORY = "short_history"  # fewer than 12·Y months since the class's first return
+    MISSING_MONTH = "missing_month"  # a month in the last 12·Y without a return: never filled
+
+
 class TtmExclusion(StrEnum):
     """Why a member has no trailing-twelve-month value for a block at a month-end, each
     counted (methodology §8.2)."""

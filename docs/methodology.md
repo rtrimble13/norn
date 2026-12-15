@@ -1103,6 +1103,65 @@ the CMA's own implied δ, (A_equity − A_cash)/s²_equity.
   weights. The CMA's δ uses equity's s²_Y from §8.5 at the same Y; without equity's or
   cash's A_Y there is none.
 
+### 8.9 The trailing-history benchmark
+
+ADR 0003 names the CMAs' and the long horizons' benchmark as each class's trailing
+historical figures, a track record. At month-end t and Y ∈ `cma_horizons`, over the last
+12·Y monthly log total returns of the class up to t (§8.1's months): μ_Y = 12 × their mean
+and s²_Y = 12 × their sample variance (divisor n − 1). G_Y, A_Y, s_Y and the outcome bands
+follow by §2.7 and §8.6 from the same μ_Y and s²_Y; there is no assumption band. Every
+class present at t has one, the ETF classes included, which have no other CMA in v1.
+
+*Made exact with A5-3's run (norn#21):*
+
+- **The window** is the 12·Y month-ends ending at t. Fewer months from the class's first
+  return to t (`short_history`) or a month in the window without a return
+  (`missing_month`, `norn.errors.TrailingRefusal`) and there is no figure at t and Y,
+  counted; a month is never filled and a shorter window never used. Nothing after t is
+  read.
+- **Labelled** a track record, with no claim of significance, as §8.5's figures are.
+
+### 8.10 A CMA run
+
+*Made exact with A5-3's run (norn#21), `norn.cma_run`:*
+
+- **No state.** Every run reads the classes' history from `cma_history_start` (1999-03,
+  so that 1999-01, `realized_start`'s month, is a complete month before the first), and
+  its origins are the month-end sessions from its first date to its last, none before
+  `forecast_origin_start`. A run of one month gives, bit for bit, the rows a run of years
+  gives at that month; a backfill is one `norn compute --run-type backfill` over the
+  range.
+- **The walk.** §8.5's served states are the GJR-skew-t rows of `long_vol_source`'s
+  configuration, walked in the run for the market, the five size buckets and the ETF
+  proxies from a cold start at the first origin (`norn.walkforward`'s, which sees every
+  refit a longer walk would have used at that origin). The ETFs are read as that model version's run
+  reads them, so their rows are its rows; an aggregate (no bars, no fund) is covered
+  from its first return. Until a `us_vol_v1` run walks the aggregates (ADR 0008's
+  amendment of 2026-12-10) this walk is the only one, and nothing of it is written: its
+  rows are the source's series, not this model's.
+- **The datasets** (`norn.artifacts.datasets`): `cma`, one row per series, class, origin,
+  horizon and statistic, G_Y as `exp_return_geo`, A_Y `exp_return_arith`, s_Y
+  `volatility`, Q_p `outcome_p05` … `outcome_p95`, equity's band `assumption_low` and
+  `assumption_high` on both its totals; each row's `assumptions` holds μ_Y, the
+  components, the assumptions (source `assumption`), the figures beside, the variance
+  it used (series, method, n, V̄, capped, fallback) and the classes absent at t with
+  their reasons. A CMA's s²_Y is its own class's §8.5 figure (US equity's GJR-skew-t,
+  a bucket's and cash's sample variance); without it only G_Y is stored.
+  `aggregate_forecast` holds the long horizons, `level` `asset_class` or `aggregate`,
+  `variance` V_t(h) = s²_Y · h/252 (fafnir's cumulative variance), `long_run_variance`
+  V̄ and `blend_weight` 1 − δ^(h−63) for a GJR-skew-t figure, both null for a sample
+  variance, `flags` bit 0 for a fallback row. `cma_implied` holds §8.8's Π per class
+  the weights name, each origin; A_Y − A_cash and the CMA's δ are the reader's, from
+  `cma` at the same origin and Y. `asset_class_covariance` is §8.7's.
+- **input_dq** on a long horizon is the ETF proxy's own, from the DQ flags in its fit
+  window, as a volatility run sets it; an aggregate's and a sample variance's rows carry false, stated
+  in the manifest's limitations.
+- **Counted.** A value not made has no row and is counted in the manifest's `refused`
+  by its reason: one per series, class or aggregate, origin and horizon (equity without
+  blocks counts both totals), a class absent at t once per origin, a covariance or
+  cross-check refusal once per origin, an excluded class once per origin. `universe`
+  is the classes present per origin.
+
 ## 9. Scoring and evaluation
 
 ### 9.1 Realized targets
@@ -1443,6 +1502,7 @@ at VM-A5, were confirmed by 2026-12-15.
 | `peer_min` | 5 peers | vol | §6.10 | a median and a variance of logs from fewer are noise; confirmed by the owner, 2026-12-09 |
 | `lr_window_security` | the fit window (≤ 2,520) | vol | §6.10 | the same history the fit uses |
 | `lr_window_aggregate` | expanding from first return | vol, cma | §6.10, §8.5 | long horizons want all history |
+| `cma_history_start` | 1999-03-01 | cma | §8.10 | the first month every run reads, a complete month after `realized_start`'s; set with A5-3's run |
 | `long_vol_source` | `us_vol_v1@1` `sec_vol_gjr_skewt`, as served | cma | §8.5 | fixed, not "the promoted model"; set at A5-5 |
 | `peer_group` | size bucket (sector after ADR 0028) | vol, ret | §6.10, §7.2 | Q6 |
 | `har_lags` | 1, 5, 22 | vol | §6.8 | Corsi (2009) |

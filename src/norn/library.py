@@ -58,7 +58,9 @@ from norn.model import (
     Status,
     Target,
     Unit,
+    UsCmaConfig,
     WalkForwardConfig,
+    cma_config_from_dict,
     config_from_dict,
     config_to_dict,
     definition_from_dict,
@@ -537,13 +539,19 @@ def load_model_file(path: str | Path) -> ModelVersion:
         raise InputError(f"{p}: unknown keys {extra} or missing {missing}", path=str(p))
     if data["status"] not in ("draft", "published"):
         raise InputError(f"{p}: status must be draft or published", path=str(p))
-    if data["model_family"] != "volatility":
-        raise InputError(f"{p}: only volatility models are built (VM-A5 builds the others)")
+    family = data["model_family"]
+    if family not in ("volatility", "cma"):
+        raise InputError(f"{p}: {family!r} models are not built (us_ret_v1 follows in VM-A5)")
     if not isinstance(data["config"], dict):
         raise InputError(f"{p}: config must be an object", path=str(p))
     engine = dict(data["config"])
-    research = _research(engine.pop(RESEARCH_SERIES, None), p)
-    config = config_from_dict(engine)
+    config: WalkForwardConfig | UsCmaConfig
+    if family == "cma":
+        research: tuple[SeriesDefinition, ...] = ()
+        config = cma_config_from_dict(engine)
+    else:
+        research = _research(engine.pop(RESEARCH_SERIES, None), p)
+        config = config_from_dict(engine)
     if data["start_date"] != config.forecast_origin_start.isoformat():
         raise InputError(
             f"{p}: start_date {data['start_date']} is not the configuration's "
@@ -575,7 +583,7 @@ def load_model_file(path: str | Path) -> ModelVersion:
     model = ModelVersion(
         name=data["name"],
         version=data["version"],
-        model_family="volatility",
+        model_family=family,
         status=data["status"],
         config=config,
         series=tuple(refs),

@@ -266,6 +266,7 @@ def test_changing_an_assumption_changes_the_model_hash(field: str, value: object
 def test_the_same_configuration_hashes_the_same_and_holds_every_section() -> None:
     copy = UsCmaConfig(
         forecast_origin_start=US_CMA_CONFIG_V1.forecast_origin_start,
+        history_start=US_CMA_CONFIG_V1.history_start,
         cma=dataclasses.replace(CMA_V1),
         asset_classes=US_CMA_CONFIG_V1.asset_classes,
         covariance=US_CMA_CONFIG_V1.covariance,
@@ -275,8 +276,8 @@ def test_the_same_configuration_hashes_the_same_and_holds_every_section() -> Non
     assert config_hash(document(copy)) == config_hash(document(US_CMA_CONFIG_V1))
     plain = cma_config_to_dict(US_CMA_CONFIG_V1)
     assert set(plain) == {
-        "forecast_origin_start", "cma", "asset_classes", "covariance", "long_volatility",
-        "reverse_optimization",
+        "forecast_origin_start", "history_start", "cma", "asset_classes", "covariance",
+        "long_volatility", "reverse_optimization",
     }  # fmt: skip
     assert plain["cma"]["cma_inflation"] == 0.025
 

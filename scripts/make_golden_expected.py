@@ -11,9 +11,13 @@ runs:
 - ``golden_vol-1.json``: the fixture's model file (``norn model new``'s format);
 - ``realized/``: the realized set over the fixture's origins, 2024-01-02 to 2025-01-31;
 - ``golden_vol.1/``: ``golden_vol@1``'s run over the same origins;
+- ``golden_cma-1.json`` and ``golden_cma.1/``: the fixture's CMA model version,
+  ``golden_cma@1`` (``us_cma_v1@1``'s configuration on the fixture's history, first
+  origin and proxies, ``tests/golden.py``), and its run over the month-ends of the same
+  origins (it keeps no state);
 - ``SHA256SUMS``: every file's sha256.
 
-Both runs are ``backfill`` runs, and need a clean checkout: the manifests name the
+Every run is a ``backfill`` run, and need a clean checkout: the manifests name the
 commit that made them. fafnir copies the directory byte for byte (its loader's checks
 and its ``duk forecast`` tests); norn's CI recomputes both runs and holds them to these
 files: identical flags, counts, codes and identifiers, floats within 1e-9 relative, the
@@ -36,12 +40,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
-from golden import EXPECTED_DIR, READS_DIR, golden_model  # noqa: E402
+from golden import EXPECTED_DIR, READS_DIR, golden_cma_model, golden_model  # noqa: E402
 from golden import FIRST_ORIGIN as FIRST  # noqa: E402
 from golden import LAST_ORIGIN as LAST  # noqa: E402
 from norn.library import model_file_text  # noqa: E402
 
 MODEL_FILE = "golden_vol-1.json"
+CMA_MODEL_FILE = "golden_cma-1.json"
 WORKERS = 4
 #: The securities per batch: a manifest lists each batch's reads, so the test that holds
 #: a fresh run to these files uses the same.
@@ -73,12 +78,15 @@ def main(argv: list[str] | None = None) -> int:
         made.mkdir()
         model_file = made / MODEL_FILE
         model_file.write_text(model_file_text(golden_model()), encoding="utf-8")
+        cma_file = made / CMA_MODEL_FILE
+        cma_file.write_text(model_file_text(golden_cma_model()), encoding="utf-8")
         runs = {
             "realized": _compute(["--realized"], work / "realized"),
             "golden_vol.1": _compute(
                 ["--model-file", str(model_file), "--state-dir", str(work / "state")],
                 work / "model",
             ),
+            "golden_cma.1": _compute(["--model-file", str(cma_file)], work / "cma"),
         }
         for name, result in runs.items():
             shutil.move(str(result["artifact"]), made / name)

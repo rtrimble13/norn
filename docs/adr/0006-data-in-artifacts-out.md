@@ -5,6 +5,10 @@
   with its own lineage block. norn 0.23.0 reads the DQ flags (`panel_dq_flags`), the
   curve as known at a date (`panel_treasury_rates`) and the calendar (`panel_calendar`)
   through `duk`, and needs fafnir 3.46.0 or later.
+- Status note (2026-12-15, norn#21, fafnir 3.48.0): a CMA model's run writes `cma` in
+  migration 0068's shape and the new `cma_implied` dataset, which the manifest schema
+  lists from fafnir 3.48.0 (vendored); it keeps no state, every run reading the
+  history from its configuration's `history_start` (methodology §8.10).
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q3 option 1, Q5 encoding, Q11 (a))
 - Related: [ADR 0005](0005-walk-forward-cadence-and-fallback.md),
