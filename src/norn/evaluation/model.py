@@ -36,8 +36,11 @@ among the cell's forecasts). A value that does not exist for the cell (no pair, 
 for the regression or the test, a degenerate statistic) is null, never NaN; its
 denominators are still stated.
 
-Not built yet here: fit diagnostics (A8-3, norn#33), thresholds and the score and
-diagnose runs (A8-4, norn#34). Those raise ``NotImplementedError`` naming the issue.
+**Fit diagnostics** (:func:`fit_diagnostics`, §10): per fit for aggregates, and across
+fits per series × level × refit date.
+
+Not built yet here: thresholds and the score and diagnose runs (A8-4, norn#34). Those
+raise ``NotImplementedError`` naming the issue.
 """
 
 from __future__ import annotations
@@ -600,9 +603,276 @@ def _transitions(
 # ---------------------------------------------------------------------------------------
 
 
-def fit_diagnostics() -> NoReturn:
-    """Planned: fit diagnostics (VM-A8, norn#33)."""
-    planned("VM-A8", "Fit diagnostics", 33)
+# ---------------------------------------------------------------------------------------
+# Fit diagnostics (§10)
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FitDiagnosticsConfig:
+    """The fit diagnostics' numbers (methodology §10; Appendix A, scope ``eval``):
+    outside every model hash. ``reject_alpha`` is the level a test's rejection is
+    counted at; ``phi_cap`` the version's persistence cap (``persistence_capped``)."""
+
+    lb_lags: tuple[int, ...]
+    archlm_lags: int
+    reject_alpha: float
+    phi_cap: float
+
+
+#: Version 1: ``lb_lags`` 10 and 22, ``archlm_lags`` 5 (Appendix A); rejections at 5%;
+#: ``us_vol_v1``'s ``phi_cap``.
+FIT_DIAGNOSTICS_V1 = FitDiagnosticsConfig(
+    lb_lags=(10, 22), archlm_lags=5, reject_alpha=0.05, phi_cap=0.995
+)
+
+#: The methods whose fits are GARCH-family (standardized residuals and a distribution).
+GARCH_METHODS = ("garch_t", "gjr_skewt")
+HAR_COEFFICIENTS = ("har_bd", "har_bw", "har_bm")
+_QUANTILES = ((0.05, "q05"), (0.5, "q50"), (0.95, "q95"))
+
+
+@dataclass(frozen=True)
+class FitRecord:
+    """One fit, as ``security_param`` (or ``param``) stores it, with its standardized
+    residuals.
+
+    ``params`` holds the contract's names (``alpha``, ``beta``, ``gamma``, ``kappa``,
+    ``nu``, ``skew_lambda``, ``har_bd`` …). ``fallback_reason`` is None for an accepted
+    fit. ``z`` is z_s = ε_s/σ_s over the fit window's valid sessions for an accepted
+    GARCH-family fit (:func:`standardized_residuals`), else None.
+    """
+
+    series_code: str
+    method: str
+    level: str
+    entity_code: str | None
+    security_id: int | None
+    refit_date: date
+    converged: bool | None
+    fallback_reason: str | None
+    params: Mapping[str, float | None]
+    z: np.ndarray | None = None
+
+
+def standardized_residuals(params: Any, x: np.ndarray, initial: Any) -> np.ndarray:
+    """z_s = (x_s − μ)/σ_s over the fit window (§10): norn's filter from the fit's initial
+    state over ``x`` (NaN where a session has no valid return, advanced by its
+    expectation), at the valid sessions only."""
+    from norn.volatility.garch import filter_variance
+
+    path = filter_variance(params, x, initial)
+    ok = ~np.isnan(x)
+    out: np.ndarray = (x[ok] - params.mu) / np.sqrt(path.variance[ok])
+    return out
+
+
+def per_fit(
+    record: FitRecord, config: FitDiagnosticsConfig = FIT_DIAGNOSTICS_V1
+) -> dict[str, float | None]:
+    """One fit's statistics (§10): for an accepted GARCH-family fit, the Ljung–Box
+    p-values on z and z² at each of ``lb_lags``, ARCH-LM's, the Engle–Ng joint test's
+    (GJR only), KS on the PIT of z under the fitted law, and φ, its half-life
+    ln ½/ln φ, ν and κ; for HAR, its coefficients. A statistic that cannot be computed
+    (too few residuals, a series that does not vary) is None."""
+    out: dict[str, float | None] = {}
+    p = record.params
+    if record.method in GARCH_METHODS:
+        phi = _persistence(p)
+        out["phi"] = phi
+        out["half_life"] = (
+            math.log(0.5) / math.log(phi) if phi is not None and 0.0 < phi < 1.0 else None
+        )
+        out["nu"] = p.get("nu")
+        out["kappa"] = p.get("kappa")
+        z = record.z
+        names = [
+            *(f"ljung_box_z_{lag}_p" for lag in config.lb_lags),
+            *(f"ljung_box_sq_{lag}_p" for lag in config.lb_lags),
+            "arch_lm_p",
+            *(["sign_bias_p"] if record.method == "gjr_skewt" else []),
+            "ks_pit_p",
+        ]
+        out.update(dict.fromkeys(names))
+        if z is not None:
+            for lag in config.lb_lags:
+                out[f"ljung_box_z_{lag}_p"] = _attempt(lambda n=lag: G.ljung_box(z, lags=n).p_value)
+                out[f"ljung_box_sq_{lag}_p"] = _attempt(
+                    lambda n=lag: G.ljung_box(z * z, lags=n).p_value
+                )
+            out["arch_lm_p"] = _attempt(lambda: G.arch_lm(z, lags=config.archlm_lags).p_value)
+            if record.method == "gjr_skewt":
+                out["sign_bias_p"] = _attempt(lambda: G.engle_ng(z).joint_p)
+            out["ks_pit_p"] = _attempt(lambda: G.ks_uniform(_pit(record)).p_value)
+    elif record.method == "har_rv":
+        for c in HAR_COEFFICIENTS:
+            out[c] = p.get(c)
+    return out
+
+
+def _persistence(p: Mapping[str, float | None]) -> float | None:
+    a, b, g, k = (p.get(n) for n in ("alpha", "beta", "gamma", "kappa"))
+    if a is None or b is None:
+        return None
+    return a + b + (g or 0.0) * (k if k is not None else 0.5)
+
+
+def _attempt(fn: Any) -> float | None:
+    """A statistic, or None where it cannot be computed (the generic layer refused)."""
+    try:
+        return float(fn())
+    except ValueError:
+        return None
+
+
+def _pit(record: FitRecord) -> np.ndarray:
+    from norn.volatility.garch import skewt_cdf, standardized_t_cdf
+
+    assert record.z is not None
+    nu = record.params.get("nu")
+    if nu is None:
+        raise ValueError("no nu")
+    if record.method == "gjr_skewt":
+        zeta = record.params.get("skew_lambda")
+        if zeta is None:
+            raise ValueError("no skew")
+        return skewt_cdf(record.z, nu, zeta)
+    return standardized_t_cdf(record.z, nu)
+
+
+def fit_diagnostics(
+    records: Sequence[FitRecord], config: FitDiagnosticsConfig = FIT_DIAGNOSTICS_V1
+) -> pa.Table:
+    """Fit diagnostics as rows of the ``diagnostic`` dataset, scope ``fit``, without
+    threshold and breach, which :func:`diagnose` judges (A8-4) (§10; ADR 0007 decision 2).
+
+    **Per fit**, for aggregates (level ``aggregate``): each of :func:`per_fit`'s
+    statistics, dated by the refit.
+
+    **Across fits**, per series × level × refit date, pooled over the level's entities
+    (entity null): ``n_fits``; ``nonconverged_share`` (of the fits the optimizer reported
+    on); ``fallback_share`` and ``fallback_share_<reason>``; for each test,
+    ``<test>_reject_share`` at ``reject_alpha`` over the fits it was computed on; the
+    5%, 50% and 95% quantiles of φ, κ, ν (``phi_q50`` …) over accepted fits;
+    ``persistence_capped_share`` (φ above ``phi_cap``); ``phi_change_median``, the median
+    |φ − φ_previous| against each entity's previous accepted refit; and for HAR
+    ``har_negative_share_<coefficient>``. A share or quantile over no fit is null.
+    """
+    rows: list[dict[str, Any]] = []
+    previous: dict[tuple[str, str, str | None, int | None], float] = {}
+    groups: dict[tuple[str, str, date], list[tuple[FitRecord, dict[str, float | None]]]]
+    groups = defaultdict(list)
+    for r in sorted(
+        records,
+        key=lambda r: (
+            r.series_code,
+            r.level,
+            r.refit_date,
+            r.entity_code or "",
+            r.security_id or 0,
+        ),
+    ):
+        stats_ = per_fit(r, config) if r.fallback_reason is None else {}
+        groups[(r.series_code, r.level, r.refit_date)].append((r, stats_))
+        if r.level == LEVEL_AGGREGATE:
+            for name, value in stats_.items():
+                rows.append(_diag(r.series_code, r.refit_date, name, r.level, r.entity_code, value))
+    for (series, level, day), members in sorted(groups.items()):
+
+        def add(
+            name: str, value: float | None, key: tuple[str, date, str] = (series, day, level)
+        ) -> None:
+            rows.append(_diag(key[0], key[1], name, key[2], None, value))
+
+        add("n_fits", float(len(members)))
+        reported = [r for r, _ in members if r.converged is not None]
+        add(
+            "nonconverged_share",
+            sum(1 for r in reported if not r.converged) / len(reported) if reported else None,
+        )
+        add("fallback_share", sum(1 for r, _ in members if r.fallback_reason) / len(members))
+        reasons = sorted({r.fallback_reason for r, _ in members if r.fallback_reason})
+        for reason in reasons:
+            add(
+                f"fallback_share_{reason}",
+                sum(1 for r, _ in members if r.fallback_reason == reason) / len(members),
+            )
+        accepted = [(r, st) for r, st in members if r.fallback_reason is None]
+        tests = sorted({k for _, st in accepted for k in st if k.endswith("_p")})
+        for test in tests:
+            values = [st[test] for _, st in accepted if st.get(test) is not None]
+            add(
+                f"{test[:-2]}_reject_share",
+                sum(1 for v in values if v is not None and v < config.reject_alpha) / len(values)
+                if values
+                else None,
+            )
+        for stat in ("phi", "kappa", "nu"):
+            spread = [float(v) for _, st in accepted if (v := st.get(stat)) is not None]
+            for q, label in _QUANTILES:
+                add(f"{stat}_{label}", float(np.quantile(spread, q)) if spread else None)
+        phis = [(r, st["phi"]) for r, st in accepted if st.get("phi") is not None]
+        if any(r.method in GARCH_METHODS for r, _ in members):
+            add(
+                "persistence_capped_share",
+                sum(1 for _, v in phis if v is not None and v > config.phi_cap) / len(phis)
+                if phis
+                else None,
+            )
+            changes = []
+            for r, v in phis:
+                k = (r.series_code, r.level, r.entity_code, r.security_id)
+                if k in previous and v is not None:
+                    changes.append(abs(v - previous[k]))
+            add("phi_change_median", float(np.median(changes)) if changes else None)
+            for r, v in phis:
+                if v is not None:
+                    previous[(r.series_code, r.level, r.entity_code, r.security_id)] = v
+        if any(r.method == "har_rv" for r, _ in members):
+            for c in HAR_COEFFICIENTS:
+                values = [st[c] for _, st in accepted if st.get(c) is not None]
+                add(
+                    f"har_negative_share_{c[4:]}",
+                    sum(1 for v in values if v is not None and v < 0.0) / len(values)
+                    if values
+                    else None,
+                )
+    return pa.table(
+        {
+            "series_code": pa.array([r["series_code"] for r in rows], pa.string()),
+            "origin_date": pa.array([r["origin_date"] for r in rows], pa.date32()),
+            "scope": pa.array([r["scope"] for r in rows], pa.string()),
+            "name": pa.array([r["name"] for r in rows], pa.string()),
+            "level": pa.array([r["level"] for r in rows], pa.string()),
+            "entity_code": pa.array([r["entity_code"] for r in rows], pa.string()),
+            "value": pa.array([r["value"] for r in rows], pa.float64()),
+        }
+    )
+
+
+def _diag(
+    series: str, day: date, name: str, level: str, entity: str | None, value: float | None
+) -> dict[str, Any]:
+    if value is not None and not math.isfinite(value):
+        raise InputError(f"fit diagnostic {name} of {series} on {day} is not finite: {value}")
+    return {
+        "series_code": series,
+        "origin_date": day,
+        "scope": "fit",
+        "name": name,
+        "level": level,
+        "entity_code": entity,
+        "value": value,
+    }
+
+
+def term_structure_gap(stored: Sequence[float], derived: Sequence[float]) -> float:
+    """Term-structure consistency (§10): the largest |stored − derived|/derived over the
+    horizons where a stored V_t(h) and the closed form's both exist."""
+    s, d = np.asarray(stored, dtype=np.float64), np.asarray(derived, dtype=np.float64)
+    if s.shape != d.shape or s.size == 0 or np.any(d <= 0.0):
+        raise InputError("term-structure consistency needs matching positive horizons")
+    return float(np.max(np.abs(s - d) / d))
 
 
 def diagnose() -> NoReturn:

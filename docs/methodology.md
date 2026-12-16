@@ -1351,6 +1351,25 @@ Stored as aggregates by model × level × month (rejection rates, quantiles); pe
 for aggregates and asset classes. Thresholds live in `DiagnosticsConfig`, outside the
 model hash and inside the run id (ADR 0007), set at VM-A8 and reviewed at G3.
 
+Made exact at A8-3 (`norn.evaluation.model.fit_diagnostics`):
+
+- z is norn's filter from the fit's initial state over the fit window, evaluated at the
+  valid sessions. A session without a valid return advances the filter by its
+  expectation (§6.4) and gives no z. The PIT is the fitted law's F: the standardized t,
+  or Hansen's skew-t in the closed form §6.5's quantile inverts.
+- The month is the refit date, since refits fall on month-ends. Pooled rows have a null
+  entity. The rows built are `n_fits`; `nonconverged_share` (of the fits the optimizer
+  reported on); `fallback_share` and `fallback_share_<reason>`; `<test>_reject_share`
+  at 5% for Ljung–Box on z and z² at each `lb_lags`, ARCH-LM, Engle–Ng's joint test (GJR)
+  and KS on the PIT; `phi|kappa|nu_q05|q50|q95`; `persistence_capped_share`;
+  `phi_change_median` (|Δφ| against each entity's previous accepted refit); and HAR's
+  `har_negative_share_bd|bw|bm`. Aggregate fits also get their per-fit statistics. The
+  rejection level (5%) is evaluation configuration (`FitDiagnosticsConfig`), outside the
+  model hash.
+- The test statistics: ARCH-LM is T·R² with T the regression's observations, T − L.
+  Engle–Ng uses OLS standard errors. `term_structure_gap` is the largest
+  |stored − derived|/derived where both exist.
+
 ## 11. Look-ahead controls
 
 ### 11.1 Nothing selected on the full sample

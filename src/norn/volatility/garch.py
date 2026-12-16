@@ -266,6 +266,31 @@ def skewt_quantile(p: float, nu: float, zeta: float) -> float:
     return (y * scale - a) / b
 
 
+def skewt_cdf(z: FloatArray, nu: float, zeta: float) -> FloatArray:
+    """F(z) of the density above, elementwise: the closed form :func:`skewt_quantile`
+    inverts. Used for the PIT of standardized residuals (methodology §10)."""
+    _, a, b = _skewt_constants(nu, zeta)
+    x = np.asarray(z, dtype=np.float64)
+    root = math.sqrt(nu / (nu - 2.0))
+    low = x < -a / b
+    out = np.empty_like(x)
+    out[low] = (1.0 - zeta) * stats.t.cdf((b * x[low] + a) / (1.0 - zeta) * root, nu)
+    hi = ~low
+    out[hi] = (1.0 - zeta) / 2.0 + (1.0 + zeta) * (
+        stats.t.cdf((b * x[hi] + a) / (1.0 + zeta) * root, nu) - 0.5
+    )
+    result: FloatArray = out
+    return result
+
+
+def standardized_t_cdf(z: FloatArray, nu: float) -> FloatArray:
+    """F(z) of the Student t standardized to unit variance: T_ν(z·√(ν/(ν − 2)))."""
+    if not nu > 2.0:
+        raise ValueError(f"the standardized t needs nu > 2: {nu!r}")
+    out: FloatArray = stats.t.cdf(np.asarray(z, dtype=np.float64) * math.sqrt(nu / (nu - 2.0)), nu)
+    return out
+
+
 def _quad(fn: Any, lo: float, hi: float, tol: float, what: str) -> float:
     """Adaptive quadrature to an absolute tolerance, or an error: never a guess."""
     with warnings.catch_warnings():

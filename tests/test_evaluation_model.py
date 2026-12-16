@@ -307,3 +307,112 @@ def test_target_lookup_over_the_golden_targets() -> None:
     assert (
         lookup[("aggregate", "us_market", None, D(2024, 8, 26), 5)].status("variance") == "pending"
     )
+
+
+# ---------------------------------------------------------------------------------------
+# Fit diagnostics
+# ---------------------------------------------------------------------------------------
+
+R1, R2 = D(2024, 1, 31), D(2024, 2, 29)
+
+
+def _gjr(sid: int, day: date, phi_beta: float, z: np.ndarray | None, **kw: Any) -> M.FitRecord:
+    params = {
+        "alpha": 0.02,
+        "beta": phi_beta,
+        "gamma": 0.1,
+        "kappa": 0.5,
+        "nu": 6.0,
+        "skew_lambda": -0.1,
+    }
+    return M.FitRecord(
+        series_code="vol_gjr",
+        method="gjr_skewt",
+        level=kw.get("level", "security"),
+        entity_code=kw.get("entity"),
+        security_id=None if kw.get("level") == "aggregate" else sid,
+        refit_date=day,
+        converged=kw.get("converged", True),
+        fallback_reason=kw.get("fallback"),
+        params=params,
+        z=z,
+    )
+
+
+def test_fit_diagnostics_across_fits() -> None:
+    rng = np.random.default_rng(11)
+    z = [rng.standard_normal(600) for _ in range(4)]
+    records = [
+        # φ = 0.02 + β + 0.1·0.5: β 0.90 → 0.97, 0.93 → 1.00 (above the cap, still accepted
+        # for the test's sake), 0.88 → 0.95.
+        _gjr(1, R1, 0.90, z[0]),
+        _gjr(2, R1, 0.93, z[1]),
+        _gjr(3, R1, 0.88, z[2]),
+        _gjr(4, R1, 0.99, None, fallback="nonstationary"),
+        _gjr(5, R1, 0.80, None, fallback="not_converged", converged=False),
+        # The next refit of 1: φ 0.97 → 0.95.
+        _gjr(1, R2, 0.88, z[3]),
+    ]
+    rows = M.fit_diagnostics(records).to_pylist()
+
+    def v(name: str, day: date = R1) -> Any:
+        hit = [r for r in rows if r["name"] == name and r["origin_date"] == day]
+        assert len(hit) == 1, name
+        return hit[0]["value"]
+
+    assert v("n_fits") == 5
+    assert v("nonconverged_share") == pytest.approx(1 / 5)
+    assert v("fallback_share") == pytest.approx(2 / 5)
+    assert v("fallback_share_nonstationary") == pytest.approx(1 / 5)
+    assert v("fallback_share_not_converged") == pytest.approx(1 / 5)
+    assert v("phi_q50") == pytest.approx(0.97)
+    assert v("persistence_capped_share") == pytest.approx(1 / 3)
+    assert v("phi_change_median") is None  # no earlier refit
+    assert v("phi_change_median", R2) == pytest.approx(0.02)
+    # The residuals are i.i.d. normal: rejection shares are shares, and the skew-t PIT is
+    # computed (a value, not None).
+    for name in ("ljung_box_z_10_reject_share", "arch_lm_reject_share", "ks_pit_reject_share"):
+        assert 0.0 <= v(name) <= 1.0
+    assert v("sign_bias_reject_share") is not None
+    assert {r["scope"] for r in rows} == {"fit"}
+    assert all(r["entity_code"] is None for r in rows)  # securities: pooled only
+    assert all(r["value"] is None or math.isfinite(r["value"]) for r in rows)
+
+
+def test_fit_diagnostics_per_aggregate_fit_and_har_signs() -> None:
+    rng = np.random.default_rng(3)
+    agg = _gjr(0, R1, 0.90, rng.standard_normal(600), level="aggregate", entity="us_market")
+    har = [
+        M.FitRecord("vol_har", "har_rv", "security", None, sid, R1, None, None, coefs)
+        for sid, coefs in (
+            (1, {"har_bd": 0.3, "har_bw": 0.4, "har_bm": 0.2}),
+            (2, {"har_bd": 0.3, "har_bw": -0.1, "har_bm": 0.2}),
+        )
+    ]
+    rows = M.fit_diagnostics([agg, *har]).to_pylist()
+    mine = {r["name"]: r for r in rows if r["entity_code"] == "us_market"}
+    assert mine["phi"]["value"] == pytest.approx(0.97)
+    assert mine["half_life"]["value"] == pytest.approx(math.log(0.5) / math.log(0.97))
+    assert 0.0 <= mine["ljung_box_sq_22_p"]["value"] <= 1.0
+    neg = {r["name"]: r["value"] for r in rows if r["series_code"] == "vol_har"}
+    assert neg["har_negative_share_bw"] == pytest.approx(0.5)
+    assert neg["har_negative_share_bd"] == 0.0
+
+
+def test_standardized_residuals_follow_the_filter() -> None:
+    from norn.volatility.garch import Family, GarchParams, InitialState
+
+    p = GarchParams(Family.GARCH_T, 0.001, 1e-5, 0.05, 0.0, 0.9, 8.0, None, 0.5)
+    init = InitialState("test", 1e-4, 1e-4, 0.5e-4)
+    x = np.array([0.01, np.nan, -0.02])
+    # σ²₁ = ω + α·e2 + β·h0 = 1e-5 + 0.05e-4 + 0.9e-4 = 1.05e-4
+    # σ²₂ = ω + 0.05·(0.009)² + 0.9·σ²₁;  σ²₃ = ω + φ·σ²₂ (no return on session 2)
+    v1 = 1e-5 + 0.05 * 1e-4 + 0.9 * 1e-4
+    v2 = 1e-5 + 0.05 * 0.009**2 + 0.9 * v1
+    v3 = 1e-5 + 0.95 * v2
+    z = M.standardized_residuals(p, x, init)
+    np.testing.assert_allclose(z, [0.009 / math.sqrt(v1), -0.021 / math.sqrt(v3)], rtol=1e-12)
+
+
+def test_term_structure_gap() -> None:
+    assert M.term_structure_gap([1.0, 2.2], [1.0, 2.0]) == pytest.approx(0.1)
