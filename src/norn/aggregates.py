@@ -984,7 +984,8 @@ class AggregateTargets:
     ``aggregate_target`` columns (``level`` ``aggregate``, ``entity_code`` fafnir's
     code), then ``aggregate``, ``realized_excess_log_return`` and ``n_covered``, which a
     score run uses and the artifact does not store. A scored row has both values; a
-    pending one neither. ``refusals``: one row per request and measure refused; a
+    pending one neither. ``refusals``: one row per request and measure refused, with
+    its ``matured_on``; a
     refused request writes no row. ``covered``: per (aggregate, origin, horizon), the
     window's covered sessions.
     """
@@ -1067,7 +1068,15 @@ def aggregate_targets(
     }
     refusals: dict[str, list[Any]] = {
         k: []
-        for k in ("level", "entity_code", "origin_date", "horizon_sessions", "measure", "reason")
+        for k in (
+            "level",
+            "entity_code",
+            "origin_date",
+            "horizon_sessions",
+            "matured_on",
+            "measure",
+            "reason",
+        )
     }
     covered_out: dict[tuple[str, date, int], BoolArray] = {}
     if len(set(requests)) != len(requests):
@@ -1094,6 +1103,7 @@ def aggregate_targets(
                 refusals["entity_code"].append(aggregate_code(name))
                 refusals["origin_date"].append(origin)
                 refusals["horizon_sessions"].append(h)
+                refusals["matured_on"].append(sessions[m])
                 refusals["measure"].append(measure)
                 refusals["reason"].append(str(reason))
             continue

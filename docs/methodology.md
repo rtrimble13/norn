@@ -1296,6 +1296,29 @@ inception, labelled).
 Grain: model × series × horizon × level × slice × month of origin, stored as aggregates,
 never per forecast (ADR 0007).
 
+Made exact at A8-3 (`norn.evaluation.model`), where §9.3–§9.7 left the stored grain open:
+
+- *A cell* is series × horizon × level × entity (null when pooled over securities) ×
+  slice × month of origin × provenance. The slices built so far are `all`,
+  `input_clean` / `input_flagged`, and `fallback_without` / `fallback_with`. Regime,
+  size and liquidity (above) come with the promotion report (A8-5). Provenance is the
+  forecast's, `live` or `backfilled`. Every row states `n` (the pairs its value uses),
+  `n_pending` and `n_refused` (the cell's forecasts whose target is pending or refused
+  for that measure), `n_flagged_input` (among the `n`) and `complete_through` (the
+  latest maturity in the cell). A value that does not exist is null.
+- *Variance measures per cell:* `qlike` (mean L_Q over RV > 0), `qlike_prime` (mean L_Q′),
+  `mse_var`, and the pooled levels Mincer–Zarnowitz coefficients `mz_alpha`, `mz_beta`,
+  `mz_r2` (no p-value is stored: the HAC Wald test is the report's, over origins). For a
+  challenger, `dm_stat_vs_benchmark` and `dm_p_vs_benchmark`: DM over the cell's origins
+  on d̄_t, one-sided (the challenger's loss lower), with ℓ = max(ℓ_min, ⌊4(T/100)^{2/9}⌋).
+  The value is null when ℓ ≥ T, which makes a monthly DM at long daily horizons undefined.
+  The report pools the months.
+- *VaR per cell:* one-session VaR on daily origins, at each tail a: `var_hit_rate_95|99`,
+  `kupiec_p_95|99`, and `christoffersen_p_95|99` (conditional coverage). For securities
+  the transition counts are pooled over securities, and a transition is counted only
+  between consecutive sessions of one security. The hit is r_{t+1} < −VaR_t, with r the
+  log total return (VaR is about the risk-free log return, §6.11).
+
 ### 9.8 The promotion rule
 
 The sample is every out-of-sample origin from 2001-01-02, as served (fallback rows

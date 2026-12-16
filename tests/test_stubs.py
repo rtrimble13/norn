@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ast
 import importlib
-import inspect
 import re
 from pathlib import Path
 
@@ -18,29 +17,20 @@ import norn
 
 ROOT = Path(norn.__file__).parent
 
-#: The module layout of CLAUDE.md ("Where things go"), every module planned until built.
-STUB_MODULES = [
-    "norn.evaluation.model",
+#: The functions still planned, by module: each raises naming its milestone.
+PLANNED_FUNCTIONS = [
+    ("norn.evaluation.model", "fit_diagnostics"),
+    ("norn.evaluation.model", "diagnose"),
+    ("norn.evaluation.model", "score"),
 ]
 
 
-def _public_functions(module_name: str) -> list[tuple[str, object]]:
-    module = importlib.import_module(module_name)
-    return [
-        (name, fn)
-        for name, fn in inspect.getmembers(module, inspect.isfunction)
-        if fn.__module__ == module_name and not name.startswith("_")
-    ]
-
-
-@pytest.mark.parametrize("module_name", STUB_MODULES)
-def test_every_planned_function_raises_naming_its_milestone(module_name: str) -> None:
-    functions = _public_functions(module_name)
-    assert functions, f"{module_name} declares nothing"
-    for name, fn in functions:
-        with pytest.raises(NotImplementedError, match=r"milestone VM-[ABC]\d+ \(norn#\d+"):
-            fn()  # type: ignore[operator]
-        assert re.search(r"VM-[ABC]\d+, norn#\d+", fn.__doc__ or ""), name
+@pytest.mark.parametrize(("module_name", "name"), PLANNED_FUNCTIONS)
+def test_every_planned_function_raises_naming_its_milestone(module_name: str, name: str) -> None:
+    fn = getattr(importlib.import_module(module_name), name)
+    with pytest.raises(NotImplementedError, match=r"milestone VM-[ABC]\d+ \(norn#\d+"):
+        fn()
+    assert re.search(r"VM-[ABC]\d+, norn#\d+", fn.__doc__ or ""), name
 
 
 def test_generic_evaluation_layer_imports_nothing_from_norn() -> None:

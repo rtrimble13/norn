@@ -7,6 +7,28 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-16
+
+- Accuracy aggregates with their denominators (roadmap milestone VM-A8, part of issue
+  A8-3, norn#33; ADR 0007 decisions 2, 5 and 6; methodology §9.3, §9.4, §9.7). No
+  computed value of any model changes.
+  - `norn.evaluation.model.target_lookup` pairs each forecast with its target: scored,
+    pending or refused for the measure. A forecast without a target is refused (exit 3).
+  - `variance_accuracy` restricts the forecast to the target's covered sessions, V^c.
+    It writes `qlike`, `qlike_prime`, `mse_var`, the Mincer–Zarnowitz coefficients and,
+    for a challenger, Diebold–Mariano against its benchmark, per series × horizon ×
+    level × entity × slice × month × provenance.
+  - `var_accuracy` writes the one-session VaR hit rate, Kupiec and Christoffersen at
+    a = 0.05 and 0.01, with transitions pooled over securities on consecutive sessions
+    only.
+  - Every row carries `n`, `n_pending`, `n_refused`, `n_flagged_input` and
+    `complete_through`. Live and backfilled are never pooled. Slices are `all`,
+    `input_clean` / `input_flagged` and `fallback_without` / `fallback_with`.
+  - `hac_lag_floor`: h − 1 on daily origins, ⌈h/21⌉ − 1 on month-ends. A test holds
+    every HAC caller to at least it.
+  - `norn.evaluation.generic.christoffersen_counts`: the test from pooled transition
+    counts. Target refusals now carry `matured_on`.
+
 ## [0.27.0] - 2026-12-16
 
 - Realized targets at maturity and the pending rule (roadmap milestone VM-A8, issue A8-1,

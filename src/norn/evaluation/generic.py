@@ -13,7 +13,8 @@ Variance forecasts         :func:`mincer_zarnowitz`, levels or logs, HAC Wald te
                            c₀ = 0, c₁ = 1 (§9.3)
 Comparison                 :func:`diebold_mariano` on loss differences, Newey–West with
                            the Harvey–Leybourne–Newbold correction and t_{T−1} (§9.3)
-VaR and ES                 :func:`kupiec`, :func:`christoffersen`, :func:`es_z2` and
+VaR and ES                 :func:`kupiec`, :func:`christoffersen` (and from counts,
+                           :func:`christoffersen_counts`), :func:`es_z2` and
                            :func:`es_z2_pvalue` (Acerbi–Székely Z2) (§9.4)
 Returns                    :func:`oos_r2`, :func:`clark_west` (§9.5)
 Standard errors            :func:`newey_west`, :func:`hac_covariance`,
@@ -384,15 +385,36 @@ def christoffersen(hits: ArrayLike, *, alpha: float) -> Christoffersen:
     Kupiec's on all T days, as in Christoffersen (1998).
     """
     i = _hits(hits)
-    a = _tail(alpha)
     if i.size < 2:
         raise ValueError("the independence test needs at least 2 observations")
     prev, curr = i[:-1], i[1:]
-    n00 = int(((prev == 0) & (curr == 0)).sum())
-    n01 = int(((prev == 0) & (curr == 1)).sum())
-    n10 = int(((prev == 1) & (curr == 0)).sum())
-    n11 = int(((prev == 1) & (curr == 1)).sum())
-    pairs = n00 + n01 + n10 + n11
+    return christoffersen_counts(
+        int(((prev == 0) & (curr == 0)).sum()),
+        int(((prev == 0) & (curr == 1)).sum()),
+        int(((prev == 1) & (curr == 0)).sum()),
+        int(((prev == 1) & (curr == 1)).sum()),
+        n=int(i.size),
+        hits=int(i.sum()),
+        alpha=alpha,
+    )
+
+
+def christoffersen_counts(
+    n00: int, n01: int, n10: int, n11: int, *, n: int, hits: int, alpha: float
+) -> Christoffersen:
+    """:func:`christoffersen` from transition counts and the hit total.
+
+    For several hit sequences pooled (one per security), the caller sums each
+    sequence's transitions and hits: the counts of a first-order Markov chain common to
+    them, with no transition across sequences.
+    """
+    a = _tail(alpha)
+    counts = (n00, n01, n10, n11)
+    if any(c < 0 for c in counts) or not 0 <= hits <= n:
+        raise ValueError(f"counts must be non-negative and hits in [0, n]: {counts}, {hits}, {n}")
+    pairs = sum(counts)
+    if pairs < 1:
+        raise ValueError("the independence test needs at least one transition")
     pi = (n01 + n11) / pairs
     pi01 = n01 / (n00 + n01) if n00 + n01 else 0.0
     pi11 = n11 / (n10 + n11) if n10 + n11 else 0.0
@@ -401,10 +423,10 @@ def christoffersen(hits: ArrayLike, *, alpha: float) -> Christoffersen:
         _xlogy(n00, 1.0 - pi01) + _xlogy(n01, pi01) + _xlogy(n10, 1.0 - pi11) + _xlogy(n11, pi11)
     )
     lr_ind = max(0.0, -2.0 * restricted + 2.0 * unrestricted)
-    lr_cc = _lr_pof(int(i.size), int(i.sum()), a) + lr_ind
+    lr_cc = _lr_pof(n, hits, a) + lr_ind
     return Christoffersen(
-        n=int(i.size),
-        hits=int(i.sum()),
+        n=n,
+        hits=hits,
         alpha=a,
         n00=n00,
         n01=n01,

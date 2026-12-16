@@ -1103,9 +1103,9 @@ class Targets:
     uses and the artifact does not store. A pending row has every value null and its
     ``pending_reason``; a scored row has at least one value, a null one refused.
     ``pending``: the ``pending_target`` rows. ``refusals``: one row per request,
-    measure and reason refused. ``covered``: per row key, the window's covered
-    sessions (offset k − 1 for session t + k), the sessions a variance forecast is
-    restricted to (V^c, §9.1).
+    measure and reason refused, with the target's ``matured_on``. ``covered``: per row
+    key, the window's covered sessions (offset k − 1 for session t + k), the sessions a
+    variance forecast is restricted to (V^c, §9.1).
     """
 
     table: pa.Table
@@ -1208,7 +1208,15 @@ def compute_targets(
         for k in ("security_id", "origin_date", "horizon_sessions", "delisting_date", "reason")
     }
     refusal_rows: dict[str, list[Any]] = {
-        k: [] for k in ("security_id", "origin_date", "horizon_sessions", "measure", "reason")
+        k: []
+        for k in (
+            "security_id",
+            "origin_date",
+            "horizon_sessions",
+            "matured_on",
+            "measure",
+            "reason",
+        )
     }
     covered_out: dict[tuple[int, date, int], BoolArray] = {}
     position = {d: i for i, d in enumerate(cal)}
@@ -1217,6 +1225,7 @@ def compute_targets(
         refusal_rows["security_id"].append(sid)
         refusal_rows["origin_date"].append(origin)
         refusal_rows["horizon_sessions"].append(h)
+        refusal_rows["matured_on"].append(cal[maturity(cal, origin, h, as_of)])
         refusal_rows["measure"].append(measure)
         refusal_rows["reason"].append(str(reason))
 
@@ -1366,6 +1375,7 @@ def compute_targets(
                 "security_id": pa.array(refusal_rows["security_id"], pa.int64()),
                 "origin_date": pa.array(refusal_rows["origin_date"], pa.date32()),
                 "horizon_sessions": pa.array(refusal_rows["horizon_sessions"], pa.int32()),
+                "matured_on": pa.array(refusal_rows["matured_on"], pa.date32()),
                 "measure": pa.array(refusal_rows["measure"], pa.string()),
                 "reason": pa.array(refusal_rows["reason"], pa.string()),
             }

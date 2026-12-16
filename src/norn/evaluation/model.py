@@ -1,22 +1,603 @@
-"""The model evaluation layer: targets, pending, accuracy and fit diagnostics (ADR 0007).
+"""The model evaluation layer: forecasts paired with their targets, the pending rule's
+counts, accuracy aggregates and fit diagnostics (ADR 0007 decisions 2–6; methodology
+§9.1–§9.4, §9.7, §10).
 
-``DiagnosticsConfig`` lives here: a threshold never changes the model hash, but it is
-part of the run id.
+**Pairs.** A forecast is paired with the target of its (level, entity or security,
+origin, horizon) (:func:`target_lookup`, over :class:`norn.realized.Targets` and
+:class:`norn.aggregates.AggregateTargets`). Its status is the target's for the measure
+scored: ``scored``, ``pending`` or ``refused``. A forecast with no target at all is
+refused here (exit 3): the score run asks for every forecast's target, and a missing one
+is a bug, never a silent omission.
 
-Not built yet: milestone VM-A8. Every function here raises
-``NotImplementedError`` naming its milestone and issue.
+**Variance** (:func:`variance_accuracy`, §9.1, §9.3). The forecast is restricted to the
+target's covered sessions, V^c = ∑_{k covered} σ²_{t+k|t}, and scored against
+RV = ∑ x² over them. Measures, per cell: ``qlike`` (mean L_Q over pairs with RV > 0),
+``qlike_prime`` (mean L_Q′), ``mse_var``, the Mincer–Zarnowitz coefficients ``mz_alpha``,
+``mz_beta``, ``mz_r2`` (levels, pooled), and for a challenger ``dm_stat_vs_benchmark`` and
+``dm_p_vs_benchmark``: Diebold–Mariano on the per-origin cross-sectional mean d̄_t of
+L_Q′(challenger) − L_Q′(benchmark), over the pairs both scored, with HAC lags
+ℓ = max(ℓ_min, ⌊4(T/100)^{2/9}⌋), ℓ_min = :func:`hac_lag_floor`; the p-value is
+one-sided, the challenger's loss lower.
+
+**VaR** (:func:`var_accuracy`, §9.4). One-session VaR on daily origins: hit
+I = 1{r_{t+1} < −VaR_t}, r the realized log total return (VaR is about the risk-free
+log return, §6.11). Per tail probability a (suffix ``95`` for 0.05, ``99`` for 0.01):
+``var_hit_rate``, ``kupiec_p``, and ``christoffersen_p`` (conditional coverage), the
+transitions pooled over securities, each security's hits on consecutive sessions only.
+
+**Cells.** One row per series × horizon × level × entity (null: pooled over securities)
+× slice × month of origin × measure × provenance. Provenance is the forecast's,
+``live`` or ``backfilled``, and is never pooled (invariant 8). Slices: ``all``,
+``input_clean`` and ``input_flagged`` (``input_dq``), ``fallback_without`` and
+``fallback_with``. Every row carries ``n`` (the pairs its value uses), ``n_pending``,
+``n_refused`` (the cell's forecasts whose target is pending or refused for the measure),
+``n_flagged_input`` (of the ``n`` pairs) and ``complete_through`` (the latest maturity
+among the cell's forecasts). A value that does not exist for the cell (no pair, too few
+for the regression or the test, a degenerate statistic) is null, never NaN; its
+denominators are still stated.
+
+Not built yet here: fit diagnostics (A8-3, norn#33), thresholds and the score and
+diagnose runs (A8-4, norn#34). Those raise ``NotImplementedError`` naming the issue.
 """
 
 from __future__ import annotations
 
-from typing import NoReturn
+import math
+from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Literal, NoReturn
+
+import numpy as np
+import pyarrow as pa
 
 from norn._planned import planned
+from norn.aggregates import AggregateTargets
+from norn.errors import InputError
+from norn.evaluation import generic as G
+from norn.realized import RETURN_MEASURE, VARIANCE_MEASURE, Targets
+
+Cadence = Literal["daily", "month_end"]
+
+SCORED, PENDING, REFUSED = "scored", "pending", "refused"
+LEVEL_SECURITY, LEVEL_AGGREGATE = "security", "aggregate"
+PROVENANCES = ("live", "backfilled")
+
+#: The slices of ADR 0007 decision 6, by the names fafnir's ``accuracy.slice`` takes.
+SLICES = ("all", "input_clean", "input_flagged", "fallback_without", "fallback_with")
+
+#: The accuracy dataset's columns (``accuracy`` in :mod:`norn.artifacts.datasets`).
+ACCURACY_COLUMNS = (
+    "series_code",
+    "horizon_sessions",
+    "level",
+    "entity_code",
+    "slice",
+    "origin_month",
+    "measure",
+    "provenance",
+    "value",
+    "n",
+    "n_pending",
+    "n_refused",
+    "n_flagged_input",
+    "complete_through",
+)
+
+_TAIL_NAMES = {0.05: "95", 0.01: "99"}
 
 
-def accuracy() -> NoReturn:
-    """Planned: accuracy aggregates (VM-A8, norn#33)."""
-    planned("VM-A8", "Accuracy aggregates", 33)
+def hac_lag_floor(horizon: int, cadence: Cadence) -> int:
+    """ℓ_min, the origin steps over which h-session target windows overlap (§9.3):
+    h − 1 on daily origins, ⌈h/21⌉ − 1 on month-end origins. ADR 0007's "at least
+    h − 1 lags", in units of the origin grid; every HAC test here passes at least it."""
+    if horizon < 1:
+        raise ValueError(f"a horizon is at least one session: {horizon}")
+    if cadence == "daily":
+        return horizon - 1
+    if cadence == "month_end":
+        return math.ceil(horizon / 21) - 1
+    raise ValueError(f"cadence must be 'daily' or 'month_end', got {cadence!r}")
+
+
+# ---------------------------------------------------------------------------------------
+# Pairs
+# ---------------------------------------------------------------------------------------
+
+#: A target's key: (level, entity_code, security_id, origin, horizon); entity_code is
+#: None for a security, security_id None for an aggregate.
+Key = tuple[str, str | None, int | None, date, int]
+
+
+@dataclass(frozen=True)
+class Target:
+    """One target as a pair needs it."""
+
+    matured_on: date
+    pending: bool
+    log_return: float | None  # None: pending, or the return measure refused
+    variance: float | None  # None: pending, or the variance measure refused
+    covered: np.ndarray | None  # the window's covered sessions (None while pending)
+
+    def status(self, measure: str) -> str:
+        if self.pending:
+            return PENDING
+        value = self.variance if measure == VARIANCE_MEASURE else self.log_return
+        return REFUSED if value is None else SCORED
+
+
+def target_lookup(
+    security: Targets | None = None, aggregate: AggregateTargets | None = None
+) -> dict[Key, Target]:
+    """Every target of a score run by key: scored and pending rows, and the requests
+    whose two measures were refused (no row, but a status)."""
+    out: dict[Key, Target] = {}
+    if security is not None:
+        for r in security.table.to_pylist():
+            key: Key = (
+                LEVEL_SECURITY,
+                None,
+                int(r["security_id"]),
+                r["origin_date"],
+                int(r["horizon_sessions"]),
+            )
+            out[key] = Target(
+                r["matured_on"],
+                bool(r["pending"]),
+                r["realized_log_return"],
+                r["realized_variance"],
+                None if r["pending"] else security.covered[key[2:]],  # type: ignore[index]
+            )
+        for r in security.refusals.to_pylist():
+            key = (
+                LEVEL_SECURITY,
+                None,
+                int(r["security_id"]),
+                r["origin_date"],
+                int(r["horizon_sessions"]),
+            )
+            out.setdefault(key, Target(r["matured_on"], False, None, None, None))
+    if aggregate is not None:
+        for r in aggregate.table.to_pylist():
+            key = (
+                LEVEL_AGGREGATE,
+                r["entity_code"],
+                None,
+                r["origin_date"],
+                int(r["horizon_sessions"]),
+            )
+            out[key] = Target(
+                r["matured_on"],
+                bool(r["pending"]),
+                r["realized_log_return"],
+                r["realized_variance"],
+                None
+                if r["pending"]
+                else aggregate.covered[(r["aggregate"], r["origin_date"], key[4])],
+            )
+        for r in aggregate.refusals.to_pylist():
+            key = (
+                LEVEL_AGGREGATE,
+                r["entity_code"],
+                None,
+                r["origin_date"],
+                int(r["horizon_sessions"]),
+            )
+            out.setdefault(key, Target(r["matured_on"], False, None, None, None))
+    return out
+
+
+def _key(row: Mapping[str, Any]) -> Key:
+    level = row["level"]
+    if level == LEVEL_SECURITY:
+        if row["security_id"] is None or row.get("entity_code") is not None:
+            raise InputError("a security forecast names its security_id and no entity_code")
+        return (
+            level,
+            None,
+            int(row["security_id"]),
+            row["origin_date"],
+            int(row["horizon_sessions"]),
+        )
+    if level == LEVEL_AGGREGATE:
+        if row["entity_code"] is None or row.get("security_id") is not None:
+            raise InputError("an aggregate forecast names its entity_code and no security_id")
+        return (level, row["entity_code"], None, row["origin_date"], int(row["horizon_sessions"]))
+    raise InputError(f"a forecast's level is security or aggregate, got {level!r}")
+
+
+def _target(lookup: Mapping[Key, Target], key: Key) -> Target:
+    t = lookup.get(key)
+    if t is None:
+        raise InputError(f"no target for the forecast {key}: the score run must ask for it")
+    return t
+
+
+def _month(day: date) -> date:
+    return day.replace(day=1)
+
+
+def _slices(input_dq: bool, fallback: bool) -> tuple[str, ...]:
+    return (
+        "all",
+        "input_flagged" if input_dq else "input_clean",
+        "fallback_with" if fallback else "fallback_without",
+    )
+
+
+def _check_provenance(value: str) -> str:
+    if value not in PROVENANCES:
+        raise InputError(f"a forecast's provenance is live or backfilled, got {value!r}")
+    return value
+
+
+# ---------------------------------------------------------------------------------------
+# Cells
+# ---------------------------------------------------------------------------------------
+
+#: A cell: (series_code, horizon, level, entity_code, slice, origin_month, provenance).
+Cell = tuple[str, int, str, str | None, str, date, str]
+
+
+@dataclass
+class _Tally:
+    """One cell's forecasts: counts by status and the latest maturity."""
+
+    n_pending: int = 0
+    n_refused: int = 0
+    complete_through: date | None = None
+
+    def saw(self, status: str, matured_on: date) -> None:
+        if status == PENDING:
+            self.n_pending += 1
+        elif status == REFUSED:
+            self.n_refused += 1
+        if self.complete_through is None or matured_on > self.complete_through:
+            self.complete_through = matured_on
+
+
+@dataclass
+class _Rows:
+    rows: list[dict[str, Any]] = field(default_factory=list)
+
+    def add(
+        self,
+        cell: Cell,
+        tally: _Tally,
+        measure: str,
+        value: float | None,
+        n: int,
+        n_flagged: int,
+    ) -> None:
+        series, h, level, entity, slice_, month, provenance = cell
+        if value is not None and not math.isfinite(value):
+            raise InputError(f"{measure} for {cell} is not finite: {value}")
+        assert tally.complete_through is not None
+        self.rows.append(
+            {
+                "series_code": series,
+                "horizon_sessions": h,
+                "level": level,
+                "entity_code": entity,
+                "slice": slice_,
+                "origin_month": month,
+                "measure": measure,
+                "provenance": provenance,
+                "value": value,
+                "n": n,
+                "n_pending": tally.n_pending,
+                "n_refused": tally.n_refused,
+                "n_flagged_input": n_flagged,
+                "complete_through": tally.complete_through,
+            }
+        )
+
+    def table(self) -> pa.Table:
+        types = {
+            "horizon_sessions": pa.int32(),
+            "origin_month": pa.date32(),
+            "value": pa.float64(),
+            "n": pa.int32(),
+            "n_pending": pa.int32(),
+            "n_refused": pa.int32(),
+            "n_flagged_input": pa.int32(),
+            "complete_through": pa.date32(),
+        }
+        order = sorted(
+            self.rows,
+            key=lambda r: (
+                r["series_code"],
+                r["horizon_sessions"],
+                r["level"],
+                r["entity_code"] or "",
+                r["slice"],
+                r["origin_month"],
+                r["measure"],
+                r["provenance"],
+            ),
+        )
+        return pa.table(
+            {
+                c: pa.array([r[c] for r in order], types.get(c, pa.string()))
+                for c in ACCURACY_COLUMNS
+            }
+        )
+
+
+def _mean(values: Sequence[float]) -> float | None:
+    return float(np.mean(values)) if values else None
+
+
+# ---------------------------------------------------------------------------------------
+# Variance
+# ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _VarPair:
+    entity_or_security: tuple[str | None, int | None]
+    origin: date
+    forecast: float
+    realized: float
+    input_dq: bool
+
+
+def _variance_pairs(
+    forecasts: pa.Table, lookup: Mapping[Key, Target]
+) -> tuple[dict[Cell, _Tally], dict[Cell, list[_VarPair]], dict[tuple[Any, ...], float]]:
+    tallies: dict[Cell, _Tally] = defaultdict(_Tally)
+    pairs: dict[Cell, list[_VarPair]] = defaultdict(list)
+    loss_prime: dict[tuple[Any, ...], float] = {}  # (series, key, provenance) → L_Q′
+    seen: set[tuple[str, Key]] = set()
+    for row in forecasts.to_pylist():
+        key = _key(row)
+        series = str(row["series_code"])
+        if (series, key) in seen:
+            raise InputError(f"two forecasts of {series} for {key}")
+        seen.add((series, key))
+        provenance = _check_provenance(row["provenance"])
+        t = _target(lookup, key)
+        status = t.status(VARIANCE_MEASURE)
+        sv = np.asarray(row["session_variance"], dtype=np.float64)
+        if sv.size != key[4] or not np.all(np.isfinite(sv)) or np.any(sv <= 0.0):
+            raise InputError(
+                f"{series} {key}: the forecast's session variances must be {key[4]} "
+                "positive finite values"
+            )
+        pair: _VarPair | None = None
+        if status == SCORED:
+            assert t.covered is not None and t.variance is not None
+            vc = float(np.sum(sv[t.covered]))
+            pair = _VarPair((key[1], key[2]), key[3], vc, float(t.variance), bool(row["input_dq"]))
+            loss_prime[(series, key, provenance)] = float(
+                G.qlike_comparison([pair.realized], [pair.forecast])[0]
+            )
+        for s in _slices(bool(row["input_dq"]), bool(row["fallback"])):
+            cell: Cell = (series, key[4], key[0], key[1], s, _month(key[3]), provenance)
+            tallies[cell].saw(status, t.matured_on)
+            if pair is not None:
+                pairs[cell].append(pair)
+    return tallies, pairs, loss_prime
+
+
+def variance_accuracy(
+    forecasts: pa.Table,
+    lookup: Mapping[Key, Target],
+    *,
+    benchmark_of: Mapping[str, str],
+    cadence: Cadence,
+) -> pa.Table:
+    """Accuracy aggregates of variance forecasts (module docstring; §9.1, §9.3).
+
+    ``forecasts``: one row per series and (level, entity or security, origin, horizon),
+    with ``series_code``, ``level``, ``entity_code``, ``security_id``, ``origin_date``,
+    ``horizon_sessions``, ``provenance``, ``input_dq``, ``fallback`` and
+    ``session_variance``, the list σ²_{t+k|t}, k = 1 … h. ``benchmark_of`` maps each
+    challenger's code to its benchmark's; a benchmark is not in it. ``cadence`` is the
+    origins' (daily or month-end), which sets the HAC lag floor.
+    """
+    tallies, pairs, loss_prime = _variance_pairs(forecasts, lookup)
+    out = _Rows()
+    by_key_series: dict[tuple[str, Key, str], dict[str, Any]] = {}
+    for row in forecasts.to_pylist():
+        by_key_series[(str(row["series_code"]), _key(row), row["provenance"])] = row
+    for cell in sorted(tallies, key=_cell_order):
+        tally = tallies[cell]
+        ps = pairs.get(cell, [])
+        f = np.array([p.forecast for p in ps])
+        rv = np.array([p.realized for p in ps])
+        flagged = sum(p.input_dq for p in ps)
+        pos = rv > 0
+        lq = G.qlike(rv[pos], f[pos]).tolist() if pos.any() else []
+        out.add(
+            cell,
+            tally,
+            "qlike",
+            _mean(lq),
+            len(lq),
+            sum(p.input_dq for p, ok in zip(ps, pos, strict=True) if ok),
+        )
+        out.add(
+            cell,
+            tally,
+            "qlike_prime",
+            _mean(G.qlike_comparison(rv, f).tolist() if ps else []),
+            len(ps),
+            flagged,
+        )
+        out.add(
+            cell, tally, "mse_var", _mean(G.mse(rv, f).tolist() if ps else []), len(ps), flagged
+        )
+        mz = _mz(rv, f)
+        for name, value in zip(("mz_alpha", "mz_beta", "mz_r2"), mz, strict=True):
+            out.add(
+                cell,
+                tally,
+                name,
+                value,
+                len(ps) if value is not None else 0,
+                flagged if value is not None else 0,
+            )
+        series = cell[0]
+        if series in benchmark_of:
+            stat, p, n_origins, n_pairs, n_fl = _dm_cell(
+                cell, ps, by_key_series, benchmark_of[series], loss_prime, cadence
+            )
+            out.add(cell, tally, "dm_stat_vs_benchmark", stat, n_pairs, n_fl)
+            out.add(cell, tally, "dm_p_vs_benchmark", p, n_pairs, n_fl)
+    return out.table()
+
+
+def _cell_order(cell: Cell) -> tuple[Any, ...]:
+    series, h, level, entity, slice_, month, provenance = cell
+    return (series, h, level, entity or "", slice_, month, provenance)
+
+
+def _mz(rv: np.ndarray, f: np.ndarray) -> tuple[float | None, float | None, float | None]:
+    """The Mincer–Zarnowitz coefficients in levels, pooled; None where they do not exist
+    (fewer than three pairs, or a realized or forecast value that does not vary)."""
+    if rv.size < 3 or np.ptp(rv) == 0.0 or np.ptp(f) == 0.0:
+        return None, None, None
+    mz = G.mincer_zarnowitz(rv, f, form="levels", lags=0)
+    return mz.intercept, mz.slope, mz.r_squared
+
+
+def _dm_cell(
+    cell: Cell,
+    pairs: Sequence[_VarPair],
+    rows: Mapping[tuple[str, Key, str], Mapping[str, Any]],
+    benchmark: str,
+    loss_prime: Mapping[tuple[Any, ...], float],
+    cadence: Cadence,
+) -> tuple[float | None, float | None, int, int, int]:
+    """DM of the challenger against its benchmark over a cell's origins: d̄_t over the
+    pairs both scored at t; None where the test does not exist."""
+    series, h, level, entity, _slice, _month_, provenance = cell
+    by_origin: dict[date, list[float]] = defaultdict(list)
+    n_pairs = n_flagged = 0
+    for p in pairs:
+        key: Key = (level, p.entity_or_security[0], p.entity_or_security[1], p.origin, h)
+        mine = loss_prime[(series, key, provenance)]
+        theirs = loss_prime.get((benchmark, key, provenance))
+        if theirs is None:
+            continue
+        by_origin[p.origin].append(mine - theirs)
+        n_pairs += 1
+        n_flagged += int(p.input_dq)
+    origins = sorted(by_origin)
+    t = len(origins)
+    if t < 2:
+        return None, None, t, n_pairs, n_flagged
+    d = np.array([float(np.mean(by_origin[o])) for o in origins])
+    lags = G.newey_west_lag(t, lag_floor=hac_lag_floor(h, cadence))
+    if lags >= t or np.ptp(d) == 0.0:
+        return None, None, t, n_pairs, n_flagged
+    step = h if cadence == "daily" else math.ceil(h / 21)
+    try:
+        dm = G.diebold_mariano(d, lags=lags, horizon=step)
+    except ValueError:
+        return None, None, t, n_pairs, n_flagged
+    return dm.statistic, dm.p_less, t, n_pairs, n_flagged
+
+
+# ---------------------------------------------------------------------------------------
+# VaR
+# ---------------------------------------------------------------------------------------
+
+
+def var_accuracy(
+    forecasts: pa.Table, lookup: Mapping[Key, Target], *, sessions: Sequence[date]
+) -> pa.Table:
+    """Accuracy aggregates of one-session VaR on daily origins (module docstring; §9.4).
+
+    ``forecasts``: one row per series, (level, entity or security, origin) and tail
+    probability, with ``series_code``, ``level``, ``entity_code``, ``security_id``,
+    ``origin_date``, ``provenance``, ``input_dq``, ``fallback``, ``tail`` (a, 0.05 or
+    0.01) and ``var`` (a positive loss). Targets are the one-session ones. ``sessions``
+    are the XNYS sessions, so that only hits on consecutive sessions make a transition.
+    """
+    position = {d: i for i, d in enumerate(sessions)}
+    tallies: dict[tuple[Cell, float], _Tally] = defaultdict(_Tally)
+    hits: dict[tuple[Cell, float], list[tuple[tuple[str | None, int | None], int, int, bool]]]
+    hits = defaultdict(list)
+    seen: set[tuple[str, Key, float]] = set()
+    for row in forecasts.to_pylist():
+        key = _key({**row, "horizon_sessions": 1})
+        series = str(row["series_code"])
+        tail = float(row["tail"])
+        if tail not in _TAIL_NAMES:
+            raise InputError(f"a VaR tail probability is 0.05 or 0.01, got {tail}")
+        if (series, key, tail) in seen:
+            raise InputError(f"two VaR forecasts of {series} at {tail} for {key}")
+        seen.add((series, key, tail))
+        var = float(row["var"])
+        if not (math.isfinite(var) and var > 0.0):
+            raise InputError(f"{series} {key}: VaR must be a positive finite loss, got {var}")
+        provenance = _check_provenance(row["provenance"])
+        t = _target(lookup, key)
+        status = t.status(RETURN_MEASURE)
+        if key[3] not in position:
+            raise InputError(f"origin {key[3]} is not an XNYS session given")
+        for s in _slices(bool(row["input_dq"]), bool(row["fallback"])):
+            cell: Cell = (series, 1, key[0], key[1], s, _month(key[3]), provenance)
+            tallies[(cell, tail)].saw(status, t.matured_on)
+            if status == SCORED:
+                assert t.log_return is not None
+                hits[(cell, tail)].append(
+                    (
+                        (key[1], key[2]),
+                        position[key[3]],
+                        int(t.log_return < -var),
+                        bool(row["input_dq"]),
+                    )
+                )
+    out = _Rows()
+    for cell, tail in sorted(tallies, key=lambda ct: (*_cell_order(ct[0]), ct[1])):
+        tally = tallies[(cell, tail)]
+        hs = hits.get((cell, tail), [])
+        name = _TAIL_NAMES[tail]
+        n = len(hs)
+        flagged = sum(h[3] for h in hs)
+        total = sum(h[2] for h in hs)
+        out.add(cell, tally, f"var_hit_rate_{name}", total / n if n else None, n, flagged)
+        out.add(
+            cell,
+            tally,
+            f"kupiec_p_{name}",
+            G.kupiec([h[2] for h in hs], alpha=tail).p_value if n else None,
+            n,
+            flagged,
+        )
+        counts = _transitions(hs)
+        value = None
+        if n and sum(counts) >= 1:
+            value = G.christoffersen_counts(
+                *counts, n=n, hits=total, alpha=tail
+            ).conditional_coverage_p
+        out.add(cell, tally, f"christoffersen_p_{name}", value, n, flagged)
+    return out.table()
+
+
+def _transitions(
+    hits: Iterable[tuple[tuple[str | None, int | None], int, int, bool]],
+) -> tuple[int, int, int, int]:
+    """n₀₀, n₀₁, n₁₀, n₁₁ pooled over entities, a pair only on consecutive sessions."""
+    by_entity: dict[tuple[str | None, int | None], dict[int, int]] = defaultdict(dict)
+    for entity, k, hit, _ in hits:
+        by_entity[entity][k] = hit
+    n = [0, 0, 0, 0]
+    for series in by_entity.values():
+        for k, hit in series.items():
+            nxt = series.get(k + 1)
+            if nxt is not None:
+                n[2 * hit + nxt] += 1
+    return n[0], n[1], n[2], n[3]
+
+
+# ---------------------------------------------------------------------------------------
+# Not built yet
+# ---------------------------------------------------------------------------------------
 
 
 def fit_diagnostics() -> NoReturn:
