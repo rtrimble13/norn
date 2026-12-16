@@ -141,6 +141,35 @@ class RealizedRefusal(StrEnum):
 
 
 # ---------------------------------------------------------------------------------------
+# Why a realized target has no value, or waits (VM-A8: A8-1, norn#31; methodology §9.1,
+# §9.2; ADR 0003 decisions 10 and 11; fafnir ADR 0040 §8).
+# ---------------------------------------------------------------------------------------
+
+
+class TargetRefusal(StrEnum):
+    """Why a measure of a realized target has no value: a closed list, each counted by
+    measure and reason, never a zero and never written as a value.
+
+    The first two are :class:`RealizedRefusal`'s, for the window's cumulative return.
+    """
+
+    SCREENED_RETURN = "screened_return"  # the window holds a screened return
+    RETURN_MISSING = "return_missing"  # a NULL return in the window, or a NULL rf_return
+    NO_BAR_AT_MATURITY = "no_bar_at_maturity"  # no bar on t+h, and no delisting recorded
+    GAP_IN_WINDOW = "gap_in_window"  # covered sessions under target_min_coverage of h
+    NOT_COVERED_BY_FU = "not_covered_by_fu"  # delisted; not common stock, nor a fund or ETF
+    NO_MEMBERS = "no_members"  # an aggregate session in the window with no member
+
+
+class PendingReason(StrEnum):
+    """Why a realized target is pending: neither scored nor dropped (ADR 0003 decision
+    10). fafnir's ``forecast.*_target.pending_reason`` takes exactly these."""
+
+    DELISTING_RETURN_NOT_LOADED = "delisting_return_not_loaded"  # fu's return is not loaded
+    MEMBER_PENDING = "member_pending"  # an aggregate whose window holds a pending member
+
+
+# ---------------------------------------------------------------------------------------
 # Why a HAR value is absent or falls back (VM-A4: A4-8, norn#12; methodology §6.8).
 # ---------------------------------------------------------------------------------------
 

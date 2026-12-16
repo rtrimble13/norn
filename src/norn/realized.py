@@ -90,9 +90,9 @@ import bisect
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, timedelta
 from functools import cached_property
-from typing import Any, NoReturn
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -100,17 +100,32 @@ import pyarrow.compute as pc
 from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import NDArray
 
-from norn._planned import planned
 from norn.data import READ_BATCH_SIZE, Source, batches
-from norn.errors import InputError, RealizedRefusal
+from norn.errors import (
+    InputError,
+    OutputInvariantError,
+    PendingReason,
+    RealizedRefusal,
+    TargetRefusal,
+)
 from norn.model import (
     REALIZED_V1,
     SESSIONS_PER_YEAR,
+    TARGETS_V1,
     UNIVERSE_V1,
     RealizedConfig,
+    TargetConfig,
     UniverseConfig,
 )
-from norn.universe import FUND, Coverage, coverage, minus_months, screen_pairs
+from norn.universe import (
+    FUND,
+    Coverage,
+    Delisting,
+    coverage,
+    minus_months,
+    pending_inputs,
+    screen_pairs,
+)
 from norn.volatility.ewma import ewma_path
 
 FloatArray = NDArray[np.float64]
@@ -1059,6 +1074,404 @@ def _windows_table(rows: dict[str, list[NDArray[Any]]]) -> pa.Table:
     return pa.table(fields)
 
 
-def realized_targets() -> NoReturn:
-    """Planned: realized targets at maturity (VM-A8, norn#31)."""
-    planned("VM-A8", "Realized targets at maturity", 31)
+# ---------------------------------------------------------------------------------------
+# Realized targets at maturity (VM-A8: A8-1, norn#31; methodology §2.4, §9.1, §9.2)
+# ---------------------------------------------------------------------------------------
+
+#: A target's measures, as its refusals are counted.
+RETURN_MEASURE, VARIANCE_MEASURE = "return", "variance"
+
+
+@dataclass(frozen=True)
+class TargetInputs:
+    """One security's inputs to its targets: its classified returns on the sessions
+    read, and its :class:`~norn.universe.Delisting` when one is recorded."""
+
+    security_id: int
+    returns: Returns
+    has_bar: BoolArray
+    delisting: Delisting | None
+
+
+@dataclass
+class Targets:
+    """Realized targets for (security, origin, horizon) requests (methodology §9.1).
+
+    ``table``: one row per request that is scored or pending, sorted by
+    ``security_id``, ``origin_date``, ``horizon_sessions``: the ``security_target``
+    columns, then ``realized_excess_log_return`` and ``n_covered``, which a score run
+    uses and the artifact does not store. A pending row has every value null and its
+    ``pending_reason``; a scored row has at least one value, a null one refused.
+    ``pending``: the ``pending_target`` rows. ``refusals``: one row per request,
+    measure and reason refused. ``covered``: per row key, the window's covered
+    sessions (offset k − 1 for session t + k), the sessions a variance forecast is
+    restricted to (V^c, §9.1).
+    """
+
+    table: pa.Table
+    pending: pa.Table
+    refusals: pa.Table
+    covered: dict[tuple[int, date, int], BoolArray]
+    lineage: list[dict[str, Any]] = field(default_factory=list)
+
+    ARTIFACT_COLUMNS = (
+        "security_id",
+        "origin_date",
+        "horizon_sessions",
+        "matured_on",
+        "realized_log_return",
+        "realized_variance",
+        "pending",
+        "pending_reason",
+        "delisting_return_source",
+    )
+
+    def artifact(self) -> pa.Table:
+        """The ``security_target`` rows, as the artifact stores them (without run_id)."""
+        return self.table.select(list(self.ARTIFACT_COLUMNS))
+
+    def counts(self) -> dict[tuple[str, str], int]:
+        """Refusals by (measure, reason)."""
+        out: dict[tuple[str, str], int] = {}
+        for m, r in zip(
+            self.refusals["measure"].to_pylist(), self.refusals["reason"].to_pylist(), strict=True
+        ):
+            out[(m, r)] = out.get((m, r), 0) + 1
+        return dict(sorted(out.items()))
+
+
+def maturity(sessions: Sequence[date], origin: date, horizon: int, as_of: date) -> int:
+    """The index of session t + h, refused (exit 4) unless the target has matured.
+
+    A target over t + 1 … t + h is read only by a scoring run as of t + h or later with
+    that session read (CLAUDE.md invariant 9; methodology §2.4, §9.2).
+    """
+    if horizon < 1:
+        raise InputError(f"a target's horizon must be at least one session, got {horizon}")
+    i = bisect.bisect_left(sessions, origin)
+    if i >= len(sessions) or sessions[i] != origin:
+        raise InputError(f"origin {origin} is not an XNYS session read")
+    m = i + horizon
+    if m >= len(sessions) or sessions[m] > as_of:
+        raise OutputInvariantError(
+            f"the target of origin {origin} at {horizon} sessions has not matured as of "
+            f"{as_of}: session t+{horizon} "
+            + ("is not read" if m >= len(sessions) else f"is {sessions[m]}")
+            + "; a score run reads a target only after maturity (invariant 9)"
+        )
+    return m
+
+
+def compute_targets(
+    *,
+    sessions: Sequence[date],
+    rho: FloatArray,
+    inputs: dict[int, TargetInputs],
+    requests: Sequence[tuple[int, date, int]],
+    as_of: date,
+    config: TargetConfig = TARGETS_V1,
+) -> Targets:
+    """:func:`realized_targets` on reads already made (methodology §9.1, §9.2).
+
+    For origin t and horizon h, over sessions t + 1 … t + h, up to the last bar e (t + h,
+    or the security's last bar when a recorded delisting falls in the window):
+
+    - **Return**: ∑ r over the window's bars up to e, gap returns included (§3.3); a
+      screened or NULL return refuses it (``screened_return``, ``return_missing``); no
+      bar on t + h without a delisting refuses it (``no_bar_at_maturity``: the window's
+      end is not priced). Its excess form subtracts ∑ ρ over the window's sessions.
+    - **Variance**: RV = ∑ x² over the valid one-session returns up to e, those sessions
+      covered; refused (``gap_in_window``) when covered sessions are fewer than
+      ⌈``target_min_coverage`` · h⌉.
+    - **A delisting in the window** (the last bar in [t, t + h)): common stock takes
+      fu's imputed return R as one more return, r = ln(1 + R), whatever its landing
+      session, and nothing follows; its excess x = r − ∑ ρ over the sessions after the
+      last bar, and x² stands for those sessions, which count as covered. Until fu's
+      return is loaded the target is **pending** (``delisting_return_not_loaded``),
+      unless both measures are refused anyway. A fund or ETF gets zero after its last
+      bar, those sessions covered with x = 0. Any other type is refused
+      (``not_covered_by_fu``).
+
+    A request whose two measures are both refused writes no row; it is counted.
+    """
+    cal = list(sessions)
+    rows: dict[str, list[Any]] = {
+        k: []
+        for k in (
+            *Targets.ARTIFACT_COLUMNS,
+            "realized_excess_log_return",
+            "n_covered",
+        )
+    }
+    pending_rows: dict[str, list[Any]] = {
+        k: []
+        for k in ("security_id", "origin_date", "horizon_sessions", "delisting_date", "reason")
+    }
+    refusal_rows: dict[str, list[Any]] = {
+        k: [] for k in ("security_id", "origin_date", "horizon_sessions", "measure", "reason")
+    }
+    covered_out: dict[tuple[int, date, int], BoolArray] = {}
+    position = {d: i for i, d in enumerate(cal)}
+
+    def refuse(sid: int, origin: date, h: int, measure: str, reason: TargetRefusal) -> None:
+        refusal_rows["security_id"].append(sid)
+        refusal_rows["origin_date"].append(origin)
+        refusal_rows["horizon_sessions"].append(h)
+        refusal_rows["measure"].append(measure)
+        refusal_rows["reason"].append(str(reason))
+
+    if len(set(requests)) != len(requests):
+        raise InputError("realized targets: a (security, origin, horizon) is requested twice")
+    for sid, origin, h in sorted(requests):
+        if sid not in inputs:
+            raise InputError(f"realized targets: no inputs for security {sid}", security_id=sid)
+        m = maturity(cal, origin, h, as_of)
+        i = m - h
+        inp = inputs[sid]
+        ret = inp.returns
+        dl = inp.delisting
+        last = None if dl is None else position.get(dl.last_bar)
+        if dl is not None and last is None and cal[i] <= dl.last_bar < cal[m]:
+            raise InputError(
+                f"security {sid}'s last bar {dl.last_bar} is not an XNYS session read",
+                security_id=sid,
+            )
+        delisted_in_window = dl is not None and last is not None and i <= last < m
+        e = last if delisted_in_window and last is not None else m
+        window = slice(i + 1, e + 1)
+        after = slice(e + 1, m + 1)  # sessions after the last bar, in the window
+
+        # The cumulative return over the bars up to e.
+        ret_reason: TargetRefusal | None = None
+        bars = inp.has_bar[window]
+        if np.any(ret.screened[window]):
+            ret_reason = TargetRefusal.SCREENED_RETURN
+        elif np.any(bars & np.isnan(ret.r[window])):
+            ret_reason = TargetRefusal.RETURN_MISSING
+        elif not delisted_in_window and not inp.has_bar[m]:
+            ret_reason = TargetRefusal.NO_BAR_AT_MATURITY
+        total = float(np.sum(ret.r[window][bars])) if ret_reason is None else math.nan
+
+        # The variance over the valid one-session returns up to e.
+        valid = ret.valid[window]
+        x = ret.x[window]
+        covered = np.zeros(h, dtype=bool)
+        covered[: e - i] = valid
+        rv = float(np.sum(x[valid] ** 2))
+
+        pending = False
+        source_run: str | None = None
+        tail_rho = rho[after]
+        if delisted_in_window and dl is not None:
+            if dl.closes_at_nav:
+                covered[e - i :] = True  # zero after the last bar: x = 0 there
+            elif dl.fu_covers:
+                if dl.imputed_return is None:
+                    pending = True
+                    covered[e - i :] = True  # as they will be once the return is loaded
+                else:
+                    if dl.imputed_return <= -1.0:
+                        raise InputError(
+                            f"security {sid}: fu's imputed delisting return "
+                            f"{dl.imputed_return} is at or below -1",
+                            security_id=sid,
+                        )
+                    r_imp = math.log1p(dl.imputed_return)
+                    source_run = dl.fu_run_id
+                    if ret_reason is None:
+                        total += r_imp
+                    if np.any(np.isnan(tail_rho)):
+                        pass  # x_imp unknown: its sessions stay uncovered
+                    else:
+                        x_imp = r_imp - float(np.sum(tail_rho))
+                        rv += x_imp**2
+                        covered[e - i :] = True
+            else:
+                for measure in (RETURN_MEASURE, VARIANCE_MEASURE):
+                    refuse(sid, origin, h, measure, TargetRefusal.NOT_COVERED_BY_FU)
+                continue
+        n_covered = int(covered.sum())
+        var_reason: TargetRefusal | None = None
+        if n_covered < math.ceil(config.target_min_coverage * h - 1e-9):
+            var_reason = TargetRefusal.GAP_IN_WINDOW
+
+        if ret_reason is not None and var_reason is not None:
+            refuse(sid, origin, h, RETURN_MEASURE, ret_reason)
+            refuse(sid, origin, h, VARIANCE_MEASURE, var_reason)
+            continue
+        win_rho = rho[i + 1 : m + 1]
+        excess: float | None = None
+        if pending:
+            total_v: float | None = None
+            rv_v: float | None = None
+            reason: str | None = str(PendingReason.DELISTING_RETURN_NOT_LOADED)
+            assert dl is not None
+            pending_rows["security_id"].append(sid)
+            pending_rows["origin_date"].append(origin)
+            pending_rows["horizon_sessions"].append(h)
+            pending_rows["delisting_date"].append(dl.last_bar)
+            pending_rows["reason"].append(reason)
+        else:
+            reason = None
+            total_v = None if ret_reason is not None else total
+            rv_v = None if var_reason is not None else rv
+            if ret_reason is not None:
+                refuse(sid, origin, h, RETURN_MEASURE, ret_reason)
+            if var_reason is not None:
+                refuse(sid, origin, h, VARIANCE_MEASURE, var_reason)
+            if total_v is not None and not np.any(np.isnan(win_rho)):
+                excess = total_v - float(np.sum(win_rho))
+        rows["security_id"].append(sid)
+        rows["origin_date"].append(origin)
+        rows["horizon_sessions"].append(h)
+        rows["matured_on"].append(cal[m])
+        rows["realized_log_return"].append(total_v)
+        rows["realized_variance"].append(rv_v)
+        rows["pending"].append(pending)
+        rows["pending_reason"].append(reason)
+        rows["delisting_return_source"].append(None if pending else source_run)
+        rows["realized_excess_log_return"].append(excess)
+        rows["n_covered"].append(None if pending else n_covered)
+        covered_out[(sid, origin, h)] = covered
+
+    return Targets(
+        table=pa.table(
+            {
+                "security_id": pa.array(rows["security_id"], pa.int64()),
+                "origin_date": pa.array(rows["origin_date"], pa.date32()),
+                "horizon_sessions": pa.array(rows["horizon_sessions"], pa.int32()),
+                "matured_on": pa.array(rows["matured_on"], pa.date32()),
+                "realized_log_return": pa.array(rows["realized_log_return"], pa.float64()),
+                "realized_variance": pa.array(rows["realized_variance"], pa.float64()),
+                "pending": pa.array(rows["pending"], pa.bool_()),
+                "pending_reason": pa.array(rows["pending_reason"], pa.string()),
+                "delisting_return_source": pa.array(rows["delisting_return_source"], pa.string()),
+                "realized_excess_log_return": pa.array(
+                    rows["realized_excess_log_return"], pa.float64()
+                ),
+                "n_covered": pa.array(rows["n_covered"], pa.int32()),
+            }
+        ),
+        pending=pa.table(
+            {
+                "security_id": pa.array(pending_rows["security_id"], pa.int64()),
+                "origin_date": pa.array(pending_rows["origin_date"], pa.date32()),
+                "horizon_sessions": pa.array(pending_rows["horizon_sessions"], pa.int32()),
+                "delisting_date": pa.array(pending_rows["delisting_date"], pa.date32()),
+                "reason": pa.array(pending_rows["reason"], pa.string()),
+            }
+        ),
+        refusals=pa.table(
+            {
+                "security_id": pa.array(refusal_rows["security_id"], pa.int64()),
+                "origin_date": pa.array(refusal_rows["origin_date"], pa.date32()),
+                "horizon_sessions": pa.array(refusal_rows["horizon_sessions"], pa.int32()),
+                "measure": pa.array(refusal_rows["measure"], pa.string()),
+                "reason": pa.array(refusal_rows["reason"], pa.string()),
+            }
+        ),
+        covered=covered_out,
+    )
+
+
+def realized_targets(
+    source: Source,
+    requests: Sequence[tuple[int, date, int]],
+    as_of: date,
+    config: TargetConfig = TARGETS_V1,
+    realized: RealizedConfig = REALIZED_V1,
+    universe: UniverseConfig = UNIVERSE_V1,
+    *,
+    batch_size: int = READ_BATCH_SIZE,
+) -> Targets:
+    """The realized targets of ``requests``, (security, origin, horizon), as of
+    ``as_of`` (methodology §9.1, §9.2; ADR 0003 decisions 10 and 11).
+
+    Refuses (exit 4) before reading any price if a requested target has not matured
+    as of ``as_of``. Reads the calendar to ``as_of``; the universe; the prices and
+    rates from the session before the earliest origin to the latest maturity (the
+    session before, so that a print on the origin is recognised by its reversal in
+    the window, §3.2), ``batch_size`` securities at a time; the attribute snapshots
+    and fu's imputed delisting returns for the securities with a recorded delisting.
+    Every read's lineage block is kept.
+    """
+    if not requests:
+        raise InputError("realized targets: nothing is requested")
+    first = min(o for _, o, _ in requests)
+    calendar = source.calendar(first - timedelta(days=14), as_of)
+    sessions = sorted(
+        d
+        for d, is_open in zip(
+            calendar.table["date"].to_pylist(), calendar.table["is_open"].to_pylist(), strict=True
+        )
+        if is_open
+    )
+    last_index = max(maturity(sessions, o, h, as_of) for _, o, h in requests)
+    lo = bisect.bisect_left(sessions, first)
+    if lo == 0:
+        raise InputError(f"realized targets: the calendar read has no session before {first}")
+    read = sessions[lo - 1 : last_index + 1]
+    start, end = read[0], read[-1]
+    ids = sorted({int(s) for s, _, _ in requests})
+    meta = source.universe(start, end, ids)
+    rates = source.rates(start, end)
+    lineage = [calendar.lineage, meta.lineage, rates.lineage]
+    position = {d: i for i, d in enumerate(read)}
+    rho = np.full(len(read), np.nan)
+    for d, rf in zip(
+        rates.table["date"].to_pylist(), rates.table["rf_return"].to_pylist(), strict=True
+    ):
+        k = position.get(d)
+        if k is not None and rf is not None:
+            rho[k] = math.log1p(rf)
+    delisted = sorted(
+        int(s)
+        for s, d in zip(
+            meta.table["security_id"].to_pylist(),
+            meta.table["delisted_date"].to_pylist(),
+            strict=True,
+        )
+        if d is not None
+    )
+    delistings: dict[int, Delisting] = {}
+    if delisted:
+        wanted = pa.array(delisted, pa.int64())
+        snaps = source.attribute_snapshots(start, end, delisted)
+        fu = source.delisting_returns(delisted, start, as_of)
+        lineage += [snaps.lineage, fu.lineage]
+        delistings = pending_inputs(
+            meta.table.filter(pc.is_in(meta.table["security_id"], value_set=wanted)),
+            snaps.table,
+            fu.table,
+            universe,
+        )
+    firsts = {
+        int(s): d
+        for s, d in zip(
+            meta.table["security_id"].to_pylist(),
+            meta.table["first_trade_date"].to_pylist(),
+            strict=True,
+        )
+    }
+    inputs: dict[int, TargetInputs] = {}
+    for batch in batches(ids, batch_size):
+        prices = source.prices(start, end, batch)
+        lineage.append(prices.lineage)
+        rows = per_security(
+            prices.table, ("total_return", "sessions_spanned", "close_adj"), position, "prices"
+        )
+        for sid in batch:
+            first_day = firsts.get(sid)
+            first_index = -1 if first_day is None else position.get(first_day, -1)
+            si = session_inputs(sid, len(read), rows.get(sid), None, first_index)
+            inputs[sid] = TargetInputs(
+                security_id=sid,
+                returns=classify(si, rho, realized),
+                has_bar=si.has_bar,
+                delisting=delistings.get(sid),
+            )
+    result = compute_targets(
+        sessions=read, rho=rho, inputs=inputs, requests=requests, as_of=as_of, config=config
+    )
+    result.lineage = lineage
+    return result

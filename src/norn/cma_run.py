@@ -51,6 +51,7 @@ import pyarrow.compute as pc
 from norn import cma as C
 from norn import covariance as CV
 from norn import walkforward as W
+from norn.aggregates import aggregate_code
 from norn.aggregates import names as agg_names
 from norn.artifacts import assemble as A
 from norn.artifacts import datasets as D
@@ -107,12 +108,6 @@ LIMIT_AGGREGATE_DQ = Limitation(
     "a sample variance's rows carry false: their inputs are screened by §3.2 and their "
     "members' flags are not carried.",
 )
-
-
-def aggregate_code(name: str) -> str:
-    """fafnir's code of norn's aggregate ``name`` (``forecast.aggregate_def.code``):
-    ``us_market``, ``us_size_1`` … ``us_size_5``."""
-    return f"us_{name}"
 
 
 def _source_config(config: UsCmaConfig) -> WalkForwardConfig:

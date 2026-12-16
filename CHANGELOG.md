@@ -7,6 +7,30 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-16
+
+- Realized targets at maturity and the pending rule (roadmap milestone VM-A8, issue A8-1,
+  norn#31; ADR 0003 decisions 10 and 11; ADR 0007 decisions 3 and 4; methodology §9.1,
+  §9.2). No computed value of any model changes.
+  - `norn.realized.realized_targets` builds the target of (security, origin, horizon)
+    over sessions t+1 … t+h: the cumulative log return, its excess form, and the
+    realized variance over the covered sessions, with which sessions are covered. It
+    refuses (exit 4) a target that has not matured as of the run.
+  - A window holding a delisting takes fu's imputed return and records the fu run. A
+    common stock without that return is pending, with a `pending_target` row. A fund or
+    ETF that closes gets zero after its last bar. Any other type is refused
+    (`not_covered_by_fu`). Each measure is refused on its own, and counted by measure
+    and reason (`TargetRefusal`).
+  - `norn.aggregates.target_aggregate` and `aggregate_targets`: the target aggregate
+    adds fu's return on its landing session with the member's carried weight. A window
+    with a pending member is pending (`member_pending`, `n_members_pending`), and it
+    resolves when the return is loaded.
+  - `norn.universe.pending_inputs`: each recorded delisting, with its type on the last
+    bar and fu's return where loaded.
+  - `TargetConfig` (`TARGETS_V1`, `target_min_coverage` 0.90) sits beside the realized
+    configuration, so no estimate's configuration moves. `aggregate_code` moves from
+    `norn.cma_run` to `norn.aggregates`.
+
 ## [0.26.0] - 2026-12-16
 
 - The generic evaluation layer, `norn.evaluation.generic` (roadmap milestone VM-A8,

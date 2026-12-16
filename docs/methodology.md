@@ -1184,6 +1184,40 @@ For origin t and horizon h, from sessions t+1 … t+h:
 - **Long horizons:** the realized annualized log return over Y years and the realized
   volatility from monthly returns.
 
+Made exact at A8-1 (`norn.realized.realized_targets`, `norn.aggregates.aggregate_targets`),
+where this section was silent:
+
+- *A delisting in the window* is a recorded `delisted_date` with the last bar in [t, t+h):
+  the window holds the session after it. The last bar is `panel_universe.last_trade_date`,
+  and `pending_target.delisting_date` is that bar. The type that decides the rule is the
+  one on the last bar (§4.1's rule: the snapshot in force, else `*_current`): common stock
+  is fu's, and is pending until fu's return is loaded; a fund or ETF gets zero; any other
+  type is refused (`not_covered_by_fu`). norn's read of fu (`duk factor specific`, the
+  `return_imputed` rows) cannot tell a fu run that is not loaded from one that does not
+  hold the security, so a common stock without fu's return stays pending; fafnir's
+  `forecast_pending_age` check reports the ones that wait too long (fafnir ADR 0042).
+- *fu's return for the variance:* x = ln(1 + R) − ∑ρ over the window's sessions after the
+  last bar, and x² stands for those sessions. With a NULL ρ among them they stay
+  uncovered.
+- *Each measure is refused on its own.* A security target with one measure refused
+  is written with the other, and the refused one is null and counted by measure and
+  reason. An aggregate target holds both values or neither (fafnir's `aggregate_target`).
+  A request whose measures are both refused writes no row. The return is refused
+  `screened_return` or `return_missing` when the window holds such a return (§5.1's rule
+  for a cumulative window), and `no_bar_at_maturity` when t+h has no bar and no delisting
+  is recorded: the window's end is not priced (a halt across t+h). An aggregate session
+  with no contributing member refuses the return (`no_members`).
+- *The target aggregate* puts fu's return R on fu's landing session D with the member's
+  carried weight. If the member is still carried on D, R replaces its zero return,
+  R_A + wR. If it has left, it rejoins for D alone at its carried cap MC,
+  (S R_A + MC R)/(S + MC), with S the contributing cap. A window is pending while a
+  member of its aggregate has its last bar in [t, t+h) and no return. Once the return is
+  loaded, it enters on D, whether or not D is inside that window. A member is common
+  stock, which fu covers, so ADR 0003 decision 11's refused member does not arise in
+  Phase A.
+- The return's excess form subtracts ∑ρ over the window's sessions. The artifact stores
+  the total form (`realized_log_return`); a score run uses both.
+
 ### 9.2 Maturity and the pending rule
 
 A target is built only by a `norn score` run with as-of ≥ t+h and t+h loaded (invariant 9;
