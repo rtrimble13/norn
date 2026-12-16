@@ -1313,7 +1313,7 @@ Made exact at A8-3 (`norn.evaluation.model`), where §9.3–§9.7 left the store
 - *A cell* is series × horizon × level × entity (null when pooled over securities) ×
   slice × month of origin × provenance. The slices built so far are `all`,
   `input_clean` / `input_flagged`, and `fallback_without` / `fallback_with`. Regime,
-  size and liquidity (above) come with the promotion report (A8-5). Provenance is the
+  size and liquidity (above) come later (A8-6, norn#88). Provenance is the
   forecast's, `live` or `backfilled`. Every row states `n` (the pairs its value uses),
   `n_pending` and `n_refused` (the cell's forecasts whose target is pending or refused
   for that measure), `n_flagged_input` (among the `n`) and `complete_through` (the
@@ -1343,6 +1343,19 @@ model beats its baseline when R²_OS > 0 and Clark–West p < 0.05, with (3)–(
 error. Covariance and CMAs are reported, not tested (ADR 0003). The owner decides at G3
 and G6; the rule is evidence, not a switch. These numbers are evaluation configuration,
 outside the model hash.
+
+Made exact at A8-5 (`norn report`, `norn.report`): the report tests the whole period, not
+a pool of the monthly rows: the losses are recomputed from the runs month by month, and
+for each challenger cell (series × horizon × level × entity × slice × provenance) the
+per-origin mean differences d̄_t of L_Q′ over the forecasts both scored are kept, so the
+test runs once over every origin of the period, with ℓ = max(ℓ_min, ⌊4(T/100)^{2/9}⌋).
+Over the same pairs the difference of mean L_Q′ is the difference of mean QLIKE (L_Q −
+L_Q′ is a function of RV alone), so condition (1) reads L_Q′, which exists at RV = 0 too.
+A verdict is `beats` (conditions 1 and 2), `does_not_beat`, or `not_testable` (fewer
+than two origins, ℓ ≥ T, or d̄_t that does not vary, as for fallback rows served from the
+benchmark's state). Conditions (3) and (4) wait on the regime × size slices (A8-6), and
+until then the report states that it does not say whether any challenger meets the rule.
+`promote_alpha` is the report's `--alpha`, recorded in it.
 
 ## 10. Model-fit diagnostics
 

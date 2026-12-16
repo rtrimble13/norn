@@ -8,11 +8,12 @@ follows ``norn.errors.ExitCode``.
 
 Built: ``norn --version`` (VM-A1), ``norn registry export`` (A6-6), ``norn
 compute`` (A6-3), ``norn backfill`` (A6-4), ``norn run reproduce`` (A6-5), the
-lifecycle commands ``norn series add|retire`` and ``norn model new|publish`` (A6-7), and
-``norn score`` and ``norn diagnose`` (A8-4): every command of ADR 0009. A command not
-built yet would be listed in :data:`PLANNED_COMMANDS` and report the milestone and issue
-that deliver it with exit status 1; none pretends to work. A command's flags are defined
-with the command, in its milestone.
+lifecycle commands ``norn series add|retire`` and ``norn model new|publish`` (A6-7),
+``norn score`` and ``norn diagnose`` (A8-4), and ``norn report`` (A8-5): every command
+of ADR 0009 and its A8-5 amendment. A command not built yet would be listed in
+:data:`PLANNED_COMMANDS` and report the milestone and issue that deliver it with exit
+status 1; none pretends to work. A command's flags are defined with the command, in its
+milestone.
 """
 
 from __future__ import annotations
@@ -513,6 +514,31 @@ def _score(args: argparse.Namespace) -> Result:
     return result.summary()
 
 
+def _report(args: argparse.Namespace) -> Result:
+    from norn import report, run, scoring
+    from norn.errors import UsageError
+
+    months = None
+    if args.months_from is not None or args.months_to is not None:
+        if args.months_from is None or args.months_to is None:
+            raise UsageError("--from and --to go together")
+        months = (args.months_from, args.months_to)
+    result = report.report(
+        args.artifact,
+        args.as_of,
+        run.SourceSpec(dsn=args.dsn, fixture=args.fixture),
+        args.out,
+        git_sha=_sha() if args.allow_dirty else _clean_sha(),
+        models=_model_files(args.model_file),
+        provenance_of=None if args.provenance is None else scoring.load_provenance(args.provenance),
+        months=months,
+        alpha=args.alpha,
+        batch_size=args.batch_size,
+        dry_run=args.dry_run,
+    )
+    return result.summary()
+
+
 def _clean_sha() -> str:
     from norn.artifacts.manifest import git_commit
 
@@ -615,6 +641,52 @@ def _add_score(top: Any) -> None:
     diag.set_defaults(handler=_diagnose, name="diagnose", planned=False)
 
 
+def _add_report(top: Any) -> None:
+    from norn.data import READ_BATCH_SIZE
+    from norn.report import DEFAULT_ALPHA
+
+    sub = top.add_parser(
+        "report",
+        help="Write the evaluation report a promotion rests on: each challenger against its "
+        "benchmark over a period",
+    )
+    sub.add_argument("--as-of", dest="as_of", type=_date, required=True, metavar="D")
+    sub.add_argument(
+        "--artifact", type=Path, action="append", required=True, metavar="DIR",
+        help="a run of the model version; repeated (every run of the months reported, and "
+        "the runs whose refits their rows use)",
+    )  # fmt: skip
+    reads = sub.add_mutually_exclusive_group(required=True)
+    reads.add_argument("--dsn", help="the warehouse, read through duk")
+    reads.add_argument("--fixture", type=Path, metavar="DIR", help="a fixture's Parquet reads")
+    sub.add_argument("--out", type=Path, required=True, metavar="DIR", help="where reports go")
+    sub.add_argument(
+        "--from", dest="months_from", type=_month, metavar="YYYY-MM", help="first month of origin"
+    )
+    sub.add_argument(
+        "--to", dest="months_to", type=_month, metavar="YYYY-MM", help="last month of origin"
+    )
+    sub.add_argument(
+        "--provenance", type=Path, metavar="F",
+        help="fafnir's provenance of each run, {run_id: live|backfilled} (default: each "
+        "manifest's claim)",
+    )  # fmt: skip
+    sub.add_argument(
+        "--alpha", type=float, default=DEFAULT_ALPHA,
+        help=f"the one-sided test's level, promote_alpha (default {DEFAULT_ALPHA})",
+    )  # fmt: skip
+    sub.add_argument(
+        "--model-file", type=Path, action="append", default=[], metavar="F",
+        help="the model file of a version norn model new made; repeated",
+    )  # fmt: skip
+    sub.add_argument(
+        "--allow-dirty", action="store_true", help="research only: an uncommitted checkout"
+    )
+    sub.add_argument("--dry-run", action="store_true", help="compute and print; write nothing")
+    sub.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE, help="securities per batch")
+    sub.set_defaults(handler=_report, name="report", planned=False)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="norn",
@@ -656,6 +728,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_compute(top)
     _add_backfill(top)
     _add_score(top)
+    _add_report(top)
     _add_reproduce(group("run"))
     _add_lifecycle(group("series"), group("model"))
     export = group("registry").add_parser(

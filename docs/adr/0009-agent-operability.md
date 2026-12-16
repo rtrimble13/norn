@@ -112,3 +112,12 @@ skills live in norn.
 - **A long-running service.** Nothing needs one.
 - **Different exit codes from fu's.** The nightly scripts and the agents read both
   tools; one table is easier to keep right.
+
+## Amendment (2026-12-16): `norn report` (A8-5)
+
+`norn report` joins the commands of decision 1: the evaluation report a promotion rests
+on (ADR 0007's A8-5 amendment). It takes `--as-of`, `--artifact` (repeated), `--fixture`
+or `--dsn`, `--out`, `--from`/`--to`, `--provenance`, `--alpha`, `--model-file`,
+`--dry-run` and `--allow-dirty`, and prints `report_id`, `report` (the path of
+`report.json`), `written` (`written`, `written_before` or `dry_run`) and `verdicts`. It
+takes no `--run-type` and no `--state-dir`: a report is not a run and keeps no state.

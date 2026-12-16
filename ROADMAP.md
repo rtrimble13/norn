@@ -735,16 +735,28 @@ backfilled; fafnir loads a fixture score artifact.
   - [x] `norn diagnose` exits 5 on any breach and lists breaches in JSON; `--diagnostics FILE` re-judges without changing the artifact
   - [x] `norn score` is idempotent for the same as-of
   - [x] first thresholds written, marked for review at G3
-- Status: built (0.30.0). Scored: daily-origin variance up to 63 sessions (HAR 1, 5, 21) and one-session VaR. Left for A8-5 or later and stated as the `scoring_partial` limitation: horizons above 63 and HAR's month-end horizons, ten-day VaR, ES, aggregates, returns and CMAs, regime, size and liquidity slices. Compute runs do not yet store their fit diagnostics; `norn diagnose` derives them from `security_param` without the residual tests.
+- Status: built (0.30.0). Scored: daily-origin variance up to 63 sessions (HAR 1, 5, 21) and one-session VaR. Left for A8-6 (norn#88) and stated as the `scoring_partial` limitation: horizons above 63 and HAR's month-end horizons, ten-day VaR, ES, aggregates, returns and CMAs, regime, size and liquidity slices. Compute runs do not yet store their fit diagnostics; `norn diagnose` derives them from `security_param` without the residual tests.
 
 **A8-5 — The evaluation report for promotion** ([norn#35](https://github.com/rtrimble13/norn/issues/35))
 - Labels: `op-forecasts`, `milestone:VM-A8`
 - Goal: the evidence a model version is published on, reproducible from stored runs.
 - RV-IDs: RV3. ADRs: 0003, 0007. Blocked by: A8-3.
 - Acceptance:
-  - [ ] each challenger against its benchmark per level and horizon: QLIKE, Diebold–Mariano with HAC lags ≥ h − 1, with and without fallback rows, live and backfilled apart
-  - [ ] the long-horizon and CMA track records, explicitly without significance claims
-  - [ ] names the model version, origins, runs and pending count it rests on
+  - [x] each challenger against its benchmark per level and horizon: QLIKE, Diebold–Mariano with HAC lags ≥ h − 1, with and without fallback rows, live and backfilled apart
+  - [x] the long-horizon and CMA track records, explicitly without significance claims (stated as not scored yet, each horizon named; their scoring is A8-6)
+  - [x] names the model version, origins, runs and pending count it rests on
+- Status: built (0.31.0). `norn report` recomputes the losses from the runs month by month and tests the whole period: per challenger, horizon, level, slice and provenance, the mean QLIKE′ of each, one-sided DM with ℓ ≥ h − 1, and a verdict at `promote_alpha`. `beats` is §9.8's conditions (1) and (2) only; (3) and (4) need the regime × size slices (A8-6), so the report never states that the rule is met. The report is a directory `<report_id>/` of `report.json` and `report.md`, its id the hash of its content, no wall-clock in it.
+
+**A8-6 — Score the rest** ([norn#88](https://github.com/rtrimble13/norn/issues/88))
+- Labels: `op-forecasts`, `milestone:VM-A8`
+- Goal: everything a score run and the evaluation report do not cover yet, so that a promotion rests on the whole rule.
+- RV-IDs: RV3. ADRs: 0003, 0007. Blocked by: A8-5.
+- Acceptance:
+  - [ ] the regime, size and liquidity slices (§9.7) in the accuracy rows and the report; §9.8's conditions (3) and (4) evaluated, so the report can state which challengers meet the rule
+  - [ ] horizons above 63 sessions and HAR's month-end horizons scored from the month-end state, reported without significance claims (§9.6)
+  - [ ] the ten-day VaR and ES backtests
+  - [ ] aggregates scored, with a pending member's aggregate pending
+  - [ ] the returns family (out-of-sample R², Clark–West) and the CMA track record on rolling month-end vintages, without significance claims
 
 ### VM-A11 — Backfill (norn's part)
 
