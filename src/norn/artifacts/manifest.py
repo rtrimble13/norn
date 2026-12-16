@@ -168,6 +168,11 @@ class Counts:
         }
 
 
+#: What a score run is for: the forecasts that matured, or targets left pending whose
+#: delisting return is now loaded (fafnir ADR 0040 §8).
+PURPOSES = ("score", "rescore_pending")
+
+
 @dataclass(frozen=True)
 class RunInfo:
     """Everything a manifest says about a run apart from its files and counts."""
@@ -184,8 +189,13 @@ class RunInfo:
     inputs: Sequence[Mapping[str, Any]]
     flag_bits: Sequence[FlagBit] = ()
     limitations: Sequence[Limitation] = ()
+    #: A score run's purpose (``score`` or ``rescore_pending``); None for a compute run
+    #: (forecast contract 1, amendment of 2026-12-16).
+    purpose: str | None = None
 
     def __post_init__(self) -> None:
+        if self.purpose not in (None, *PURPOSES):
+            raise ValueError(f"a run's purpose is one of {PURPOSES} or none: {self.purpose!r}")
         if str(uuid.UUID(self.run_id)) != self.run_id:
             raise ValueError(f"run id {self.run_id!r} is not a UUID in canonical form")
         provenance(self.run_type)
@@ -242,5 +252,7 @@ def build_manifest(
         ],
         "limitations": [{"code": x.code, "text": x.text} for x in run.limitations],
     }
+    if run.purpose is not None:
+        manifest["purpose"] = run.purpose
     validate_manifest(manifest)
     return manifest

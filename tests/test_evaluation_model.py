@@ -240,11 +240,13 @@ SESSIONS = [D(2024, 3, d) for d in (4, 5, 6, 7, 8, 11, 12, 13, 14, 15)]
 
 
 def test_var_hits_kupiec_and_christoffersen() -> None:
-    # The market, VaR 0.02 at a = 0.05 on ten consecutive sessions; r_{t+1} below −0.02 on
-    # origins 3, 4 and 5 (a cluster): hits (0,0,1,1,1,0,0,0,0,0), generic's example.
+    # The market, VaR 0.02 about the risk-free return at a = 0.05 on ten consecutive
+    # sessions; the excess return x_{t+1} below −0.02 on origins 3, 4 and 5 (a cluster):
+    # hits (0,0,1,1,1,0,0,0,0,0), generic's example. The total return carries ρ = 10⁻⁴
+    # on top of x; the hit reads x.
     returns = [0.0, 0.01, -0.03, -0.05, -0.021, 0.0, 0.01, 0.0, 0.0, 0.005]
     lookup = {
-        ("aggregate", "us_market", None, o, 1): Target(o, False, r, 0.0, YES)
+        ("aggregate", "us_market", None, o, 1): Target(o, False, r + 1e-4, 0.0, YES, r)
         for o, r in zip(SESSIONS, returns, strict=True)
     }
     rows = [

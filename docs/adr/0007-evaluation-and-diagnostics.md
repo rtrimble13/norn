@@ -126,3 +126,33 @@ A score that skips delistings is survivorship-biased.
   that are cheap to recompute from the stored targets.
 - **Thresholds in the model hash.** Every threshold change would be a full-history
   recomputation.
+
+## Amendment (2026-12-16): the first thresholds and the score run (A8-4)
+
+- **Version 1** (`norn.evaluation.model.DIAGNOSTICS_V1`), to be reviewed on the pilot
+  at G3 (A11-1). Fit, per series × refit date over the level's fits:
+  `nonconverged_share` above 0.05; `fallback_share`, `persistence_capped_share` and
+  `ljung_box_sq_10_reject_share` above 0.25. Output, per series over the run's state
+  rows with a value: `fallback_share` above 0.25. Evaluation, per series × horizon ×
+  provenance over a score run's forecasts: `pending_share` above 0.02, `refused_share`
+  above 0.10, `mz_beta_gap` = |β − 1| above 0.5, and `kupiec_p_95|99` and
+  `christoffersen_p_95|99` below 0.01. The configuration also carries the fit
+  diagnostics' own numbers (`FitDiagnosticsConfig`).
+- **Where it is recorded.** Decision 7's "`norn_diagnostics` input" is the manifest's
+  `diagnostics` block, which the contract has for it: the configuration whole and its
+  hash. An input entry would need a `duk` lineage block, which a configuration does not
+  have.
+- **Names.** The `diagnostic` dataset has no horizon and no provenance column
+  (fafnir's layout), so an evaluation row is named `<statistic>_h<h>_<provenance>`, and
+  a threshold is set on the statistic. Decision 10's `horizon` lives in the name.
+- **Judging.** A statistic with no threshold has `threshold` null and `breached` false;
+  a null value is never breached. `norn diagnose` judges under the configuration the run
+  recorded, under version 1 when it recorded none, or under `--diagnostics FILE`.
+- **What a score run writes.** The contract keeps accuracy out of a realized-set run, so
+  a score run writes two kinds of artifact: the targets and the pending register as a
+  realized-set run, and per model its accuracy and judged evaluation rows. A month of
+  origin is scored whole or refused, since fafnir replaces accuracy rows by key. The
+  runs scored are named as `norn_run` inputs, and both artifacts state their `purpose`,
+  `score` or `rescore_pending` (forecast contract 1, amendment of 2026-12-16, approved
+  by the owner).
+

@@ -201,12 +201,13 @@ def derive_run_id(
     state: Mapping[str, Any] | None,
     diagnostics: Mapping[str, Any],
     inputs: Sequence[Mapping[str, Any]],
+    purpose: str | None = None,
 ) -> str:
     """The run id: a uuid5 of everything that determines the output (ADR 0006 decision
     9). The model's hash, name and version; the run type and origins; the code block;
     the starting state; the diagnostics configuration's hash; every read's lineage but
-    the time it was read and its arguments, once each, in order. Times and the host are
-    not in it.
+    the time it was read and its arguments, once each, in order; a score run's purpose.
+    Times and the host are not in it.
 
     A read's arguments (its dates and securities) follow from what the id holds: the
     model's configuration, the dates and the state of the data. What they add is how
@@ -222,6 +223,8 @@ def derive_run_id(
         "diagnostics": diagnostics_block(diagnostics)["config_hash"],
         "inputs": sorted({canonical_json(identity(b)) for b in inputs}),
     }
+    if purpose is not None:  # a score run's (A8-4); a compute run's id is as before
+        parts["purpose"] = purpose
     return str(uuid.uuid5(RUN_NAMESPACE, canonical_json(parts)))
 
 

@@ -44,7 +44,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 # then update these checksums, the code that reads the changed fields, and CHANGELOG.md.
 VENDORED_SHA256 = {
     "forecast-manifest.schema.json": (
-        "4b84a8ee899ff92aeddd7022ecd597a1a5ee4fa8f4faea47814f9558d9c14099"
+        "169e216d344888942019e2aa245e4303c9225e685e5aaa2eba677d569b6f9e8e"
     ),
     "forecast-registry.schema.json": (
         "cece04b9a5f58a945483ac043c3e7d909d4e37a69cf291e8667e02ea2fd71eed"

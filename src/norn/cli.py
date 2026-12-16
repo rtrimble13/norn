@@ -7,12 +7,12 @@ command, a command prints exactly one JSON object to stdout: the envelope
 follows ``norn.errors.ExitCode``.
 
 Built: ``norn --version`` (VM-A1), ``norn registry export`` (A6-6), ``norn
-compute`` (A6-3), ``norn backfill`` (A6-4), ``norn run reproduce`` (A6-5) and the
-lifecycle commands ``norn series add|retire`` and ``norn model new|publish`` (A6-7). Every other
-command of ADR 0009 exists so the interface is fixed for fafnir's
-``scripts/forecast_update.sh``, and reports the milestone and issue that deliver it
-with exit status 1; none of them pretends to work. A command's flags are defined with
-the command, in its milestone.
+compute`` (A6-3), ``norn backfill`` (A6-4), ``norn run reproduce`` (A6-5), the
+lifecycle commands ``norn series add|retire`` and ``norn model new|publish`` (A6-7), and
+``norn score`` and ``norn diagnose`` (A8-4): every command of ADR 0009. A command not
+built yet would be listed in :data:`PLANNED_COMMANDS` and report the milestone and issue
+that deliver it with exit status 1; none pretends to work. A command's flags are defined
+with the command, in its milestone.
 """
 
 from __future__ import annotations
@@ -40,10 +40,7 @@ Handler = Callable[[argparse.Namespace], Result]
 ENVELOPE = ("command", "norn_version", "status", "error")
 
 #: The commands of ADR 0009 not built yet: (path, milestone, issue, what it will do).
-PLANNED_COMMANDS: tuple[tuple[tuple[str, ...], str, int, str], ...] = (
-    (("score",), "VM-A8", 34, "Build matured targets, apply the pending rule, write accuracy"),
-    (("diagnose",), "VM-A8", 34, "Report a run's diagnostics (exit 5 on a breach)"),
-)
+PLANNED_COMMANDS: tuple[tuple[tuple[str, ...], str, int, str], ...] = ()
 
 GROUP_HELP = {
     "run": "Runs",
@@ -482,6 +479,142 @@ def _add_compute(top: Any) -> None:
     sub.set_defaults(handler=_compute, name="compute", planned=False)
 
 
+def _model_files(paths: Sequence[Path]) -> dict[str, ModelVersion]:
+    from norn.library import load_model_file
+
+    models = [load_model_file(p) for p in paths]
+    return {m.spec: m for m in models}
+
+
+def _score(args: argparse.Namespace) -> Result:
+    from norn import run, scoring
+
+    months = None
+    if args.months_from is not None or args.months_to is not None:
+        if args.months_from is None or args.months_to is None:
+            from norn.errors import UsageError
+
+            raise UsageError("--from and --to go together")
+        months = (args.months_from, args.months_to)
+    result = scoring.score(
+        args.artifact,
+        args.as_of,
+        run.SourceSpec(dsn=args.dsn, fixture=args.fixture),
+        args.out,
+        args.run_type,
+        git_sha=_sha() if args.allow_dirty else _clean_sha(),
+        models=_model_files(args.model_file),
+        provenance_of=None if args.provenance is None else scoring.load_provenance(args.provenance),
+        months=months,
+        config=_diagnostics(args.diagnostics),
+        batch_size=args.batch_size,
+        purpose="rescore_pending" if args.rescore_pending else "score",
+    )
+    return result.summary()
+
+
+def _clean_sha() -> str:
+    from norn.artifacts.manifest import git_commit
+
+    return git_commit(allow_dirty=False)
+
+
+def _diagnostics(path: Path | None) -> Any:
+    from norn import scoring
+    from norn.evaluation.model import DIAGNOSTICS_V1
+
+    return DIAGNOSTICS_V1 if path is None else scoring.load_diagnostics(path)
+
+
+def _diagnose(args: argparse.Namespace) -> Result:
+    from norn import scoring
+
+    diagnosis = scoring.diagnose(
+        args.artifact,
+        config=None if args.diagnostics is None else scoring.load_diagnostics(args.diagnostics),
+        models=_model_files(args.model_file),
+    )
+    return scoring.check(diagnosis)
+
+
+def _month(text: str) -> date:
+    try:
+        return date.fromisoformat(f"{text}-01")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a month (YYYY-MM)") from exc
+
+
+def _add_score(top: Any) -> None:
+    from norn.data import READ_BATCH_SIZE
+
+    sub = top.add_parser(
+        "score",
+        help="Build matured targets, apply the pending rule, write accuracy and judge it",
+    )
+    sub.add_argument("--as-of", dest="as_of", type=_date, required=True, metavar="D")
+    sub.add_argument(
+        "--artifact",
+        type=Path,
+        action="append",
+        required=True,
+        metavar="DIR",
+        help="a volatility run's artifact directory; repeated (every run of the months scored, "
+        "and the runs whose refits their rows use)",
+    )
+    reads = sub.add_mutually_exclusive_group(required=True)
+    reads.add_argument("--dsn", help="the warehouse, read through duk")
+    reads.add_argument("--fixture", type=Path, metavar="DIR", help="a fixture's Parquet reads")
+    sub.add_argument("--out", type=Path, required=True, metavar="DIR", help="where artifacts go")
+    sub.add_argument("--run-type", choices=("daily", "backfill", "research"), required=True)
+    sub.add_argument(
+        "--from", dest="months_from", type=_month, metavar="YYYY-MM", help="first month of origin"
+    )
+    sub.add_argument(
+        "--to", dest="months_to", type=_month, metavar="YYYY-MM", help="last month of origin"
+    )
+    sub.add_argument(
+        "--provenance",
+        type=Path,
+        metavar="F",
+        help="fafnir's provenance of each run, {run_id: live|backfilled} (default: each "
+        "manifest's claim)",
+    )
+    sub.add_argument(
+        "--diagnostics", type=Path, metavar="F", help="a diagnostics configuration (default v1)"
+    )
+    sub.add_argument(
+        "--rescore-pending",
+        action="store_true",
+        help="the run rescores pending targets whose delisting return is now loaded "
+        "(manifest purpose rescore_pending)",
+    )
+    sub.add_argument(
+        "--model-file", type=Path, action="append", default=[], metavar="F",
+        help="the model file of a version norn model new made; repeated",
+    )  # fmt: skip
+    sub.add_argument(
+        "--allow-dirty", action="store_true", help="research only: an uncommitted checkout"
+    )
+    sub.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE, help="securities per batch")
+    sub.set_defaults(handler=_score, name="score", planned=False)
+
+    diag = top.add_parser(
+        "diagnose", help="Judge a run's diagnostics against thresholds (exit 5 on a breach)"
+    )
+    diag.add_argument("artifact", type=Path, help="the run's artifact directory")
+    diag.add_argument(
+        "--diagnostics",
+        type=Path,
+        metavar="F",
+        help="re-judge under this configuration (the artifact is not changed)",
+    )
+    diag.add_argument(
+        "--model-file", type=Path, action="append", default=[], metavar="F",
+        help="the model file of a version norn model new made; repeated",
+    )  # fmt: skip
+    diag.set_defaults(handler=_diagnose, name="diagnose", planned=False)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="norn",
@@ -522,6 +655,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     _add_compute(top)
     _add_backfill(top)
+    _add_score(top)
     _add_reproduce(group("run"))
     _add_lifecycle(group("series"), group("model"))
     export = group("registry").add_parser(

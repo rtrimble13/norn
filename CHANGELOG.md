@@ -7,6 +7,41 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-16
+
+- `norn score` and `norn diagnose`, and the diagnostics configuration (roadmap milestone
+  VM-A8, issue A8-4, norn#34; ADR 0007 decisions 4, 7, 8 and 10; ADR 0009).
+  - `norn.evaluation.model.DiagnosticsConfig` version 1 (`DIAGNOSTICS_V1`): the first
+    thresholds, to be reviewed on the pilot at G3. Fit: `nonconverged_share` above
+    0.05, `fallback_share`, `persistence_capped_share` and
+    `ljung_box_sq_10_reject_share` above 0.25. Output: `fallback_share` above 0.25.
+    Evaluation: `pending_share` above 0.02, `refused_share` above 0.10, `mz_beta_gap`
+    (|β − 1|) above 0.5, and Kupiec's and Christoffersen's p-values at 95% and 99% below
+    0.01. It sits outside every model hash; a score run records it whole in the
+    manifest's `diagnostics` block, and its hash is in the run id. `judge` adds
+    `threshold` (null where a statistic has none) and `breached` (never null) to
+    `diagnostic` rows.
+  - `norn score --as-of D --artifact DIR ... --run-type T --out DIR` scores volatility
+    runs' forecasts at daily origins: EWMA, GARCH-t and GJR-skew-t at 1, 5, 10, 21 and
+    63 sessions (the term structure from the refit each row names), HAR at 1, 5 and 21,
+    and one-session VaR at 95% and 99%. It writes the matured targets and the pending
+    register as a realized-set artifact, and per model an artifact of accuracy and
+    judged whole-run statistics. A month of origin is scored whole or refused; a
+    target that has not matured is left and counted, never read. The same as-of over
+    the same runs and data gives the same runs, written once. `--provenance F` takes
+    fafnir's provenance of each run; `--from`/`--to` bound the months.
+  - `norn diagnose DIR [--diagnostics F]` judges a run's stored diagnostic rows and,
+    for a volatility run, the fit and output statistics its own files give; it writes
+    nothing and exits 5 with the breaches listed when any threshold is breached.
+  - VaR is scored against the excess return: the hit r < −VaR with VaR about the
+    risk-free return is x < q σ (methodology §9.4, made exact).
+  - Forecast contract 1, amendment of 2026-12-16 (fafnir 3.50.0 or later; the vendored
+    schema and its checksum updated): the accuracy artifact names each run it scored as
+    a `norn_run` input (run id, manifest sha256, model, provenance), and every score
+    artifact states its `purpose`, `score` or, with `--rescore-pending`,
+    `rescore_pending`. The purpose is in a score run's id; a compute run's id is
+    unchanged.
+
 ## [0.29.0] - 2026-12-16
 
 - Fit diagnostics (roadmap milestone VM-A8, issue A8-3, norn#33; ADR 0007 decision 2;
