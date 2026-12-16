@@ -20,7 +20,6 @@ ROOT = Path(norn.__file__).parent
 
 #: The module layout of CLAUDE.md ("Where things go"), every module planned until built.
 STUB_MODULES = [
-    "norn.evaluation.generic",
     "norn.evaluation.model",
 ]
 

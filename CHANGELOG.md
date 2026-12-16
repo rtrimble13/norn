@@ -7,6 +7,24 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-16
+
+- The generic evaluation layer, `norn.evaluation.generic` (roadmap milestone VM-A8,
+  issue A8-2, norn#32; ADR 0007; methodology §9.3–§9.5). Arrays in, statistics out; it
+  imports nothing else from norn. No computed value of any model changes.
+  - Losses: QLIKE, its comparison form L_Q′ (which exists at RV = 0) and MSE.
+  - Mincer–Zarnowitz in levels or logs, with the HAC Wald test of c₀ = 0, c₁ = 1.
+  - Diebold–Mariano on loss differences, Newey–West with the Harvey–Leybourne–Newbold
+    correction and t_{T−1}; one-sided and two-sided p-values.
+  - Kupiec's proportion of failures; Christoffersen's independence and conditional
+    coverage; the Acerbi–Székely Z2 ES backtest and its p-value from draws the caller
+    simulates.
+  - Out-of-sample R² and Clark–West.
+  - Newey–West long-run variance, the HAC covariance of a regression and the lag rule
+    ℓ = max(ℓ_min, ⌊4(T/100)^{2/9}⌋). No lag count has a default.
+  - Each statistic is tested against a hand-computed example, with the arithmetic
+    written beside it (test strategy §6).
+
 ## [0.25.0] - 2026-12-15
 
 - `us_cma_v1@1`, a draft, and its run (roadmap milestone VM-A5, issue A5-3's run,
