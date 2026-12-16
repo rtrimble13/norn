@@ -391,6 +391,28 @@ REALIZED_V1 = RealizedConfig(
 )
 
 
+@dataclass(frozen=True)
+class TargetConfig:
+    """The realized targets' numbers (methodology §9.1; Appendix A, scope ``def``).
+
+    Its own configuration, beside :class:`RealizedConfig`, so that adding the targets
+    moves no estimate's configuration: a change here is a new ``definition_version``
+    of the targets (ADR 0008).
+    """
+
+    #: `target_min_coverage`: a variance target whose covered sessions are below this
+    #: share of h is refused (``gap_in_window``), counted (§9.1).
+    target_min_coverage: float
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.target_min_coverage <= 1.0:
+            raise ValueError("target_min_coverage must be in (0, 1]")
+
+
+#: Version 1 (methodology Appendix A).
+TARGETS_V1 = TargetConfig(target_min_coverage=0.90)
+
+
 # ---------------------------------------------------------------------------------------
 # HAR-RV (VM-A4: A4-8, norn#12)
 #

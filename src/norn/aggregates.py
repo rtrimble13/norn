@@ -60,25 +60,26 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Any, NoReturn
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 from numpy.typing import NDArray
 
-from norn._planned import planned
 from norn.data import READ_BATCH_SIZE, Source
-from norn.errors import InputError, ReadGated
+from norn.errors import InputError, PendingReason, ReadGated, TargetRefusal
 from norn.model import (
     AGGREGATES_V1,
     REALIZED_V1,
+    TARGETS_V1,
     UNIVERSE_V1,
     AggregatesConfig,
     RealizedConfig,
+    TargetConfig,
     UniverseConfig,
 )
-from norn.realized import Returns, aggregate_returns, classify, session_inputs
+from norn.realized import Returns, aggregate_returns, classify, maturity, session_inputs
 from norn.universe import COMMON_STOCK, Coverage, coverage
 
 FloatArray = NDArray[np.float64]
@@ -116,6 +117,12 @@ LIMITATION_SHARE_CLASS_CURRENT: dict[str, str] = {
 def bucket_name(bucket: int) -> str:
     """The aggregate name of size bucket ``bucket`` (1 is the smallest)."""
     return f"size_{bucket}"
+
+
+def aggregate_code(name: str) -> str:
+    """fafnir's code of norn's aggregate ``name`` (``forecast.aggregate_def.code``):
+    ``us_market``, ``us_size_1`` … ``us_size_5``."""
+    return f"us_{name}"
 
 
 def names(config: AggregatesConfig = AGGREGATES_V1) -> tuple[str, ...]:
@@ -888,6 +895,247 @@ def pending_delistings(delistings: pa.Table, delisting_returns: pa.Table) -> pa.
     )
 
 
-def target_aggregate() -> NoReturn:
-    """Planned: the target aggregate with fu's imputed delisting returns (VM-A8, norn#31)."""
-    planned("VM-A8", "The target aggregate, with fu's imputed delisting returns", 31)
+def _applies(name: str, bucket: int | None) -> bool:
+    """Whether a member delisting from bucket ``bucket`` is in aggregate ``name``."""
+    return name == MARKET or (bucket is not None and name == bucket_name(int(bucket)))
+
+
+def target_aggregate(aggs: Aggregates, delistings: pa.Table) -> dict[str, FloatArray]:
+    """Each aggregate's **target** simple total return on every session: the input
+    aggregate with fu's imputed delisting returns (methodology §4.3, §9.1; ADR 0003
+    decision 11).
+
+    ``delistings`` is :func:`pending_delistings`' table. A member's imputed return R
+    enters on fu's landing session D with the member's carried weight:
+
+    - still carried on D (a halted member whose delisting is not yet known): its zero
+      return is replaced, R_A ← R_A + w R;
+    - already left (its weight redistributed on ``dropped_on`` ≤ D): it rejoins on D
+      alone at its carried cap MC, R_A ← (S R_A + MC R)/(S + MC), S the contributing cap.
+
+    Several on one session combine in one sum. A pending delisting changes nothing here:
+    :func:`aggregate_targets` makes the windows it falls in pending. A landing session
+    outside the aggregates' sessions changes nothing either (no window here holds it).
+    """
+    position = {d: k for k, d in enumerate(aggs.sessions)}
+    out = {name: aggs.total_returns(name).copy() for name in _names_of(aggs)}
+    caps = {
+        name: np.array(
+            aggs.returns.filter(pc.equal(aggs.returns["aggregate"], name))[
+                "contributing_cap"
+            ].to_pylist(),
+            dtype=np.float64,
+        )
+        for name in out
+    }
+    landed = [r for r in delistings.to_pylist() if not r["pending"]]
+    if not landed:
+        return out
+    wanted = pa.array(sorted({int(r["security_id"]) for r in landed}), pa.int64())
+    w = aggs.weights.filter(pc.is_in(aggs.weights["security_id"], value_set=wanted))
+    carried: dict[tuple[str, date, int], float] = {}
+    for a, d, sid, weight in zip(
+        w["aggregate"].to_pylist(),
+        w["session"].to_pylist(),
+        w["security_id"].to_pylist(),
+        w["weight"].to_pylist(),
+        strict=True,
+    ):
+        if weight is not None and not math.isnan(weight):
+            carried[(a, d, int(sid))] = float(weight)
+    add_w: dict[tuple[str, int], float] = {}  # Σ w R of carried members, per session
+    add_cap: dict[tuple[str, int], tuple[float, float]] = {}  # (Σ MC, Σ MC R) of the left
+    for r in sorted(landed, key=lambda r: (r["imputed_date"], r["security_id"])):
+        k = position.get(r["imputed_date"])
+        if k is None:
+            continue
+        value = float(r["imputed_return"])
+        for name in out:
+            if not _applies(name, r["bucket"]):
+                continue
+            weight = carried.get((name, r["imputed_date"], int(r["security_id"])))
+            if weight is not None:
+                add_w[(name, k)] = add_w.get((name, k), 0.0) + weight * value
+            else:
+                mc, mcr = add_cap.get((name, k), (0.0, 0.0))
+                cap = float(r["market_cap"])
+                add_cap[(name, k)] = (mc + cap, mcr + cap * value)
+    for (name, k), extra in add_w.items():
+        out[name][k] += extra
+    for (name, k), (mc, mcr) in add_cap.items():
+        base, s = out[name][k], caps[name][k]
+        out[name][k] = mcr / mc if math.isnan(base) or s == 0.0 else (s * base + mcr) / (s + mc)
+    return out
+
+
+def _names_of(aggs: Aggregates) -> list[str]:
+    seen: dict[str, None] = {}
+    for name in aggs.returns["aggregate"].to_pylist():
+        seen.setdefault(name, None)
+    return list(seen)
+
+
+@dataclass
+class AggregateTargets:
+    """Realized targets of aggregates for (aggregate, origin, horizon) requests
+    (methodology §9.1).
+
+    ``table``: one row per request that is scored or pending, in the
+    ``aggregate_target`` columns (``level`` ``aggregate``, ``entity_code`` fafnir's
+    code), then ``aggregate``, ``realized_excess_log_return`` and ``n_covered``, which a
+    score run uses and the artifact does not store. A scored row has both values; a
+    pending one neither. ``refusals``: one row per request and measure refused; a
+    refused request writes no row. ``covered``: per (aggregate, origin, horizon), the
+    window's covered sessions.
+    """
+
+    table: pa.Table
+    refusals: pa.Table
+    covered: dict[tuple[str, date, int], BoolArray]
+    lineage: list[dict[str, Any]] = field(default_factory=list)
+
+    ARTIFACT_COLUMNS = (
+        "level",
+        "entity_code",
+        "origin_date",
+        "horizon_sessions",
+        "matured_on",
+        "realized_log_return",
+        "realized_variance",
+        "pending",
+        "pending_reason",
+        "n_members",
+        "n_members_pending",
+    )
+
+    def artifact(self) -> pa.Table:
+        """The ``aggregate_target`` rows, as the artifact stores them (without run_id)."""
+        return self.table.select(list(self.ARTIFACT_COLUMNS))
+
+
+def aggregate_targets(
+    aggs: Aggregates,
+    delisting_returns: pa.Table,
+    requests: Sequence[tuple[str, date, int]],
+    as_of: date,
+    config: TargetConfig = TARGETS_V1,
+) -> AggregateTargets:
+    """The target aggregates' realized targets over t + 1 … t + h (methodology §4.3, §9.1;
+    ADR 0003 decisions 10 and 11).
+
+    ``aggs`` covers every window's sessions; ``delisting_returns`` is the scoring run's
+    read of fu's imputed returns for the members that left. From the target aggregate's
+    returns (:func:`target_aggregate`):
+
+    - **Return**: ∑ ln(1 + R_A) over the window; a session with no contributing member
+      refuses it (``no_members``). **Variance**: ∑ x², x = ln(1 + R_A) − ρ, over the
+      sessions with a return and a ρ, those covered; under ⌈``target_min_coverage`` · h⌉
+      covered refuses it (``gap_in_window``). A refused measure writes no row (fafnir's
+      ``aggregate_target`` holds both values or neither), counted by measure.
+    - **Pending** (``member_pending``): a member of the aggregate whose last bar is in
+      [t, t + h), the window holding the session after it, is still waiting on fu's
+      return; ``n_members_pending`` counts them. A member is common stock, which fu
+      covers, so a member is never refused (ADR 0003 decision 11's refused member does
+      not arise in Phase A). Once resolved, its return enters on fu's landing session,
+      inside the window or not.
+    - ``n_members``: the members that contributed on any session of the window.
+    """
+    joined = pending_delistings(aggs.delistings, delisting_returns)
+    series = target_aggregate(aggs, joined)
+    sessions = list(aggs.sessions)
+    pend = [r for r in joined.to_pylist() if r["pending"]]
+    contributing: dict[str, dict[int, set[int]]] = {}
+    pos = {d: k for k, d in enumerate(sessions)}
+    for a, d, sid, weight in zip(
+        aggs.weights["aggregate"].to_pylist(),
+        aggs.weights["session"].to_pylist(),
+        aggs.weights["security_id"].to_pylist(),
+        aggs.weights["weight"].to_pylist(),
+        strict=True,
+    ):
+        if weight is not None and not math.isnan(weight):
+            contributing.setdefault(a, {}).setdefault(pos[d], set()).add(int(sid))
+
+    rows: dict[str, list[Any]] = {
+        k: []
+        for k in (
+            *AggregateTargets.ARTIFACT_COLUMNS,
+            "aggregate",
+            "realized_excess_log_return",
+            "n_covered",
+        )
+    }
+    refusals: dict[str, list[Any]] = {
+        k: []
+        for k in ("level", "entity_code", "origin_date", "horizon_sessions", "measure", "reason")
+    }
+    covered_out: dict[tuple[str, date, int], BoolArray] = {}
+    if len(set(requests)) != len(requests):
+        raise InputError("aggregate targets: an (aggregate, origin, horizon) is requested twice")
+    for name, origin, h in sorted(requests):
+        if name not in series:
+            raise InputError(f"aggregate targets: no aggregate {name!r}")
+        m = maturity(sessions, origin, h, as_of)
+        i = m - h
+        values = series[name][i + 1 : m + 1]
+        rho = aggs.rho[i + 1 : m + 1]
+        with np.errstate(invalid="ignore"):
+            r = np.log1p(values)
+        x = r - rho
+        covered = ~np.isnan(x)
+        reasons: list[tuple[str, TargetRefusal]] = []
+        if np.any(np.isnan(values)):
+            reasons.append(("return", TargetRefusal.NO_MEMBERS))
+        if int(covered.sum()) < math.ceil(config.target_min_coverage * h - 1e-9):
+            reasons.append(("variance", TargetRefusal.GAP_IN_WINDOW))
+        if reasons:
+            for measure, reason in reasons:
+                refusals["level"].append("aggregate")
+                refusals["entity_code"].append(aggregate_code(name))
+                refusals["origin_date"].append(origin)
+                refusals["horizon_sessions"].append(h)
+                refusals["measure"].append(measure)
+                refusals["reason"].append(str(reason))
+            continue
+        n_pending = sum(
+            1
+            for p in pend
+            if _applies(name, p["bucket"]) and sessions[i] <= p["last_bar"] < sessions[m]
+        )
+        members: set[int] = set()
+        for k in range(i + 1, m + 1):
+            members |= contributing.get(name, {}).get(k, set())
+        pending = n_pending > 0
+        total = float(np.sum(r))
+        rows["level"].append("aggregate")
+        rows["entity_code"].append(aggregate_code(name))
+        rows["origin_date"].append(origin)
+        rows["horizon_sessions"].append(h)
+        rows["matured_on"].append(sessions[m])
+        rows["realized_log_return"].append(None if pending else total)
+        rows["realized_variance"].append(None if pending else float(np.sum(x[covered] ** 2)))
+        rows["pending"].append(pending)
+        rows["pending_reason"].append(str(PendingReason.MEMBER_PENDING) if pending else None)
+        rows["n_members"].append(len(members))
+        rows["n_members_pending"].append(n_pending)
+        rows["aggregate"].append(name)
+        rows["realized_excess_log_return"].append(None if pending else total - float(np.sum(rho)))
+        rows["n_covered"].append(None if pending else int(covered.sum()))
+        covered_out[(name, origin, h)] = covered
+    types = {
+        "origin_date": pa.date32(),
+        "matured_on": pa.date32(),
+        "horizon_sessions": pa.int32(),
+        "realized_log_return": pa.float64(),
+        "realized_variance": pa.float64(),
+        "pending": pa.bool_(),
+        "n_members": pa.int32(),
+        "n_members_pending": pa.int32(),
+        "realized_excess_log_return": pa.float64(),
+        "n_covered": pa.int32(),
+    }
+    return AggregateTargets(
+        table=pa.table({k: pa.array(v, types.get(k, pa.string())) for k, v in rows.items()}),
+        refusals=pa.table({k: pa.array(v, types.get(k, pa.string())) for k, v in refusals.items()}),
+        covered=covered_out,
+    )

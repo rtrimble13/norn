@@ -98,30 +98,6 @@ def test_norn_data_imports_duk_only_when_reading() -> None:
         assert id(node) not in top_level, name
 
 
-def test_unbuilt_universe_inputs_still_raise() -> None:
-    """The universe is built (VM-A4); the pending-input exclusion waits on VM-A8."""
-    from norn.universe import pending_inputs
-
-    with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
-        pending_inputs()
-
-
-def test_unbuilt_realized_targets_still_raise() -> None:
-    """The realized estimates are built (VM-A4); the targets wait on VM-A8."""
-    from norn.realized import realized_targets
-
-    with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
-        realized_targets()
-
-
-def test_unbuilt_target_aggregate_still_raises() -> None:
-    """The input aggregates are built (VM-A4); the target aggregate waits on VM-A8."""
-    from norn.aggregates import target_aggregate
-
-    with pytest.raises(NotImplementedError, match=r"milestone VM-A8 \(norn#\d+"):
-        target_aggregate()
-
-
 @pytest.mark.parametrize(("spec", "issue"), [("us_ret_v1@1", 21)])
 def test_unbuilt_model_names_still_raise(spec: str, issue: int) -> None:
     """ADR 0008's return model waits on VM-A5: no stand-in configuration. The return

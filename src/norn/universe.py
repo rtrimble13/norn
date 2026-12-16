@@ -47,13 +47,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from functools import cached_property
-from typing import Any, NoReturn
+from typing import Any
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from norn._planned import planned
 from norn.data import READ_BATCH_SIZE, Source, batches
 from norn.errors import InputError
 from norn.model import UNIVERSE_V1, UniverseConfig
@@ -533,6 +532,80 @@ def _covered_table(columns: dict[str, list[np.ndarray]], reqs: Sequence[str]) ->
     return pa.table(fields)
 
 
-def pending_inputs() -> NoReturn:
-    """Planned: the delisting inputs a pending target waits on (VM-A8, norn#31)."""
-    planned("VM-A8", "The delisting inputs a pending target waits on", 31)
+@dataclass(frozen=True)
+class Delisting:
+    """A security's delisting as a scoring run knows it (methodology §9.1; ADR 0003
+    decisions 10 and 11; fafnir ADR 0040 §8).
+
+    ``last_bar`` is ``panel_universe.last_trade_date``; ``instrument_type`` the type on
+    that bar, by the rule coverage applies (the snapshot in force, else ``*_current``).
+    ``imputed_*`` is fu's imputed delisting return, the first ``return_imputed`` row
+    dated after the last bar, when the read holds one, and ``fu_run_id`` the fu run it
+    came from (the target's lineage).
+    """
+
+    security_id: int
+    last_bar: date
+    delisted_date: date
+    instrument_type: str
+    imputed_date: date | None
+    imputed_return: float | None
+    fu_run_id: str | None
+
+    @property
+    def fu_covers(self) -> bool:
+        """Whether fu imputes its delisting return: common stock (fafnir ADR 0040 §8)."""
+        return self.instrument_type == COMMON_STOCK
+
+    @property
+    def closes_at_nav(self) -> bool:
+        """A fund or ETF that closes: zero after its last bar (ADR 0003 decision 11)."""
+        return self.instrument_type in (ETF, FUND)
+
+    @property
+    def pending(self) -> bool:
+        """Common stock whose imputed return is not loaded (ADR 0003 decision 10)."""
+        return self.fu_covers and self.imputed_return is None
+
+
+def pending_inputs(
+    universe: pa.Table,
+    snapshots: pa.Table,
+    delisting_returns: pa.Table,
+    config: UniverseConfig = UNIVERSE_V1,
+) -> dict[int, Delisting]:
+    """Each delisted security's :class:`Delisting`: what a target whose window holds its
+    last bar waits on (methodology §9.1).
+
+    A security is delisted when ``panel_universe`` records a ``delisted_date`` and a
+    last bar. ``delisting_returns`` is the ``delisting_returns`` read (``duk factor
+    specific``, the rows fu flags ``return_imputed``) as the scoring run makes it; a
+    row dated on or before the last bar is not a delisting return and is ignored. A
+    security with no delisting recorded is not here: a window it does not trade to the
+    end of is refused, not pending (``no_bar_at_maturity``).
+    """
+    snaps = _snapshots_by_security(snapshots)
+    imputed: dict[int, list[dict[str, Any]]] = {}
+    for r in sorted(delisting_returns.to_pylist(), key=lambda r: (r["security_id"], r["date"])):
+        if r["return_imputed"] and r["total_return"] is not None:
+            imputed.setdefault(int(r["security_id"]), []).append(r)
+    out: dict[int, Delisting] = {}
+    for row in sorted(universe.to_pylist(), key=lambda r: int(r["security_id"])):
+        sid = int(row["security_id"])
+        last, delisted = row["last_trade_date"], row["delisted_date"]
+        if delisted is None or last is None:
+            continue
+        on = np.array([0])
+        cal = np.array([last], dtype="datetime64[D]")
+        kinds, _ = _types_on(on, cal, snaps.get(sid), row, config)
+        hit = next((r for r in imputed.get(sid, []) if r["date"] > last), None)
+        out[sid] = Delisting(
+            security_id=sid,
+            last_bar=last,
+            delisted_date=delisted,
+            instrument_type=str(kinds[0]),
+            imputed_date=None if hit is None else hit["date"],
+            imputed_return=None if hit is None else float(hit["total_return"]),
+            fu_run_id=None if hit is None else str(hit["run_id"]),
+        )
+    return out
