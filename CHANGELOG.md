@@ -35,7 +35,7 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
     nothing and exits 5 with the breaches listed when any threshold is breached.
   - VaR is scored against the excess return: the hit r < −VaR with VaR about the
     risk-free return is x < q σ (methodology §9.4, made exact).
-  - Forecast contract 1, amendment of 2026-12-16 (fafnir 3.50.0 or later; the vendored
+  - Forecast contract 1, amendment of 2026-12-16 (fafnir 3.52.0 or later; the vendored
     schema and its checksum updated): the accuracy artifact names each run it scored as
     a `norn_run` input (run id, manifest sha256, model, provenance), and every score
     artifact states its `purpose`, `score` or, with `--rescore-pending`,
