@@ -17,6 +17,8 @@ VaR and ES                 :func:`kupiec`, :func:`christoffersen` (and from coun
                            :func:`christoffersen_counts`), :func:`es_z2` and
                            :func:`es_z2_pvalue` (Acerbi–Székely Z2) (§9.4)
 Returns                    :func:`oos_r2`, :func:`clark_west` (§9.5)
+Model fit                  :func:`ljung_box`, :func:`arch_lm`, :func:`engle_ng`,
+                           :func:`ks_uniform` (§10)
 Standard errors            :func:`newey_west`, :func:`hac_covariance`,
                            :func:`newey_west_lag` (§9.3)
 =========================  ===========================================================
@@ -524,4 +526,139 @@ def clark_west(
     t = float(f.mean()) / math.sqrt(omega / f.size)
     return ClarkWest(
         n=int(f.size), lags=lags, mean=float(f.mean()), statistic=t, p_value=float(stats.norm.sf(t))
+    )
+
+
+# --------------------------------------------------------------------------- model fit
+
+
+@dataclass(frozen=True, slots=True)
+class LjungBox:
+    """Q = T(T + 2) ∑_{j≤L} ρ̂_j²/(T − j) against χ²(L) (Ljung and Box 1978; §10)."""
+
+    n: int
+    lags: int
+    statistic: float
+    p_value: float
+
+
+def ljung_box(values: ArrayLike, *, lags: int) -> LjungBox:
+    """The Ljung–Box test of no autocorrelation up to ``lags`` (§10).
+
+    ρ̂_j = ∑_{t>j} u_t u_{t−j} / ∑ u_t², u = x − x̄. No correction of the degrees of
+    freedom for estimated parameters (stated in §10). ``lags`` has no default.
+    """
+    x = _vector("values", values)
+    lags = _lags(lags, x.size)
+    if lags < 1:
+        raise ValueError("the Ljung-Box test needs at least one lag")
+    u = x - x.mean()
+    denom = float(u @ u)
+    if denom == 0.0:
+        raise ValueError("the series does not vary")
+    n = u.size
+    q = 0.0
+    for j in range(1, lags + 1):
+        rho = float(u[j:] @ u[:-j]) / denom
+        q += rho * rho / (n - j)
+    q *= n * (n + 2.0)
+    return LjungBox(n=n, lags=lags, statistic=q, p_value=float(stats.chi2.sf(q, lags)))
+
+
+@dataclass(frozen=True, slots=True)
+class ArchLM:
+    """Engle's (1982) ARCH-LM: T·R² of z² on its ``lags`` lags, against χ²(lags)."""
+
+    n: int
+    lags: int
+    statistic: float
+    p_value: float
+
+
+def arch_lm(values: ArrayLike, *, lags: int) -> ArchLM:
+    """The ARCH-LM test on ``values`` (standardized residuals z): OLS of z²_t on a
+    constant and z²_{t−1} … z²_{t−L}; T is the regression's observations (§10)."""
+    z = _vector("values", values)
+    if lags < 1:
+        raise ValueError("the ARCH-LM test needs at least one lag")
+    if z.size <= 2 * lags + 1:
+        raise ValueError(f"{lags} lags need more than {2 * lags + 1} observations, got {z.size}")
+    sq = z * z
+    y = sq[lags:]
+    design = np.column_stack([np.ones(y.size)] + [sq[lags - j : -j] for j in range(1, lags + 1)])
+    beta, *_ = np.linalg.lstsq(design, y, rcond=None)
+    resid = y - design @ beta
+    sst = float(((y - y.mean()) ** 2).sum())
+    if sst == 0.0:
+        raise ValueError("the squared residuals do not vary")
+    r2 = 1.0 - float(resid @ resid) / sst
+    lm = y.size * r2
+    return ArchLM(n=int(y.size), lags=lags, statistic=lm, p_value=float(stats.chi2.sf(lm, lags)))
+
+
+@dataclass(frozen=True, slots=True)
+class EngleNg:
+    """Engle and Ng's (1993) sign and size bias tests on standardized residuals."""
+
+    n: int
+    sign_t: float
+    negative_size_t: float
+    positive_size_t: float
+    joint: float
+    joint_p: float
+
+
+def engle_ng(values: ArrayLike) -> EngleNg:
+    """OLS of z²_t on a constant, S⁻ = 1{z_{t−1} < 0}, S⁻z_{t−1} and S⁺z_{t−1} (S⁺ = 1 − S⁻)
+    (§10): the three t-statistics with OLS standard errors, and the joint test T·R²
+    against χ²(3)."""
+    z = _vector("values", values)
+    if z.size < 8:
+        raise ValueError(f"the sign-bias test needs at least 8 observations, got {z.size}")
+    y = z[1:] ** 2
+    prev = z[:-1]
+    neg = (prev < 0.0).astype(np.float64)
+    design = np.column_stack([np.ones(y.size), neg, neg * prev, (1.0 - neg) * prev])
+    xtx = design.T @ design
+    if np.linalg.matrix_rank(xtx) < 4:
+        raise ValueError("the sign-bias design is singular")
+    beta = np.linalg.solve(xtx, design.T @ y)
+    resid = y - design @ beta
+    dof = y.size - 4
+    s2 = float(resid @ resid) / dof
+    se = np.sqrt(np.diag(np.linalg.inv(xtx)) * s2)
+    t = beta / se
+    sst = float(((y - y.mean()) ** 2).sum())
+    if sst == 0.0:
+        raise ValueError("the squared residuals do not vary")
+    r2 = 1.0 - float(resid @ resid) / sst
+    joint = y.size * r2
+    return EngleNg(
+        n=int(y.size),
+        sign_t=float(t[1]),
+        negative_size_t=float(t[2]),
+        positive_size_t=float(t[3]),
+        joint=joint,
+        joint_p=float(stats.chi2.sf(joint, 3)),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class KolmogorovSmirnov:
+    """The one-sample Kolmogorov–Smirnov test of U(0, 1)."""
+
+    n: int
+    statistic: float
+    p_value: float
+
+
+def ks_uniform(values: ArrayLike) -> KolmogorovSmirnov:
+    """KS of probability integral transforms u against U(0, 1) (§9.4, §10), with SciPy's
+    exact p-value. Every u must lie in [0, 1]."""
+    u = _vector("values", values)
+    if np.any((u < 0.0) | (u > 1.0)):
+        raise ValueError("a PIT value lies outside [0, 1]")
+    res = stats.kstest(u, "uniform")
+    return KolmogorovSmirnov(
+        n=int(u.size), statistic=float(res.statistic), p_value=float(res.pvalue)
     )

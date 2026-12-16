@@ -19,7 +19,6 @@ ROOT = Path(norn.__file__).parent
 
 #: The functions still planned, by module: each raises naming its milestone.
 PLANNED_FUNCTIONS = [
-    ("norn.evaluation.model", "fit_diagnostics"),
     ("norn.evaluation.model", "diagnose"),
     ("norn.evaluation.model", "score"),
 ]

@@ -7,6 +7,21 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-16
+
+- Fit diagnostics (roadmap milestone VM-A8, issue A8-3, norn#33; ADR 0007 decision 2;
+  methodology §10). No computed value of any model changes.
+  - `norn.evaluation.generic`: `ljung_box`, `arch_lm`, `engle_ng` (sign and size bias,
+    joint χ²(3)) and `ks_uniform`.
+  - `norn.volatility.garch`: `skewt_cdf` (the closed form the quantile inverts, tested
+    against it) and `standardized_t_cdf`, for the PIT.
+  - `norn.evaluation.model.fit_diagnostics`: `diagnostic` rows, scope `fit`. Aggregate
+    fits get per-fit rows. Every series × level × refit date gets pooled rows:
+    convergence and fallback shares by reason, test rejection shares, quantiles of φ, κ
+    and ν, the `persistence_capped` share, the median refit-to-refit change in φ, and
+    HAR's negative-coefficient shares. `standardized_residuals`, `per_fit`,
+    `term_structure_gap` and `FitDiagnosticsConfig` (`FIT_DIAGNOSTICS_V1`).
+
 ## [0.28.0] - 2026-12-16
 
 - Accuracy aggregates with their denominators (roadmap milestone VM-A8, part of issue

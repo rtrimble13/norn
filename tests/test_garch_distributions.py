@@ -179,3 +179,14 @@ def test_every_accepted_skewt_reaches_its_tolerance() -> None:
 def test_a_quadrature_that_misses_its_tolerance_is_an_error() -> None:
     with pytest.raises(UnknownFitFailure, match="quadrature"):
         g._quad(lambda z: 1.0 / abs(z) ** 0.999, -1.0, 0.0, 1e-14, "planted")
+
+
+def test_skewt_cdf_inverts_the_quantile() -> None:
+    """The PIT of methodology §10 uses F, the closed form the quantile inverts."""
+    from norn.volatility.garch import skewt_cdf, skewt_quantile, standardized_t_cdf
+
+    for nu, zeta in ((5.0, -0.3), (8.0, 0.2), (30.0, 0.0)):
+        ps = np.array([0.001, 0.05, 0.3, 0.5, 0.7, 0.95, 0.999])
+        z = np.array([skewt_quantile(float(p), nu, zeta) for p in ps])
+        np.testing.assert_allclose(skewt_cdf(z, nu, zeta), ps, rtol=1e-10)
+    assert float(standardized_t_cdf(np.array([0.0]), 6.0)[0]) == 0.5

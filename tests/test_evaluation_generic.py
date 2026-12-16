@@ -314,3 +314,61 @@ def test_inputs_are_refused_not_coerced() -> None:
         g.mse([[1.0]], [[1.0]])
     with pytest.raises(ValueError, match="empty"):
         g.newey_west([], lags=0)
+
+
+# --------------------------------------------------------------------------- model fit
+
+
+def test_ljung_box() -> None:
+    # x = (1, 2, 3, 4): u = (−1.5, −0.5, 0.5, 1.5), ∑u² = 5.
+    # ρ̂₁ = (0.75 − 0.25 + 0.75)/5 = 0.25; ρ̂₂ = (−0.75 − 0.75)/5 = −0.3.
+    # L = 1: Q = 4·6·(0.0625/3) = 0.5.
+    # L = 2: Q = 24·(0.0625/3 + 0.09/2) = 1.58; p = exp(−Q/2).
+    one = g.ljung_box(X4, lags=1)
+    assert one.statistic == pytest.approx(0.5, rel=1e-14)
+    two = g.ljung_box(X4, lags=2)
+    assert two.statistic == pytest.approx(1.58, rel=1e-14)
+    assert two.p_value == pytest.approx(math.exp(-0.79), rel=1e-12)
+    with pytest.raises(ValueError, match="at least one lag"):
+        g.ljung_box(X4, lags=0)
+
+
+def test_arch_lm() -> None:
+    # z = (1, 2, 1, 2): z² = (1, 4, 1, 4); regress (4, 1, 4) on [1, (1, 4, 1)]: an exact
+    # line y = 5 − x, R² = 1, LM = T·R² = 3 against χ²(1).
+    lm = g.arch_lm([1.0, 2.0, 1.0, 2.0], lags=1)
+    assert lm.n == 3
+    assert lm.statistic == pytest.approx(3.0, rel=1e-12)
+    assert lm.p_value == pytest.approx(0.08326451666355039, rel=1e-9)
+
+
+def test_engle_ng_is_the_regression_it_names() -> None:
+    # Against the normal equations written out: z²_t on [1, S⁻, S⁻z_{t−1}, S⁺z_{t−1}].
+    z = np.array([0.5, -1.2, 0.3, -0.7, 1.5, -2.0, 0.1, 0.9, -0.4, 1.1, -1.6, 0.2])
+    y, prev = z[1:] ** 2, z[:-1]
+    neg = (prev < 0).astype(float)
+    x = np.column_stack([np.ones(y.size), neg, neg * prev, (1 - neg) * prev])
+    beta = np.linalg.solve(x.T @ x, x.T @ y)
+    e = y - x @ beta
+    se = np.sqrt(np.diag(np.linalg.inv(x.T @ x)) * (e @ e) / (y.size - 4))
+    r2 = 1 - (e @ e) / ((y - y.mean()) ** 2).sum()
+    en = g.engle_ng(z)
+    assert en.sign_t == pytest.approx(beta[1] / se[1], rel=1e-10)
+    assert en.negative_size_t == pytest.approx(beta[2] / se[2], rel=1e-10)
+    assert en.positive_size_t == pytest.approx(beta[3] / se[3], rel=1e-10)
+    assert en.joint == pytest.approx(y.size * r2, rel=1e-10)
+
+
+def test_ks_uniform() -> None:
+    # u = (0.25, 0.75): D⁺ = max(½ − ¼, 1 − ¾) = ¼, D⁻ = max(¼ − 0, ¾ − ½) = ¼ → D = ¼.
+    ks = g.ks_uniform([0.25, 0.75])
+    assert ks.statistic == pytest.approx(0.25)
+    with pytest.raises(ValueError, match="outside"):
+        g.ks_uniform([1.5])
+
+
+def test_christoffersen_counts_agrees_with_the_sequence() -> None:
+    hits = [0, 0, 1, 1, 1, 0, 0, 0, 0, 0]
+    a = g.christoffersen(hits, alpha=0.1)
+    b = g.christoffersen_counts(5, 1, 1, 2, n=10, hits=3, alpha=0.1)
+    assert a == b
