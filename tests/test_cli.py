@@ -62,6 +62,8 @@ BUILT_COMMANDS = {
     "series retire",
     "model new",
     "model publish",
+    "score",
+    "diagnose",
 }
 
 
@@ -104,15 +106,6 @@ def test_an_unbuilt_command_prints_the_envelope_names_its_milestone_and_exits_1(
     assert payload["error"]["code"] == "not_implemented"
     assert f"milestone {milestone} (norn#{issue}" in payload["error"]["message"]
     assert captured.err == ""
-
-
-def test_text_mode_reports_an_unbuilt_command_on_stderr(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    assert main(["score"]) == ExitCode.ERROR
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.startswith("norn: error: norn score is not built yet")
 
 
 @pytest.mark.parametrize("argv", [["no-such-command"], [], ["model"], ["--format", "yaml"]])

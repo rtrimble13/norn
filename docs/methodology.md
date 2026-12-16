@@ -1258,6 +1258,18 @@ recorded). **PIT:** u_t = F_t(x_{t+1}); Kolmogorov–Smirnov against U(0,1); **B
 (2001):** y_t = Φ⁻¹(u_t), AR(1) y_t − μ = ϱ(y_{t−1} − μ) + e_t, LR of (μ, σ², ϱ) = (0, 1,
 0), χ²(3).
 
+Made exact at A8-4 (`norn.scoring`): VaR_t = −(F_t(1) + q_a σ_{t+1|t}) is about the
+risk-free return, and F_t(1) is the session's ρ, so the hit X_{t+1} < −VaR_t is the
+excess return x_{t+1} < q_a σ_{t+1|t}; the score run passes −q_a σ and the target's
+excess form, and a target whose ρ is NULL has no hit (refused). q_a is the fit's for a
+GARCH-family row filtered with its parameters, and the Normal quantile for EWMA and for
+every fallback row (§6.11). A score run reads each row's σ²_{t+k|t} back from the run's
+files: the state σ²_{t+1|t}, and for a GARCH-family row the parameters of the refit its
+`__refit` names (§6.5's closed form, φ = α + β + γκ; φ = 1 for a row served from the
+EWMA state); HAR's stored V(h) is spread evenly (§9.1's n_c V_HAR(h)/h). It scores the
+horizons up to 63 sessions that the daily state determines; above 63 the blend needs
+the month-end's V̄ and is not scored yet.
+
 ### 9.5 Return measures
 
 On month-end origins, forecast M̂ and realized cumulative log return y:

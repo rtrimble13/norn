@@ -17,11 +17,9 @@ import norn
 
 ROOT = Path(norn.__file__).parent
 
-#: The functions still planned, by module: each raises naming its milestone.
-PLANNED_FUNCTIONS = [
-    ("norn.evaluation.model", "diagnose"),
-    ("norn.evaluation.model", "score"),
-]
+#: The functions still planned, by module: each raises naming its milestone. None is
+#: left since A8-4; a stub added later is listed here.
+PLANNED_FUNCTIONS: list[tuple[str, str]] = []
 
 
 @pytest.mark.parametrize(("module_name", "name"), PLANNED_FUNCTIONS)

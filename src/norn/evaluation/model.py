@@ -20,8 +20,12 @@ L_Q′(challenger) − L_Q′(benchmark), over the pairs both scored, with HAC l
 one-sided, the challenger's loss lower.
 
 **VaR** (:func:`var_accuracy`, §9.4). One-session VaR on daily origins: hit
-I = 1{r_{t+1} < −VaR_t}, r the realized log total return (VaR is about the risk-free
-log return, §6.11). Per tail probability a (suffix ``95`` for 0.05, ``99`` for 0.01):
+I = 1{r_{t+1} < −VaR_t}, r the realized log total return. VaR is about the risk-free
+log return (§6.11), VaR_t = −(F_t(1) + q_a σ_{t+1|t}), and F_t(1) is the session's ρ, so
+the hit is x_{t+1} < q_a σ_{t+1|t} with x the excess return: the forecast is given as
+the loss about the risk-free return, −q_a σ, and scored against the target's excess
+form (*made exact at A8-4*). Per tail probability a (suffix ``95`` for 0.05, ``99`` for
+0.01):
 ``var_hit_rate``, ``kupiec_p``, and ``christoffersen_p`` (conditional coverage), the
 transitions pooled over securities, each security's hits on consecutive sessions only.
 
@@ -39,27 +43,31 @@ denominators are still stated.
 **Fit diagnostics** (:func:`fit_diagnostics`, §10): per fit for aggregates, and across
 fits per series × level × refit date.
 
-Not built yet here: thresholds and the score and diagnose runs (A8-4, norn#34). Those
-raise ``NotImplementedError`` naming the issue.
+**Evaluation statistics** (:func:`evaluation_diagnostics`): a score run's whole-run
+statistics, the ones the first thresholds judge.
+
+**Thresholds** (:class:`DiagnosticsConfig`, :func:`judge`; ADR 0007 decisions 7-8): a
+separate, versioned configuration, outside the model hash and inside the run id. The
+score run and ``norn diagnose`` are :mod:`norn.scoring`'s.
 """
 
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal
 
 import numpy as np
 import pyarrow as pa
 
-from norn._planned import planned
 from norn.aggregates import AggregateTargets
 from norn.errors import InputError
 from norn.evaluation import generic as G
-from norn.realized import RETURN_MEASURE, VARIANCE_MEASURE, Targets
+from norn.realized import VARIANCE_MEASURE, Targets
 
 Cadence = Literal["daily", "month_end"]
 
@@ -122,12 +130,21 @@ class Target:
     log_return: float | None  # None: pending, or the return measure refused
     variance: float | None  # None: pending, or the variance measure refused
     covered: np.ndarray | None  # the window's covered sessions (None while pending)
+    #: The excess form, x = r − ∑ρ over the window (None: pending, refused, or a NULL ρ
+    #: in the window), which VaR is scored against (§6.11, §9.4).
+    excess_return: float | None = None
 
     def status(self, measure: str) -> str:
         if self.pending:
             return PENDING
         value = self.variance if measure == VARIANCE_MEASURE else self.log_return
         return REFUSED if value is None else SCORED
+
+    def excess_status(self) -> str:
+        """The status of the excess return, which a VaR hit needs."""
+        if self.pending:
+            return PENDING
+        return REFUSED if self.excess_return is None else SCORED
 
 
 def target_lookup(
@@ -151,6 +168,7 @@ def target_lookup(
                 r["realized_log_return"],
                 r["realized_variance"],
                 None if r["pending"] else security.covered[key[2:]],  # type: ignore[index]
+                r["realized_excess_log_return"],
             )
         for r in security.refusals.to_pylist():
             key = (
@@ -178,6 +196,7 @@ def target_lookup(
                 None
                 if r["pending"]
                 else aggregate.covered[(r["aggregate"], r["origin_date"], key[4])],
+                r["realized_excess_log_return"],
             )
         for r in aggregate.refusals.to_pylist():
             key = (
@@ -517,8 +536,10 @@ def var_accuracy(
     ``forecasts``: one row per series, (level, entity or security, origin) and tail
     probability, with ``series_code``, ``level``, ``entity_code``, ``security_id``,
     ``origin_date``, ``provenance``, ``input_dq``, ``fallback``, ``tail`` (a, 0.05 or
-    0.01) and ``var`` (a positive loss). Targets are the one-session ones. ``sessions``
-    are the XNYS sessions, so that only hits on consecutive sessions make a transition.
+    0.01) and ``var``, the loss about the risk-free return, −q_a σ_{t+1|t} (positive).
+    Targets are the one-session ones; the hit is the excess return below −``var``.
+    ``sessions`` are the XNYS sessions, so that only hits on consecutive sessions make a
+    transition.
     """
     position = {d: i for i, d in enumerate(sessions)}
     tallies: dict[tuple[Cell, float], _Tally] = defaultdict(_Tally)
@@ -539,19 +560,19 @@ def var_accuracy(
             raise InputError(f"{series} {key}: VaR must be a positive finite loss, got {var}")
         provenance = _check_provenance(row["provenance"])
         t = _target(lookup, key)
-        status = t.status(RETURN_MEASURE)
+        status = t.excess_status()
         if key[3] not in position:
             raise InputError(f"origin {key[3]} is not an XNYS session given")
         for s in _slices(bool(row["input_dq"]), bool(row["fallback"])):
             cell: Cell = (series, 1, key[0], key[1], s, _month(key[3]), provenance)
             tallies[(cell, tail)].saw(status, t.matured_on)
             if status == SCORED:
-                assert t.log_return is not None
+                assert t.excess_return is not None
                 hits[(cell, tail)].append(
                     (
                         (key[1], key[2]),
                         position[key[3]],
-                        int(t.log_return < -var),
+                        int(t.excess_return < -var),
                         bool(row["input_dq"]),
                     )
                 )
@@ -596,11 +617,6 @@ def _transitions(
             if nxt is not None:
                 n[2 * hit + nxt] += 1
     return n[0], n[1], n[2], n[3]
-
-
-# ---------------------------------------------------------------------------------------
-# Not built yet
-# ---------------------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------------------
@@ -744,7 +760,7 @@ def fit_diagnostics(
     records: Sequence[FitRecord], config: FitDiagnosticsConfig = FIT_DIAGNOSTICS_V1
 ) -> pa.Table:
     """Fit diagnostics as rows of the ``diagnostic`` dataset, scope ``fit``, without
-    threshold and breach, which :func:`diagnose` judges (A8-4) (§10; ADR 0007 decision 2).
+    threshold and breach, which :func:`judge` adds (§10; ADR 0007 decision 2).
 
     **Per fit**, for aggregates (level ``aggregate``): each of :func:`per_fit`'s
     statistics, dated by the refit.
@@ -875,11 +891,345 @@ def term_structure_gap(stored: Sequence[float], derived: Sequence[float]) -> flo
     return float(np.max(np.abs(s - d) / d))
 
 
-def diagnose() -> NoReturn:
-    """Planned: judging a run's diagnostics against thresholds (VM-A8, norn#34)."""
-    planned("VM-A8", "Judging a run's diagnostics against thresholds", 34)
+# ---------------------------------------------------------------------------------------
+# Evaluation statistics of a score run (scope ``evaluation``)
+# ---------------------------------------------------------------------------------------
+
+#: An evaluation row's name: the statistic, the horizon and the provenance, since the
+#: ``diagnostic`` dataset has neither column and live and backfilled are never pooled.
+_EVALUATION_NAME = re.compile(
+    r"^(?P<base>[a-z][a-z0-9_]*?)_h(?P<h>[0-9]+)_(?P<prov>live|backfilled)$"
+)
 
 
-def score() -> NoReturn:
-    """Planned: A score run (VM-A8, norn#34)."""
-    planned("VM-A8", "A score run", 34)
+def evaluation_name(base: str, horizon: int, provenance: str) -> str:
+    """``<statistic>_h<h>_<provenance>``, the name of a score run's whole-run statistic."""
+    return f"{base}_h{horizon}_{_check_provenance(provenance)}"
+
+
+def base_name(scope: str, name: str) -> str:
+    """The statistic a row's name is of: an evaluation row's without its horizon and
+    provenance, any other row's as it is."""
+    if scope == "evaluation":
+        m = _EVALUATION_NAME.match(name)
+        if m is None:
+            raise InputError(f"an evaluation diagnostic is <statistic>_h<h>_<provenance>: {name!r}")
+        return m.group("base")
+    return name
+
+
+def evaluation_diagnostics(
+    variance: pa.Table,
+    var: pa.Table | None,
+    lookup: Mapping[Key, Target],
+    *,
+    sessions: Sequence[date],
+) -> pa.Table:
+    """A score run's whole-run statistics (ADR 0007 decision 8's first thresholds), rows
+    of the ``diagnostic`` dataset with scope ``evaluation`` and no date, per series ×
+    level × horizon × provenance, pooled over every forecast of the run (slice ``all``):
+
+    - ``n_forecasts``; ``pending_share`` and ``refused_share``, of the forecasts, for the
+      variance measure; ``qlike`` (mean L_Q over the scored pairs with RV > 0);
+      ``mz_beta`` and ``mz_beta_gap`` = |β − 1| (levels, pooled);
+    - at one session, per tail (``95``, ``99``), from ``var``: ``var_hit_rate``,
+      ``kupiec_p`` and ``christoffersen_p`` over every scored hit, transitions on
+      consecutive sessions of one entity.
+
+    ``variance`` and ``var`` are :func:`variance_accuracy`'s and :func:`var_accuracy`'s
+    forecast tables. A statistic that does not exist is null."""
+    rows: list[dict[str, Any]] = []
+    groups: dict[tuple[str, str, int, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in variance.to_pylist():
+        key = _key(row)
+        groups[
+            (str(row["series_code"]), key[0], key[4], _check_provenance(row["provenance"]))
+        ].append(row)
+    for (series, level, h, provenance), members in sorted(groups.items()):
+        f: list[float] = []
+        rv: list[float] = []
+        n_pending = n_refused = 0
+        for row in members:
+            key = _key(row)
+            t = _target(lookup, key)
+            status = t.status(VARIANCE_MEASURE)
+            if status == PENDING:
+                n_pending += 1
+            elif status == REFUSED:
+                n_refused += 1
+            else:
+                assert t.covered is not None and t.variance is not None
+                sv = np.asarray(row["session_variance"], dtype=np.float64)
+                f.append(float(np.sum(sv[t.covered])))
+                rv.append(float(t.variance))
+        n = len(members)
+        fa, ra = np.array(f), np.array(rv)
+        pos = ra > 0
+        _, beta, _ = _mz(ra, fa)
+
+        def add(
+            base: str,
+            value: float | None,
+            key: tuple[str, str, int, str] = (series, level, h, provenance),
+        ) -> None:
+            rows.append(
+                _evaluation_row(key[0], key[1], evaluation_name(base, key[2], key[3]), value)
+            )
+
+        add("n_forecasts", float(n))
+        add("pending_share", n_pending / n)
+        add("refused_share", n_refused / n)
+        add("qlike", float(np.mean(G.qlike(ra[pos], fa[pos]))) if pos.any() else None)
+        add("mz_beta", beta)
+        add("mz_beta_gap", None if beta is None else abs(beta - 1.0))
+    if var is not None:
+        position = {d: i for i, d in enumerate(sessions)}
+        hits: dict[
+            tuple[str, str, str, float], list[tuple[tuple[str | None, int | None], int, int, bool]]
+        ]
+        hits = defaultdict(list)
+        seen: set[tuple[str, str, str, float]] = set()
+        for row in var.to_pylist():
+            key = _key({**row, "horizon_sessions": 1})
+            series, provenance, tail = (
+                str(row["series_code"]),
+                _check_provenance(row["provenance"]),
+                float(row["tail"]),
+            )
+            if tail not in _TAIL_NAMES:
+                raise InputError(f"a VaR tail probability is 0.05 or 0.01, got {tail}")
+            group = (series, key[0], provenance, tail)
+            seen.add(group)
+            t = _target(lookup, key)
+            if t.excess_status() == SCORED:
+                assert t.excess_return is not None
+                if key[3] not in position:
+                    raise InputError(f"origin {key[3]} is not an XNYS session given")
+                hits[group].append(
+                    (
+                        (key[1], key[2]),
+                        position[key[3]],
+                        int(t.excess_return < -float(row["var"])),
+                        False,
+                    )
+                )
+        for group in sorted(seen):
+            series, level, provenance, tail = group
+            hs = hits.get(group, [])
+            name = _TAIL_NAMES[tail]
+            n = len(hs)
+            total = sum(x[2] for x in hs)
+            counts = _transitions(hs)
+            cc = None
+            if n and sum(counts) >= 1:
+                cc = G.christoffersen_counts(
+                    *counts, n=n, hits=total, alpha=tail
+                ).conditional_coverage_p
+            for base, value in (
+                (f"var_hit_rate_{name}", total / n if n else None),
+                (
+                    f"kupiec_p_{name}",
+                    G.kupiec([x[2] for x in hs], alpha=tail).p_value if n else None,
+                ),
+                (f"christoffersen_p_{name}", cc),
+            ):
+                rows.append(
+                    _evaluation_row(series, level, evaluation_name(base, 1, provenance), value)
+                )
+    return _diagnostic_table(rows)
+
+
+def _evaluation_row(series: str, level: str, name: str, value: float | None) -> dict[str, Any]:
+    if value is not None and not math.isfinite(value):
+        raise InputError(f"evaluation diagnostic {name} of {series} is not finite: {value}")
+    return {
+        "series_code": series,
+        "origin_date": None,
+        "scope": "evaluation",
+        "name": name,
+        "level": level,
+        "entity_code": None,
+        "value": value,
+    }
+
+
+def _diagnostic_table(rows: Sequence[Mapping[str, Any]]) -> pa.Table:
+    return pa.table(
+        {
+            "series_code": pa.array([r["series_code"] for r in rows], pa.string()),
+            "origin_date": pa.array([r["origin_date"] for r in rows], pa.date32()),
+            "scope": pa.array([r["scope"] for r in rows], pa.string()),
+            "name": pa.array([r["name"] for r in rows], pa.string()),
+            "level": pa.array([r["level"] for r in rows], pa.string()),
+            "entity_code": pa.array([r["entity_code"] for r in rows], pa.string()),
+            "value": pa.array([r["value"] for r in rows], pa.float64()),
+        }
+    )
+
+
+# ---------------------------------------------------------------------------------------
+# Thresholds (ADR 0007 decisions 7-8)
+# ---------------------------------------------------------------------------------------
+
+SCOPES = ("fit", "evaluation", "output")
+Breach = Literal["above", "below"]
+
+
+@dataclass(frozen=True)
+class Threshold:
+    """One threshold: a statistic of a scope (its base name, :func:`base_name`) is
+    breached when its value is ``above`` or ``below`` ``value``."""
+
+    scope: str
+    name: str
+    breach: Breach
+    value: float
+
+    def __post_init__(self) -> None:
+        if self.scope not in SCOPES:
+            raise InputError(f"a threshold's scope is one of {SCOPES}, got {self.scope!r}")
+        if self.breach not in ("above", "below"):
+            raise InputError(f"a threshold is breached above or below, got {self.breach!r}")
+        if not (isinstance(self.value, int | float) and math.isfinite(self.value)):
+            raise InputError(f"threshold {self.scope}.{self.name}: {self.value!r} is not a number")
+
+    def breached(self, value: float) -> bool:
+        return value > self.value if self.breach == "above" else value < self.value
+
+
+@dataclass(frozen=True)
+class DiagnosticsConfig:
+    """The diagnostics configuration (ADR 0007 decision 7): the thresholds a run's
+    statistics are judged against, and the fit diagnostics' own numbers. Outside every
+    model hash; its hash is part of the run id, and the manifest records it whole
+    (``diagnostics``)."""
+
+    version: int
+    thresholds: tuple[Threshold, ...]
+    fit: FitDiagnosticsConfig = FIT_DIAGNOSTICS_V1
+
+    def __post_init__(self) -> None:
+        keys = [(t.scope, t.name) for t in self.thresholds]
+        if len(set(keys)) != len(keys):
+            raise InputError("a statistic has one threshold per scope")
+        # One order, so that a configuration equals itself read back from its document.
+        ordered = tuple(sorted(self.thresholds, key=lambda t: (t.scope, t.name)))
+        object.__setattr__(self, "thresholds", ordered)
+
+    def threshold(self, scope: str, name: str) -> Threshold | None:
+        base = base_name(scope, name)
+        for t in self.thresholds:
+            if t.scope == scope and t.name == base:
+                return t
+        return None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "thresholds": [
+                {"scope": t.scope, "name": t.name, "breach": t.breach, "value": t.value}
+                for t in sorted(self.thresholds, key=lambda t: (t.scope, t.name))
+            ],
+            "fit": {
+                "lb_lags": list(self.fit.lb_lags),
+                "archlm_lags": self.fit.archlm_lags,
+                "reject_alpha": self.fit.reject_alpha,
+                "phi_cap": self.fit.phi_cap,
+            },
+        }
+
+
+def diagnostics_from_dict(
+    doc: Any, where: str = "the diagnostics configuration"
+) -> DiagnosticsConfig:
+    """A configuration as :meth:`DiagnosticsConfig.as_dict` writes it (exit 3 if it is
+    not one): every key present, nothing more."""
+    try:
+        if set(doc) != {"version", "thresholds", "fit"}:
+            raise InputError(f"{where}: keys are version, thresholds and fit, got {sorted(doc)}")
+        fit = doc["fit"]
+        if set(fit) != {"lb_lags", "archlm_lags", "reject_alpha", "phi_cap"}:
+            raise InputError(f"{where}: fit has lb_lags, archlm_lags, reject_alpha, phi_cap")
+        thresholds = []
+        for t in doc["thresholds"]:
+            if set(t) != {"scope", "name", "breach", "value"}:
+                raise InputError(f"{where}: a threshold has scope, name, breach and value: {t}")
+            thresholds.append(Threshold(t["scope"], t["name"], t["breach"], float(t["value"])))
+        if not isinstance(doc["version"], int) or doc["version"] < 1:
+            raise InputError(f"{where}: version is a positive integer")
+        return DiagnosticsConfig(
+            version=doc["version"],
+            thresholds=tuple(thresholds),
+            fit=FitDiagnosticsConfig(
+                lb_lags=tuple(int(x) for x in fit["lb_lags"]),
+                archlm_lags=int(fit["archlm_lags"]),
+                reject_alpha=float(fit["reject_alpha"]),
+                phi_cap=float(fit["phi_cap"]),
+            ),
+        )
+    except (TypeError, ValueError, KeyError) as exc:
+        raise InputError(f"{where}: not a diagnostics configuration ({exc})") from exc
+
+
+#: Version 1: the first thresholds (ADR 0007 decision 8), set at A8-4 and **to be
+#: reviewed on the pilot at G3** (A11-1). Shares are of fits, of state rows or of
+#: forecasts; p-values are of the whole run's test.
+DIAGNOSTICS_V1 = DiagnosticsConfig(
+    version=1,
+    thresholds=(
+        Threshold("fit", "nonconverged_share", "above", 0.05),
+        Threshold("fit", "fallback_share", "above", 0.25),
+        Threshold("fit", "persistence_capped_share", "above", 0.25),
+        Threshold("fit", "ljung_box_sq_10_reject_share", "above", 0.25),
+        Threshold("output", "fallback_share", "above", 0.25),
+        Threshold("evaluation", "pending_share", "above", 0.02),
+        Threshold("evaluation", "refused_share", "above", 0.10),
+        Threshold("evaluation", "mz_beta_gap", "above", 0.5),
+        Threshold("evaluation", "kupiec_p_95", "below", 0.01),
+        Threshold("evaluation", "kupiec_p_99", "below", 0.01),
+        Threshold("evaluation", "christoffersen_p_95", "below", 0.01),
+        Threshold("evaluation", "christoffersen_p_99", "below", 0.01),
+    ),
+)
+
+
+def judge(rows: pa.Table, config: DiagnosticsConfig) -> pa.Table:
+    """``rows`` (the ``diagnostic`` dataset's columns, with or without ``threshold`` and
+    ``breached``) judged under ``config``: ``threshold`` the statistic's, null where it
+    has none; ``breached`` true where the value passes it, false otherwise and where the
+    value is null (never null, ADR 0007 decision 10)."""
+    base = rows.drop_columns(
+        [c for c in ("threshold", "breached", "run_id") if c in rows.schema.names]
+    )
+    thresholds: list[float | None] = []
+    breached: list[bool] = []
+    for scope, name, value in zip(
+        base["scope"].to_pylist(), base["name"].to_pylist(), base["value"].to_pylist(), strict=True
+    ):
+        if scope not in SCOPES:
+            raise InputError(f"a diagnostic's scope is one of {SCOPES}, got {scope!r}")
+        t = config.threshold(scope, name)
+        thresholds.append(None if t is None else t.value)
+        breached.append(t is not None and value is not None and t.breached(float(value)))
+    return base.append_column("threshold", pa.array(thresholds, pa.float64())).append_column(
+        "breached", pa.array(breached, pa.bool_())
+    )
+
+
+def breaches(judged: pa.Table) -> list[dict[str, Any]]:
+    """The breached rows, as JSON-ready objects, in the table's order."""
+    out = []
+    for r in judged.filter(judged["breached"]).to_pylist():
+        out.append(
+            {
+                "series_code": r["series_code"],
+                "origin_date": None if r["origin_date"] is None else r["origin_date"].isoformat(),
+                "scope": r["scope"],
+                "name": r["name"],
+                "level": r["level"],
+                "entity_code": r["entity_code"],
+                "value": r["value"],
+                "threshold": r["threshold"],
+            }
+        )
+    return out
