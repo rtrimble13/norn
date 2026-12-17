@@ -17,12 +17,13 @@ import norn
 from norn.cli import PLANNED_COMMANDS, build_parser, main
 from norn.errors import ExitCode
 
-#: ADR 0009, decision 1: every command norn has.
+#: ADR 0009, decision 1 and its A8-5 amendment: every command norn has.
 ADR_0009_COMMANDS = {
     "compute",
     "backfill",
     "score",
     "diagnose",
+    "report",
     "run reproduce",
     "series add",
     "series retire",
@@ -64,6 +65,7 @@ BUILT_COMMANDS = {
     "model publish",
     "score",
     "diagnose",
+    "report",
 }
 
 

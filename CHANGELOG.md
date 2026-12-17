@@ -7,6 +7,38 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-16
+
+- `norn report`, the evaluation report a model version is promoted on (roadmap
+  milestone VM-A8, issue A8-5, norn#35; ADR 0003 decisions 6-7; ADR 0007's and ADR
+  0009's amendments for A8-5; methodology §9.8, made exact).
+  - `norn report --as-of D --artifact DIR ... --out DIR` compares each challenger with
+    its benchmark over the whole period of the runs given: per horizon, level, slice
+    and provenance (live and backfilled apart; with and without fallback rows), the
+    mean QLIKE′ of each over the forecasts both scored, the one-sided Diebold–Mariano
+    statistic and p on the per-origin mean differences with HAC lags of at least
+    h − 1, and a verdict at `--alpha` (0.05, `promote_alpha`). The losses are
+    recomputed month by month and the test runs once over every origin
+    (`norn.evaluation.model.period_losses` and `comparisons`).
+  - `beats` is the promotion rule's conditions (1) and (2) only. The regime × size
+    slices that conditions (3) and (4) need are not built (A8-6, norn#88), and the report
+    says it does not state whether any challenger meets the rule. Horizons above 63
+    sessions, HAR's month-end horizons and the CMAs are listed as not scored yet, with
+    no significance claimed.
+  - It names the model version and hash, every run (id, manifest sha256, provenance),
+    the origins and months, the forecasts scored, pending and refused, the targets
+    pending, the forecasts not matured, the code and every read's lineage. It writes
+    `OUT/<report_id>/report.json` and `report.md`; `report_id` is the hash of the
+    content, with no wall-clock or host in it, so the same inputs give the same bytes,
+    written once. `--dry-run` writes nothing.
+- A score run reads only the yearly files of a run that hold the origins it scores
+  (`ScoredRun.dataset(..., within=)`); its output is unchanged. `norn.scoring.fits` is
+  the former `_params`.
+- The unbuilt scoring paths (aggregates, returns and CMA runs) now name norn#88; the
+  `scoring_partial` limitation's text names it too.
+- Corrected: a score run's artifacts are loaded by fafnir 3.60.0 or later (the contract
+  amendment is in 3.59.0), not 3.56.0 as 0.30.0's notes said.
+
 ## [0.30.0] - 2026-12-16
 
 - `norn score` and `norn diagnose`, and the diagnostics configuration (roadmap milestone

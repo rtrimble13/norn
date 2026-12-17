@@ -508,19 +508,156 @@ def _dm_cell(
         n_pairs += 1
         n_flagged += int(p.input_dq)
     origins = sorted(by_origin)
-    t = len(origins)
-    if t < 2:
-        return None, None, t, n_pairs, n_flagged
     d = np.array([float(np.mean(by_origin[o])) for o in origins])
+    stat, p_less, _lags = _dm(d, h, cadence)
+    return stat, p_less, len(origins), n_pairs, n_flagged
+
+
+def _dm(d: np.ndarray, h: int, cadence: Cadence) -> tuple[float | None, float | None, int | None]:
+    """Diebold–Mariano on the per-origin mean loss differences ``d`` of an h-session
+    target, with HAC lags of at least ℓ_min (§9.3): the statistic, the one-sided p that
+    the first forecast's loss is less, and the lags; None where the test does not exist
+    (fewer than two origins, as many lags as origins, or no variation)."""
+    t = d.size
+    if t < 2:
+        return None, None, None
     lags = G.newey_west_lag(t, lag_floor=hac_lag_floor(h, cadence))
     if lags >= t or np.ptp(d) == 0.0:
-        return None, None, t, n_pairs, n_flagged
+        return None, None, lags
     step = h if cadence == "daily" else math.ceil(h / 21)
     try:
         dm = G.diebold_mariano(d, lags=lags, horizon=step)
     except ValueError:
-        return None, None, t, n_pairs, n_flagged
-    return dm.statistic, dm.p_less, t, n_pairs, n_flagged
+        return None, None, lags
+    return dm.statistic, dm.p_less, lags
+
+
+# ---------------------------------------------------------------------------------------
+# The evaluation report: a challenger against its benchmark over a whole period (A8-5)
+# ---------------------------------------------------------------------------------------
+
+#: A series over a period: (series_code, horizon, level, entity_code, slice, provenance).
+PeriodCell = tuple[str, int, str, str | None, str, str]
+
+
+@dataclass
+class PeriodLosses:
+    """What a period's comparisons rest on, accumulated month by month so that a long
+    period is never held whole (performance budgets): per series cell, the forecasts
+    scored, pending and refused; per challenger cell, for each origin, the sums of the
+    challenger's and the benchmark's QLIKE′ over the pairs both scored, and their
+    count."""
+
+    benchmark_of: dict[str, str]
+    counts: dict[PeriodCell, list[int]] = field(default_factory=dict)
+    paired: dict[PeriodCell, dict[date, list[float]]] = field(default_factory=dict)
+
+    def merge(self, other: PeriodLosses) -> None:
+        if other.benchmark_of != self.benchmark_of:
+            raise InputError("a period's months must compare the same series")
+        for cell, c in other.counts.items():
+            mine = self.counts.setdefault(cell, [0, 0, 0])
+            for i, v in enumerate(c):
+                mine[i] += v
+        for cell, by_origin in other.paired.items():
+            into = self.paired.setdefault(cell, {})
+            for origin, sums in by_origin.items():
+                if origin in into:
+                    raise InputError(f"{cell}: origin {origin} is in two months")
+                into[origin] = list(sums)
+
+
+def period_losses(
+    forecasts: pa.Table, lookup: Mapping[Key, Target], *, benchmark_of: Mapping[str, str]
+) -> PeriodLosses:
+    """The losses of one batch of origins (a month) for :func:`comparisons`, from the
+    forecasts and targets :func:`variance_accuracy` takes. A challenger's pair is the
+    forecast of each key both it and its benchmark scored, in the challenger's slice."""
+    tallies, pairs, loss_prime = _variance_pairs(forecasts, lookup)
+    out = PeriodLosses(dict(benchmark_of))
+    for cell, tally in tallies.items():
+        series, h, level, entity, slice_, _month_, provenance = cell
+        pc_: PeriodCell = (series, h, level, entity, slice_, provenance)
+        ps = pairs.get(cell, [])
+        counts = out.counts.setdefault(pc_, [0, 0, 0])
+        counts[0] += len(ps)
+        counts[1] += tally.n_pending
+        counts[2] += tally.n_refused
+        bench = benchmark_of.get(series)
+        for p in ps:
+            key: Key = (level, p.entity_or_security[0], p.entity_or_security[1], p.origin, h)
+            if bench is None:
+                continue
+            mine = loss_prime[(series, key, provenance)]
+            theirs = loss_prime.get((bench, key, provenance))
+            if theirs is None:
+                continue
+            sums = out.paired.setdefault(pc_, {}).setdefault(p.origin, [0.0, 0.0, 0])
+            sums[0] += mine
+            sums[1] += theirs
+            sums[2] += 1
+    return out
+
+
+#: A comparison's verdict: the challenger's QLIKE′ is significantly less than its
+#: benchmark's at the report's level (``beats``), it is not (``does_not_beat``), or
+#: the test does not exist (``not_testable``).
+VERDICTS = ("beats", "does_not_beat", "not_testable")
+
+
+def comparisons(losses: PeriodLosses, *, cadence: Cadence, alpha: float) -> list[dict[str, Any]]:
+    """Each challenger against its benchmark over the period, per horizon, level,
+    entity, slice and provenance (ADR 0003 decision 6, ADR 0007): the mean QLIKE′ of each
+    over the pairs both scored, the Diebold–Mariano statistic on the per-origin mean
+    differences with HAC lags of at least ℓ_min, its one-sided p, and the verdict at
+    ``alpha``: ``beats`` when the challenger's mean is lower and p < ``alpha``
+    (methodology §9.8, conditions 1 and 2). Live and backfilled are never pooled;
+    ``fallback_with`` and ``fallback_without`` are the rows with and without a fallback.
+    Counts are the challenger's: forecasts scored, pending and refused."""
+    if not 0.0 < alpha < 0.5:
+        raise InputError(f"a report's significance level is in (0, 0.5), got {alpha}")
+    rows = []
+    for cell in sorted(losses.counts, key=lambda c: (c[0], c[1], c[2], c[3] or "", c[4], c[5])):
+        series, h, level, entity, slice_, provenance = cell
+        bench = losses.benchmark_of.get(series)
+        if bench is None:
+            continue
+        scored, pending, refused = losses.counts[cell]
+        by_origin = losses.paired.get(cell, {})
+        origins = sorted(by_origin)
+        n_pairs = int(sum(by_origin[o][2] for o in origins))
+        mine = sum(by_origin[o][0] for o in origins)
+        theirs = sum(by_origin[o][1] for o in origins)
+        d = np.array([(by_origin[o][0] - by_origin[o][1]) / by_origin[o][2] for o in origins])
+        stat, p, lags = _dm(d, h, cadence)
+        if stat is None or p is None:
+            verdict = "not_testable"
+        else:
+            verdict = "beats" if p < alpha and mine < theirs else "does_not_beat"
+        rows.append(
+            {
+                "challenger": series,
+                "benchmark": bench,
+                "horizon_sessions": h,
+                "level": level,
+                "entity_code": entity,
+                "slice": slice_,
+                "provenance": provenance,
+                "n_origins": len(origins),
+                "n_pairs": n_pairs,
+                "n_scored": int(scored),
+                "n_pending": int(pending),
+                "n_refused": int(refused),
+                "qlike_prime_challenger": mine / n_pairs if n_pairs else None,
+                "qlike_prime_benchmark": theirs / n_pairs if n_pairs else None,
+                "mean_difference": float(np.mean(d)) if d.size else None,
+                "hac_lags": lags,
+                "dm_stat": stat,
+                "dm_p_less": p,
+                "verdict": verdict,
+            }
+        )
+    return rows
 
 
 # ---------------------------------------------------------------------------------------

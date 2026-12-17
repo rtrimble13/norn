@@ -156,3 +156,29 @@ A score that skips delistings is survivorship-biased.
   `score` or `rescore_pending` (forecast contract 1, amendment of 2026-12-16, approved
   by the owner).
 
+
+## Amendment (2026-12-16): the evaluation report (A8-5)
+
+- **What it is.** `norn report` writes the report a promotion rests on (ADR 0003
+  decision 6): one model version, its runs, an as-of and a significance level. It is a
+  directory `<report_id>/` of `report.json` and `report.md`, not a run artifact: fafnir
+  loads none of it, and a promotion still names the score run whose accuracy rows hold
+  the evidence (`fafnir forecast promote --evaluation`). `report_id` is the SHA-256 of
+  the report's canonical JSON; nothing in it depends on the time or the host, so the
+  same runs, data, as-of, level and code give the same bytes, written once.
+- **A period, not a pool of months.** A test over the period cannot be pooled from
+  the monthly rows, so the report recomputes the losses from the runs month by month,
+  as a score run does, and keeps per origin the sums the test needs; the test then
+  runs once over every origin (methodology §9.8, as made exact at A8-5).
+- **What it states.** Per challenger, horizon, level, slice (`all`, `fallback_without`
+  and `fallback_with`, `input_clean` and `input_flagged`) and provenance, live and
+  backfilled apart: the mean QLIKE′ of each over the forecasts both scored, the
+  one-sided DM statistic and p with ℓ ≥ h − 1, the counts scored, pending and refused,
+  and a verdict. It names the model version and hash, every run (id, manifest sha256,
+  provenance), the origins and months, the targets pending, the forecasts not matured,
+  the code and every read's lineage.
+- **What it does not claim.** `beats` is §9.8's conditions (1) and (2). Conditions (3)
+  and (4) need the regime × size slices, which are not built (A8-6, norn#88), and the
+  report says that it does not state whether any challenger meets the rule. The
+  horizons above 63 sessions, HAR's month-end horizons and the CMAs are listed as not
+  scored yet, with no significance claimed (ADR 0003 decision 7).

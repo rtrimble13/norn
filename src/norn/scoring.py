@@ -43,8 +43,9 @@ read's lineage changes, and so does the run.
 Not scored yet, and stated in every score artifact's limitations: horizons above 63
 sessions and HAR's month-end horizons (they need the blend's state from the month-end,
 §6.6), the ten-day VaR and ES, aggregates, and the returns and CMA families (§9.5,
-§9.6); a run of those is refused. Regime, size and liquidity slices come with the
-promotion report (A8-5, norn#35).
+§9.6); a run of those is refused. Regime, size and liquidity slices come later too
+(A8-6, norn#88). The whole-period comparison a promotion rests on is
+:func:`norn.report.report`'s (A8-5).
 
 **``norn diagnose``** (:func:`diagnose`) judges one artifact's statistics against
 thresholds: the ``diagnostic`` rows it stores, and for a volatility model run, the
@@ -112,7 +113,7 @@ LIMIT_NOT_SCORED = Limitation(
     "Scored: daily-origin variance forecasts up to 63 sessions (HAR at 1, 5 and 21) and "
     "one-session VaR. Not scored yet: horizons above 63 sessions and HAR's month-end "
     "horizons, the ten-day VaR, ES, aggregates, returns and CMAs; regime, size and "
-    "liquidity slices come with the promotion report (A8-5, norn#35).",
+    "liquidity slices (A8-6, norn#88).",
 )
 LIMIT_FIT_RESIDUALS = Limitation(
     "fit_residual_tests_absent",
@@ -143,13 +144,25 @@ class ScoredRun:
     def origins(self) -> list[date]:
         return [date.fromisoformat(d) for d in self.manifest["origins"]["dates"]]
 
-    def dataset(self, name: str) -> pa.Table | None:
-        """Every file of ``name`` the manifest lists, as one table, or None."""
-        parts = [
-            pq.read_table(self.path / e["path"])
-            for e in self.manifest["outputs"]
-            if e["dataset"] == name
-        ]
+    def dataset(self, name: str, within: tuple[date, date] | None = None) -> pa.Table | None:
+        """Every file of ``name`` the manifest lists, as one table, or None. ``within``
+        (first, last origin) reads only the files whose dates meet it, and only their
+        rows of those origins."""
+        parts = []
+        for e in self.manifest["outputs"]:
+            if e["dataset"] != name:
+                continue
+            if within is None:
+                parts.append(pq.read_table(self.path / e["path"]))
+                continue
+            if e["date_to"] < within[0].isoformat() or e["date_from"] > within[1].isoformat():
+                continue
+            parts.append(
+                pq.read_table(
+                    self.path / e["path"],
+                    filters=[("origin_date", ">=", within[0]), ("origin_date", "<=", within[1])],
+                )
+            )
         return pa.concat_tables(parts) if parts else None
 
     def input_block(self) -> dict[str, Any]:
@@ -199,7 +212,7 @@ def read_run(
     if named is None:
         raise InputError(f"{path}: the realized set has no forecasts to score", path=str(path))
     if named["model_family"] != "volatility":
-        planned("VM-A8", f"Scoring a {named['model_family']} model's run", 35)
+        planned("VM-A8", f"Scoring a {named['model_family']} model's run", 88)
     model = _resolve(named, models or {})
     claim = str(manifest["provenance"])
     given = (provenance_of or {}).get(str(manifest["run_id"]), claim)
@@ -208,7 +221,7 @@ def read_run(
     for s in model.series:
         d = L.definition_of(model, s.code)
         if d.level != M.LEVEL_SECURITY or d.method not in SCORED_METHODS:
-            planned("VM-A8", f"Scoring {d.level} series of method {d.method}", 35)
+            planned("VM-A8", f"Scoring {d.level} series of method {d.method}", 88)
     return ScoredRun(
         Path(path),
         manifest,
@@ -260,7 +273,7 @@ _VAR_SCHEMA = pa.schema([*_COMMON, ("tail", pa.float64()), ("var", pa.float64())
 _NORMAL_Q = {0.05: -1.6448536269514722, 0.01: -2.3263478740408408}
 
 
-def _params(runs: Sequence[ScoredRun]) -> dict[tuple[int, str, date], dict[str, Any]]:
+def fits(runs: Sequence[ScoredRun]) -> dict[tuple[int, str, date], dict[str, Any]]:
     """Every GARCH-family fit of the runs, by (security, series, training_end)."""
     out: dict[tuple[int, str, date], dict[str, Any]] = {}
     for run in runs:
@@ -288,23 +301,29 @@ def vol_forecasts(
     sessions: Sequence[date],
     as_of: date,
     params_from: Sequence[ScoredRun] | None = None,
+    *,
+    params: Mapping[tuple[int, str, date], Mapping[str, Any]] | None = None,
 ) -> Forecasts:
     """The forecasts of ``runs`` at ``origins`` whose target has matured as of
     ``as_of`` (module docstring, step 3). ``params_from`` are the runs whose
-    ``security_param`` the rows' refits are found in (default ``runs``)."""
+    ``security_param`` the rows' refits are found in (default ``runs``); ``params``,
+    their fits already read (:func:`fits`), in place of it."""
     if not runs:
         raise InputError("no run to score")
+    if not origins:
+        return Forecasts()
     model = runs[0].model
     assert isinstance(model.config, WalkForwardConfig)
     garch = model.config.garch
-    params = _params(params_from if params_from is not None else runs)
+    if params is None:
+        params = fits(params_from if params_from is not None else runs)
     position = {d: i for i, d in enumerate(sessions)}
     last = position.get(as_of)
     if last is None:
         raise InputError(f"the as-of {as_of} is not an XNYS session")
     out = Forecasts()
     for run in runs:
-        state = run.dataset("security_state")
+        state = run.dataset("security_state", (min(origins), max(origins)))
         if state is None:
             continue
         state = state.filter(
