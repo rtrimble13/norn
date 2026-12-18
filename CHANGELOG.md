@@ -7,6 +7,20 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-18
+
+- `norn registry export` states the aggregates and asset classes the model's rows name,
+  so that `fafnir forecast registry sync` stores them before a run at those levels loads
+  (ADR 0008's amendment of 2026-12-18).
+  - Every file states the market and the size buckets its run builds (`us_market`,
+    `us_size_1` … `us_size_5`), each with its membership rule. A CMA model states its
+    long-volatility source's, the same rows as the volatility model's file.
+  - A CMA model's file states its twelve asset classes: US equity by `us_market`, the
+    Treasury buckets by duration bucket and the DGS tenors they read, cash by DTB3, and
+    each ETF class by its `security_id`.
+  - The export refuses (exit 4) a file with an aggregate or class code twice, or a proxy
+    aggregate the file does not state.
+
 ## [0.31.0] - 2026-12-16
 
 - `norn report`, the evaluation report a model version is promoted on (roadmap

@@ -147,7 +147,8 @@ def registry_rule_errors(document: Mapping[str, Any], stored: Collection[str] = 
     ascending, stored horizons among them; a model's series positions exactly 0 to n-1;
     every series a model names in the file; every benchmark a series in the file or one
     of ``stored``, the series a file that names no model may take as already stored
-    (A6-7); and each model's ``config_hash`` the hash of its document. Empty when it
+    (A6-7); aggregate and asset-class codes unique, and every proxy aggregate in the
+    file; and each model's ``config_hash`` the hash of its document. Empty when it
     meets them."""
     problems: list[str] = []
     series = list(document.get("series") or [])
@@ -165,6 +166,16 @@ def registry_rule_errors(document: Mapping[str, Any], stored: Collection[str] = 
             problems.append(f"{s['code']}: stored_horizons must be ascending, among horizons")
         if s.get("benchmark") is not None and s["benchmark"] not in referable:
             problems.append(f"{s['code']}: its benchmark {s['benchmark']} is not in the file")
+    aggregates = [a["code"] for a in document.get("aggregates") or []]
+    if len(set(aggregates)) != len(aggregates):
+        problems.append("an aggregate code appears twice")
+    classes = list(document.get("asset_classes") or [])
+    if len({c["code"] for c in classes}) != len(classes):
+        problems.append("an asset class code appears twice")
+    for c in classes:
+        proxy = c.get("proxy_aggregate")
+        if proxy is not None and proxy not in aggregates:
+            problems.append(f"{c['code']}: its proxy aggregate {proxy} is not in the file")
     for m in document.get("models") or []:
         spec = f"{m['name']}@{m['version']}"
         positions = sorted(s["position"] for s in m["series"])
