@@ -311,6 +311,99 @@ def test_a_registry_file_that_breaks_a_stated_rule_is_caught(edit: Any, match: s
     assert any(match in p for p in registry_rule_errors(doc)), registry_rule_errors(doc)
 
 
+# ---------------------------------------------------------------------------------------
+# The aggregates and asset classes a registry file states (the entities a run names)
+# ---------------------------------------------------------------------------------------
+
+
+def test_each_file_states_the_aggregates_its_run_builds_and_the_two_agree() -> None:
+    vol = L.registry_document(M.US_VOL_V1_1, SHA)
+    cma = L.registry_document(M.US_CMA_V1_1, SHA)
+    codes = ["us_market", *(f"us_size_{b}" for b in range(1, 6))]
+    assert [a["code"] for a in vol["aggregates"]] == codes
+    # The CMA run walks its long-volatility source's aggregates (§8.5): one sync of the
+    # two files leaves each aggregate unchanged by the other.
+    assert cma["aggregates"] == vol["aggregates"]
+    assert "asset_classes" not in vol
+    market, *buckets = vol["aggregates"]
+    assert market["kind"] == "market" and market["universe"] == "common_stock"
+    assert [a["definition"]["bucket"] for a in buckets] == [1, 2, 3, 4, 5]
+    assert {a["kind"] for a in buckets} == {"size_bucket"}
+    assert {a["weighting"] for a in vol["aggregates"]} == {"cap_prior_close"}
+
+
+def test_an_aggregates_rule_that_changes_changes_the_rows() -> None:
+    three = replace(M.AGGREGATES_V1, size_buckets=3, halt_carry_max_days=200)
+    rows = L.aggregate_rows(three)
+    assert [a["code"] for a in rows] == ["us_market", "us_size_1", "us_size_2", "us_size_3"]
+    assert {a["definition"]["halt_carry_max_days"] for a in rows} == {200}
+    assert rows[1]["definition"]["buckets"] == 3
+
+
+def test_the_cma_file_states_each_class_by_its_proxy() -> None:
+    doc = L.registry_document(M.US_CMA_V1_1, SHA)
+    config = M.US_CMA_CONFIG_V1.asset_classes
+    rows = {c["code"]: c for c in doc["asset_classes"]}
+    assert list(rows) == [c.code for c in config.classes]
+    assert rows["us_equity"]["construction"] == "aggregate"
+    assert rows["us_equity"]["proxy_aggregate"] == "us_market"
+    assert rows["cash"]["construction"] == "risk_free"
+    assert rows["cash"]["curve_series"] == ["DTB3"]
+    treasury = {
+        c: (r["duration_bucket"], r["curve_series"])
+        for c, r in rows.items()
+        if r["construction"] == "treasury_curve"
+    }
+    assert treasury == {
+        "ust_short": ("short", ["DGS1", "DGS2"]),
+        "ust_intermediate": ("intermediate", ["DGS3", "DGS5"]),
+        "ust_long": ("long", ["DGS10", "DGS20"]),
+    }
+    etfs = {
+        c: r["proxy_security_id"] for c, r in rows.items() if r["construction"] == "proxy_security"
+    }
+    assert etfs == {c.code: c.security_id for c in config.classes if c.proxy == "etf"}
+    assert all(r["status"] == "active" for r in rows.values())
+    assert schema_errors(doc, registry_schema()) == []
+    assert registry_rule_errors(doc) == []
+
+
+@pytest.mark.parametrize(
+    ("years", "tenors"),
+    [
+        (2, ["DGS1", "DGS2"]),
+        (5, ["DGS3", "DGS5"]),
+        (7, ["DGS5", "DGS7"]),
+        (20, ["DGS10", "DGS20"]),
+        (30, ["DGS20", "DGS30"]),
+    ],
+)
+def test_a_bucket_names_the_tenors_its_yield_and_roll_down_read(
+    years: int, tenors: list[str]
+) -> None:
+    # y_M and y_{M-1} (§8.3), linear in maturity between the tenors present.
+    assert L._bracketing_tenors(years) == tenors
+
+
+def test_a_key_maturity_off_the_curve_is_refused() -> None:
+    with pytest.raises(OutputInvariantError, match="outside the Treasury curve"):
+        L._bracketing_tenors(31)
+
+
+@pytest.mark.parametrize(
+    ("edit", "match"),
+    [
+        (lambda d: d["aggregates"].pop(0), "proxy aggregate us_market"),
+        (lambda d: d["aggregates"].append(dict(d["aggregates"][1])), "aggregate code"),
+        (lambda d: d["asset_classes"].append(dict(d["asset_classes"][0])), "asset class code"),
+    ],
+)
+def test_an_entity_rule_the_sync_enforces_is_caught(edit: Any, match: str) -> None:
+    doc = L.registry_document(M.US_CMA_V1_1, SHA)
+    edit(doc)
+    assert any(match in p for p in registry_rule_errors(doc)), registry_rule_errors(doc)
+
+
 def test_registry_export_writes_the_same_bytes_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

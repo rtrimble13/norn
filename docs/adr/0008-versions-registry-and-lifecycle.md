@@ -275,3 +275,30 @@ them settled what follows, as fu's amendment of ADR 0009 settled the same for fa
    - **A status moves only forward**, and a series already at the status asked is
      refused.
    - **`--purge` exits 2** and names `fafnir forecast purge` (decision 10).
+
+## Amendment (VM-A6, 2026-12-18): the aggregates and asset classes a registry file states
+
+fafnir stores a forecast, target or accuracy row of an aggregate or an asset class
+against `forecast.aggregate_def` or `forecast.asset_class_def`, which only `fafnir
+forecast registry sync` fills. Decision 7's file stated neither, so no row at those
+levels could load. `norn registry export` now writes them (`norn.library.aggregate_rows`
+and `asset_class_rows`):
+
+1. **Every file states the aggregates its model's run builds**: the market and the size
+   buckets of the configuration's `AggregatesConfig`, `us_market` and `us_size_1` …
+   `us_size_5` in version 1, each `active`, with its membership rule (methodology
+   §4.2-§4.3) as its `definition`, `definition_version` 1. A volatility model's are its
+   own: the realized set and its aggregate targets travel with it. A CMA model's are
+   its long-volatility source's, whose configuration its run walks (§8.5), so the two
+   files state the same rows and one sync leaves each unchanged by the other. Sectors
+   are gated (ADR 0004 decision 6) and have no row until they are built.
+2. **A CMA model's file states its asset classes**, in the configuration's order, each
+   `active`: US equity as `aggregate` (`us_market`); each Treasury bucket as
+   `treasury_curve`, its `duration_bucket` short, intermediate and long by key maturity
+   and its `curve_series` the DGS tenors that bracket the key maturity and the one a year
+   shorter, which its yield and roll-down read when every tenor is present (§8.3); cash
+   as `risk_free` (DTB3); each ETF class as `proxy_security` by its `security_id`.
+   `inception_date` and `first_origin` are left null: they are the data's, not the
+   configuration's, and a file states only what the configuration fixes.
+3. **The rules the sync enforces on them are checked before writing** (exit 4): codes
+   unique, and every proxy aggregate in the file.

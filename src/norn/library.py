@@ -41,6 +41,8 @@ from typing import Any
 from norn import __version__
 from norn import realized as R
 from norn._planned import planned
+from norn.aggregates import MARKET, aggregate_code, bucket_name
+from norn.aggregates import names as aggregate_names
 from norn.artifacts.registry import registry_rule_errors, validate_registry
 from norn.errors import InputError, OutputInvariantError, UsageError
 from norn.model import (
@@ -49,6 +51,9 @@ from norn.model import (
     RESEARCH_SERIES,
     STATUSES,
     WALK_FORWARD_V1,
+    AggregatesConfig,
+    AssetClass,
+    AssetClassesConfig,
     Level,
     ModelVersion,
     Predecessor,
@@ -64,7 +69,9 @@ from norn.model import (
     config_from_dict,
     config_to_dict,
     definition_from_dict,
+    resolve_model,
 )
+from norn.universe import COMMON_STOCK
 
 #: The horizons ``duk forecast`` serves a security volatility series (fafnir ADR 0044),
 #: with 10 for VaR and ES (methodology §6.11); every one derived on read from the state
@@ -612,21 +619,183 @@ def load_model_file(path: str | Path) -> ModelVersion:
 # ---------------------------------------------------------------------------------------
 
 
+#: The constant-maturity tenors of fafnir's Treasury curve (``duk yc``; fafnir migration
+#: 0050), by maturity in months: the FRED codes a curve read returns.
+DGS_TENORS: tuple[tuple[int, str], ...] = (
+    (1, "DGS1MO"),
+    (3, "DGS3MO"),
+    (6, "DGS6MO"),
+    (12, "DGS1"),
+    (24, "DGS2"),
+    (36, "DGS3"),
+    (60, "DGS5"),
+    (84, "DGS7"),
+    (120, "DGS10"),
+    (240, "DGS20"),
+    (360, "DGS30"),
+)
+#: The risk-free rate cash is proxied by (methodology §7.1, §8.4).
+RISK_FREE_SERIES = "DTB3"
+#: The registry's duration buckets, shortest first: the Treasury classes in order of
+#: key maturity (``AssetClassesConfig`` holds them distinct and ascending).
+_DURATION_BUCKETS = ("short", "intermediate", "long")
+_DEFINITION_VERSION = "1"
+
+
+def aggregate_rows(config: AggregatesConfig) -> list[dict[str, Any]]:
+    """The registry's rows for the aggregates a run built on ``config`` makes: the market
+    and the size buckets (methodology §4.2-§4.3), each with its membership rule. Sectors
+    are gated (§4.4) and never built, so they have no row."""
+    members = {
+        "members": "covered common stock, at the close of s - 1",
+        "share_class_role": config.member_share_class_role,
+        "currency": config.member_currency,
+        "market_cap": "point in time, above zero",
+        "halt_carry_max_days": config.halt_carry_max_days,
+        "screened_close": "not a member on the next session",
+    }
+    rows = []
+    for name in aggregate_names(config):
+        if name == MARKET:
+            row_name, kind = "US market", "market"
+            definition = {**members, "review": "daily"}
+        else:
+            bucket = int(name.rpartition("_")[2])
+            assert name == bucket_name(bucket)
+            row_name, kind = f"US size bucket {bucket} of {config.size_buckets}", "size_bucket"
+            definition = {
+                **members,
+                "bucket": bucket,
+                "buckets": config.size_buckets,
+                "breakpoints": (
+                    "count quantiles of members' market cap at each month-end, bucket 1 "
+                    "smallest, ties by security_id"
+                ),
+                "review": "month_end, effective from the next session",
+            }
+        rows.append(
+            {
+                "code": aggregate_code(name),
+                "name": row_name,
+                "kind": kind,
+                "universe": COMMON_STOCK,
+                "weighting": "cap_prior_close",
+                "definition": definition,
+                "definition_version": _DEFINITION_VERSION,
+                "first_date": None,
+                "status": "active",
+                "gate": None,
+            }
+        )
+    return rows
+
+
+def _bracketing_tenors(maturity_years: int) -> list[str]:
+    """The DGS tenors that bracket [M - 1, M] years, the maturities a Treasury bucket's
+    yield and roll-down read (methodology §8.3), when every tenor is present."""
+    lo, hi = 12 * (maturity_years - 1), 12 * maturity_years
+    grid = [m for m, _ in DGS_TENORS]
+    if lo < grid[0] or hi > grid[-1]:
+        raise OutputInvariantError(
+            f"a key maturity of {maturity_years} years is outside the Treasury curve"
+        )
+    below = max(m for m in grid if m <= lo)
+    above = min(m for m in grid if m >= hi)
+    return [code for m, code in DGS_TENORS if below <= m <= above]
+
+
+def asset_class_rows(config: AssetClassesConfig) -> list[dict[str, Any]]:
+    """The registry's rows for the asset classes (methodology §8.1; ADR 0004 decisions
+    8-10): each class's construction and its proxy."""
+    treasuries = [c for c in config.classes if c.proxy == "treasury_curve"]
+    if len(treasuries) != len(_DURATION_BUCKETS):
+        raise OutputInvariantError(
+            f"the registry has {len(_DURATION_BUCKETS)} duration buckets and the "
+            f"configuration {len(treasuries)} Treasury classes: each needs its own"
+        )
+    bucket_of = {c.code: b for c, b in zip(treasuries, _DURATION_BUCKETS, strict=True)}
+    interpolated = (
+        "Yields are linear in maturity between the DGS tenors present in the curve as "
+        "known at t; these tenors bracket the key maturity and the one a year shorter "
+        "when every tenor is present. A curve older than "
+        f"{config.curve_max_age_days} calendar days is no curve (curve_missing)."
+    )
+
+    def row(c: AssetClass) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "code": c.code,
+            "name": c.name,
+            "proxy_aggregate": None,
+            "proxy_security_id": None,
+            "curve_series": None,
+            "duration_bucket": None,
+            "inception_date": None,
+            "first_origin": None,
+            "gap_note": None,
+            "status": "active",
+        }
+        if c.proxy == "market_aggregate":
+            out.update(construction="aggregate", proxy_aggregate=aggregate_code(MARKET))
+        elif c.proxy == "treasury_curve":
+            assert c.maturity_years is not None
+            out.update(
+                construction="treasury_curve",
+                curve_series=_bracketing_tenors(c.maturity_years),
+                duration_bucket=bucket_of[c.code],
+                gap_note=interpolated,
+            )
+        elif c.proxy == "dtb3":
+            out.update(construction="risk_free", curve_series=[RISK_FREE_SERIES])
+        else:
+            assert c.proxy == "etf" and c.security_id is not None
+            out.update(
+                construction="proxy_security",
+                proxy_security_id=c.security_id,
+                gap_note=(
+                    f"Present from {config.class_warmup_sessions} sessions after "
+                    f"{c.ticker}'s first bar (class_warmup_sessions)."
+                ),
+            )
+        return out
+
+    return [row(c) for c in config.classes]
+
+
+def _aggregates_of(model: ModelVersion) -> AggregatesConfig:
+    """The aggregates a model's run builds: a volatility model's own; a CMA model's are
+    its long-volatility source's, whose configuration its run walks (§8.5)."""
+    if isinstance(model.config, WalkForwardConfig):
+        return model.config.aggregates
+    source = resolve_model(model.config.long_volatility.source_model).config
+    if not isinstance(source, WalkForwardConfig):
+        raise OutputInvariantError(
+            f"{model.spec}: its long-volatility source "
+            f"{model.config.long_volatility.source_model} is not a volatility model"
+        )
+    return source.aggregates
+
+
 def registry_document(model: ModelVersion, git_sha: str) -> dict[str, Any]:
-    """The registry file for ``model``: its series, every realized definition, and its
-    model row; refused (exit 4) if fafnir's schema or its stated rules reject it."""
+    """The registry file for ``model``: its series, every realized definition, the
+    aggregates its run builds, its asset classes, and its model row; refused (exit 4)
+    if fafnir's schema or its stated rules reject it."""
     series = [definition_of(model, s.code).row(series_status(model, s)) for s in model.series]
     realized = realized_status(model)
     if isinstance(model.config, WalkForwardConfig):
         # The realized definitions travel with the volatility model, whose run makes
         # them: a CMA model's file has none to state.
         series += [d.row(realized) for d in realized_series(model.config.realized)]
-    doc = {
+    doc: dict[str, Any] = {
         "registry_version": 1,
         "generated_by": {"tool": "norn", "version": __version__, "git_sha": git_sha},
         "series": series,
+        # The entities the model's rows name: fafnir's sync stores them before a run
+        # that names one can load (forecast.aggregate_def, forecast.asset_class_def).
+        "aggregates": aggregate_rows(_aggregates_of(model)),
         "models": [model_row(model)],
     }
+    if isinstance(model.config, UsCmaConfig):
+        doc["asset_classes"] = asset_class_rows(model.config.asset_classes)
     validate_registry(doc)
     problems = registry_rule_errors(doc)
     if problems:
