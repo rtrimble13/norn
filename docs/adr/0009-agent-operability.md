@@ -121,3 +121,30 @@ or `--dsn`, `--out`, `--from`/`--to`, `--provenance`, `--alpha`, `--model-file`,
 `--dry-run` and `--allow-dirty`, and prints `report_id`, `report` (the path of
 `report.json`), `written` (`written`, `written_before` or `dry_run`) and `verdicts`. It
 takes no `--run-type` and no `--state-dir`: a report is not a run and keeps no state.
+
+## Amendment (2026-12-21): the owner authorizes, the host agent runs (fu#60)
+
+Decision 7 named three steps as the operator's: fafnir's `forecast registry sync`,
+`forecast promote` and the purge. fafnir's ADR 0010 (amendments 2026-12-21, fafnir
+3.76.0) replaces "operator-run" with levels for every platform on the host, fu's and
+norn's alike:
+
+- **The agent runs, with no one's approval:** reads, dry runs, routine recovery (what
+  fafnir's nightly scripts run themselves: `forecast nightly`, `load`, `dq`,
+  `verify`), and norn through the root-owned wrapper `fafnir-host norn`: `compute`
+  (research), `backfill` of at most 2 calendar years, `score`, `diagnose`,
+  `stage-model`, `export`, `publish --dry-run`.
+- **The owner authorizes each item after its dry run, then the agent runs it
+  (level B):** `norn model publish --yes` (through `fafnir-host norn publish`), the
+  registry sync that publishes, a full history (`fafnir-host norn backfill-history`
+  and its loads), `fafnir forecast promote`, and deploying a released norn tag
+  (`fafnir-host deploy norn vX.Y.Z`).
+- **Authorized alone (level C):** a purge, fafnir's command, one at a time.
+- **The operator's (level D):** anything that changes the agent's own access.
+
+The decisions are unchanged: publishing, a full history, a promotion and a purge are
+still the owner's. What changes is that the agent on the host runs them once the owner
+has said so, and the permission prompt is where that is said. The three skills of
+decision 7, when written (VM-A12), state the levels; their host steps stay in fafnir's
+`fafnir-forecasts` skill.
+

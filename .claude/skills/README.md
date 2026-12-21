@@ -8,13 +8,14 @@ refusals that have been seen. Until then this directory holds only this note.
 | Skill | What it will do | Runbook it cites |
 |---|---|---|
 | `add-series` | Add a series: specification, implementation, tests (the leakage test and a value worked by hand), research runs, evaluation against its benchmark, an ADR and a pull request; when the owner wants it, a new model version | `docs/runbooks/add-series.md` |
-| `retire-series` | Retire a series softly, keeping its definition, history and lineage; through a new model version when it is in production; a purge only as fafnir's operator command | `docs/runbooks/retire-series.md` |
-| `promote-model` | Take a draft model version to production: the owner-approved backfill, the evaluation against benchmarks, `norn model publish --yes` (the owner), then the hand-off to fafnir's registry sync, load and promote (the operator) | `docs/runbooks/new-model-version.md`, `docs/runbooks/reproduce-run.md` |
+| `retire-series` | Retire a series softly, keeping its definition, history and lineage; through a new model version when it is in production; a purge only as fafnir's command, on the owner's authorization of that purge | `docs/runbooks/retire-series.md` |
+| `promote-model` | Take a draft model version to production: the owner-approved backfill, the evaluation against benchmarks, `norn model publish --yes` (the owner), then the hand-off to fafnir's registry sync, load and promote (the owner authorizes; the host agent runs them) | `docs/runbooks/new-model-version.md`, `docs/runbooks/reproduce-run.md` |
 
 Each skill states what an agent does without asking (code, tests, research runs,
 drafts, dry runs) and what needs the owner (publishing a version, any full-history
-load, a contract change, a purge). Steps on the warehouse host are handed to fafnir's
-`fafnir-forecasts` skill, never repeated here. The analyst skills are alpha-tango's
+load, a contract change, a purge); once the owner authorizes such an item, the
+agent on the host runs it (fafnir ADR 0010, amendments 2026-12-21). Steps on the
+warehouse host are handed to fafnir's `fafnir-forecasts` skill, never repeated here. The analyst skills are alpha-tango's
 `risk-and-forecasting` domain.
 
 fu's `add-factor` and `retire-factor` skills are the models for the first two.
