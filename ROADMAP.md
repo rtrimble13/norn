@@ -7,8 +7,10 @@ are numbered once, in the master roadmap, and this file uses those numbers:
 in rtrimble13/fafnir. The decisions behind it are in the
 [open-questions memo](https://github.com/rtrimble13/fafnir/blob/main/doc/plans/forecast-open-questions.md) and in [`docs/adr/`](docs/adr/).
 
-Status on 2026-12-06: **G1 passed; VM-A1, the scaffold, built (0.1.0). Nothing is
-computed yet.** The ADRs were accepted at gate G1. The issues below were created in
+Status on 2026-12-21: **G1 passed 2026-12-06; norn is at 0.32.0, installed on the host
+at `/opt/norn` (fafnir#355, 2026-12-19).** VM-A1 is built; VM-A4, VM-A5, VM-A6 and
+VM-A8 are in progress (see the milestone table); VM-A11's pilot (G3) waits on
+`us_ret_v1`'s run and A8-6 (norn#88). The ADRs were accepted at gate G1. The issues below were created in
 `rtrimble13/norn` at G1, with the labels shown; each draft ID (`A4-3`) links its issue.
 
 Requirement IDs (RV1 to RV17) are the master's. In short: RV1 estimates and forecasts
@@ -34,7 +36,7 @@ same pull request that settles it.
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); fits that a rounding error does not move (0.18.0, A4-18, norn#69) |
 | VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | in progress: the security-return benchmarks (A5-1, 0.19.0; `us_ret_v1`'s run after A5-3); the asset classes, their proxies' monthly returns and presence (A5-2, 0.20.0); the asset-class covariance (A5-4, 0.21.0); the CMAs and equity's blocks from the statements (A5-3, 0.22.0); the curve, the DQ flags and the calendar read through `duk` (0.23.0); long-horizon volatility and the reverse-optimization cross-check (A5-5, 0.24.0); `us_cma_v1@1` as a draft and its run, the CMA datasets and the trailing-history benchmark (A5-3, 0.25.0; `us_ret_v1`'s run next) |
-| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_ret_v1` and `us_cma_v1` after VM-A5; the aggregates and asset classes it states, 0.32.0); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0); `norn run reproduce` (A6-5, 0.16.0); the lifecycle commands (A6-7, 0.17.0) |
+| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_cma_v1@1` runs as a draft since 0.25.0, `us_ret_v1` next; the aggregates and asset classes it states, 0.32.0); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0); `norn run reproduce` (A6-5, 0.16.0); the lifecycle commands (A6-7, 0.17.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | in progress: the generic evaluation layer (A8-2, 0.26.0); targets at maturity and the pending rule (A8-1, 0.27.0); accuracy aggregates of variance and VaR (A8-3, 0.28.0); fit diagnostics (A8-3, 0.29.0); thresholds, `norn score` and `norn diagnose` (A8-4, 0.30.0) |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
 | VM-A12 | Skills and runbooks (norn's part) | VM-A11's pilot | RV9, RV12 | not started |
@@ -178,16 +180,15 @@ from a released fafnir.
 - Goal: every read norn makes, in one module, returning panels plus lineage blocks.
 - RV-IDs: RV2, RV4. ADRs: 0006. Blocked by: A1-1; the `panel_bars` part by fafnir VM-A3.
 - Acceptance:
-  - [ ] the Phase A reads of ADR 0006 decision 2, each returning its lineage block
-    (0.2.0: every read is in `norn.data.READS`; open until `duk` gives `calendar_days`,
-    `treasury_rates` and `factor_specific` a full lineage block and has the bulk DQ read)
+  - [x] the Phase A reads of ADR 0006 decision 2, each returning its lineage block
+    (0.2.0: every read is in `norn.data.READS`; 0.23.0: the calendar, the curve and the
+    DQ flags read through `duk` with their own lineage blocks, #79, on fafnir#395 and #396)
   - [x] `DukSource` refuses a fafnir older than the release with `panel_bars` (exit 3)
   - [x] `FixtureSource` serves the same columns from Parquet
   - [x] a test: no module but `norn.data` imports `duk`
   - [x] `panel_classification` is read only when the configuration enables sectors, and the gate refuses otherwise
-  - [ ] the open error-level DQ flags read in bulk (fafnir ADR 0042 §1); if `duk` has no such read, an issue in fafnir adds it and this box waits on it
-    (0.2.0: `duk` has no such read; `DukSource.dq_flags` refuses, exit 3, and the fixture
-    serves norn's proposed columns)
+  - [x] the open error-level DQ flags read in bulk (fafnir ADR 0042 §1); if `duk` has no such read, an issue in fafnir adds it and this box waits on it
+    (0.23.0: `duk`'s `panel_dq_flags`, fafnir 3.46.0, #79; norn#5 closed 2026-12-21)
 
 **A4-2 — The golden fixture and its generator** ([norn#6](https://github.com/rtrimble13/norn/issues/6))
 - Labels: `op-forecasts`, `milestone:VM-A4`
@@ -704,6 +705,7 @@ backfilled; fafnir loads a fixture score artifact.
   - [ ] a fund or ETF that closes gets zero after its last bar; another uncovered security is `refused`, counted by reason
   - [ ] an aggregate with a pending member is pending
   - [ ] a later score run resolves a pending target when the return arrives and recomputes the aggregates it touches (fixture: the second delisting's return added)
+- Status: built (0.27.0); norn#31 closed 2026-12-16.
 
 **A8-2 — The generic evaluation layer** ([norn#32](https://github.com/rtrimble13/norn/issues/32))
 - Labels: `op-forecasts`, `milestone:VM-A8`
@@ -714,6 +716,7 @@ backfilled; fafnir loads a fixture score artifact.
   - [ ] each matches a hand-computed example committed with its arithmetic
   - [ ] the HAC lag count has no default; a test that h-session callers pass ≥ h − 1
   - [ ] a test: the module imports nothing else from norn
+- Status: built (0.26.0); norn#32 closed 2026-12-16.
 
 **A8-3 — The model evaluation layer and accuracy aggregates** ([norn#33](https://github.com/rtrimble13/norn/issues/33))
 - Labels: `op-forecasts`, `milestone:VM-A8`
@@ -725,6 +728,7 @@ backfilled; fafnir loads a fixture score artifact.
   - [ ] live and backfilled never pooled
   - [ ] fit diagnostics: Ljung–Box on z and z², sign bias for GJR, convergence and fallback rates by reason, persistence and κ distributions, refit-to-refit parameter change, HAR coefficient signs, term-structure consistency
   - [ ] fu's one-day risk forecasts scored when the fixture holds a fu run; absent fu runs are reported, not zero
+- Status: built (0.28.0, #85; 0.29.0, #86); norn#33 closed 2026-12-21. The last box, fu's risk forecasts, moved to A8-6 (norn#88) by the owner's decision: no fixture holds a fu run yet.
 
 **A8-4 — Thresholds, `norn diagnose` and `norn score`** ([norn#34](https://github.com/rtrimble13/norn/issues/34))
 - Labels: `op-forecasts`, `milestone:VM-A8`
@@ -757,6 +761,7 @@ backfilled; fafnir loads a fixture score artifact.
   - [ ] the ten-day VaR and ES backtests
   - [ ] aggregates scored, with a pending member's aggregate pending
   - [ ] the returns family (out-of-sample R², Clark–West) and the CMA track record on rolling month-end vintages, without significance claims
+  - [ ] fu's one-day risk forecasts scored when the fixture holds a fu run; absent fu runs are reported, not zero (moved from A8-3, 2026-12-21)
 
 ### VM-A11 — Backfill (norn's part)
 
