@@ -161,7 +161,9 @@ once, `__version__` in `src/norn/__init__.py`. A pull request that changes what 
 (`scripts/check_version.py`) is the gate; merging publishes `vX.Y.Z`. Never tag by
 hand. A change that alters computed values, or the pinned `arch` version, is at least a
 minor release while the version is `0.y.z`. NumPy and SciPy are pinned exactly beside
-`arch`, and Python is 3.12 or later (ADR 0001's amendment of 2026-12-11).
+`arch`, and Python is 3.12 or later (ADR 0001's amendment of 2026-12-11). pyarrow is
+pinned exactly too, because its version is written into every Parquet file (ADR 0001's
+amendment of 2026-12-21).
 
 ## Where things go
 

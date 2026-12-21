@@ -140,3 +140,21 @@ So, by the owner's decisions of 2026-12-11:
 - pandas, pyarrow and jsonschema keep lower bounds. They read and write, and do not fit.
   A change in a Parquet file's bytes from a new pyarrow shows in the reproduction test
   (A6-5), which compares values, not bytes.
+
+## Amendment (2026-12-21): pyarrow pinned
+
+The amendment of 2026-12-11 left pyarrow at a lower bound (`pyarrow>=17`), on the view
+that it reads and writes and does not fit. That held for values, not for bytes. pyarrow
+writes its own version into every Parquet file's metadata (`created_by`), so a new
+pyarrow changes every file's bytes while the tables stay equal. On 2026-12-21 CI
+installed pyarrow 27.0.0 in place of 26.0.1, and `tests/test_golden_fixture.py` failed
+on `main` and on every pull request: the regenerated fixture's `SHA256SUMS` no longer
+matched the committed one, though every table read back equal (norn#91).
+
+So, by the owner's decision of 2026-12-21:
+
+- **pyarrow is pinned to one exact version**, `pyarrow==26.0.1`, the version the
+  committed golden fixture was written with.
+- Moving it is the owner's decision. In the same pull request the golden fixture and the
+  golden expected outputs are made again, and their checksums committed.
+- pandas and jsonschema keep lower bounds.
