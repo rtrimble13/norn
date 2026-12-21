@@ -7,6 +7,13 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.32.1] - 2026-12-21
+
+- pyarrow is pinned to 26.0.1 (ADR 0001, amendment of 2026-12-21). pyarrow writes its
+  version into every Parquet file, so pyarrow 27.0.0 changed the bytes of the golden
+  fixture, though not its tables, and `tests/test_golden_fixture.py` failed on `main`.
+  No computed value changes.
+
 ## [0.32.0] - 2026-12-18
 
 - `norn registry export` states the aggregates and asset classes the model's rows name,

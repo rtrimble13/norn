@@ -17,11 +17,13 @@ classifiers = [
 # `arch`, NumPy and SciPy are pinned to one exact version each (ADR 0001, ADR 0002):
 # an upgrade can move numbers, so it is at least a minor release, the owner's decision,
 # with the golden expected outputs made again and the cross-check passing on it.
+# pyarrow is pinned too (ADR 0001, amendment of 2026-12-21): it writes its version into
+# every Parquet file, so a new one moves the bytes of the golden fixture and of a run.
 dependencies = [
     "numpy==2.5.5",
     "pandas>=2.2",
     "scipy==1.18.1",
-    "pyarrow>=17",
+    "pyarrow==26.0.1",
     "jsonschema>=4.21",
     "arch==9.0.0",
 ]
