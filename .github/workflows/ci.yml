@@ -21,13 +21,21 @@ env:
 
 jobs:
   check:
-    name: lint · types · tests (py${{ matrix.python }})
+    name: lint · types · tests (py${{ matrix.python }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         python: ["3.12", "3.13"]
+        # The suite in two parts of about equal time, a runner each: the files that fit
+        # every model over the golden fixture (LONG), and every other file, so that a new
+        # one is in the second part without being named here.
+        part: [long, rest]
+    env:
+      LONG: >-
+        tests/test_walkforward_golden.py tests/test_leakage.py
+        tests/test_golden_expected.py tests/test_reproduce.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -36,7 +44,9 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        # pytest-xdist is the workflow's own: it only spreads the tests over the cores, so
+        # it is not in the package's dev tools, whose change would be a release.
+        run: python -m pip install -e ".[dev]" pytest-xdist==3.9.0
       - name: Lint
         run: |
           ruff check .
@@ -45,8 +55,19 @@ jobs:
         run: mypy
       - name: Tests
         # -rs: the cross-check's tests that need `ag` are skipped here, saying so; the
-        # crosscheck job below runs them.
-        run: python -m pytest -rs
+        # crosscheck job below runs them. One worker a core, a file's tests on one worker
+        # (they share its fixtures), and one BLAS thread each, so workers do not compete.
+        env:
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          if [ "${{ matrix.part }}" = long ]; then
+            files="$LONG"
+          else
+            files="tests"
+            for f in $LONG; do files="$files --ignore=$f"; done
+          fi
+          python -m pytest -rs -n auto --dist loadfile --durations=15 $files
 
   version:
     name: version gate
