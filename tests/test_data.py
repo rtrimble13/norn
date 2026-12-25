@@ -33,6 +33,10 @@ def source() -> FixtureSource:
     return FixtureSource(READS_DIR)
 
 
+#: The fixture's version of fu's model.
+FU = "fu_golden@1"
+
+
 def _call(src: Any, name: str) -> data.Read:
     """Each read with arguments that cover the fixture."""
     lo, hi = date(2022, 1, 3), date(2025, 1, 31)
@@ -43,6 +47,12 @@ def _call(src: Any, name: str) -> data.Read:
         return method(["shares_outstanding"], lo, hi)  # type: ignore[no-any-return]
     if name == "delisting_returns":
         return method([1005, 1006], lo, hi)  # type: ignore[no-any-return]
+    if name == "factor_models":
+        return method()  # type: ignore[no-any-return]
+    if name == "factor_risk":
+        return method([1001, 1005], lo, hi, FU)  # type: ignore[no-any-return]
+    if name in ("factor_exposures", "factor_covariance"):
+        return method(date(2024, 7, 1), FU)  # type: ignore[no-any-return]
     if name == "classification":
         return method(SECTORS)  # type: ignore[no-any-return]
     return method(lo, hi)  # type: ignore[no-any-return]
@@ -66,7 +76,8 @@ def test_the_registry_names_every_read_once_and_every_source_serves_it() -> None
         assert public == set(names), cls
     for spec in READS:
         assert spec.name in CONTRACT
-        assert set(spec.dated_by) <= set(CONTRACT[spec.name]), spec.name
+        if spec.name != "factor_covariance":  # one session's matrix: its block dates it
+            assert set(spec.dated_by) <= set(CONTRACT[spec.name]), spec.name
 
 
 @pytest.mark.parametrize("name", [r.name for r in READS])
@@ -181,6 +192,16 @@ def test_delisting_returns_are_fus_imputed_rows_only(source: FixtureSource) -> N
         source.delisting_returns(None, date(2024, 1, 2), date(2025, 1, 31))  # type: ignore[arg-type]
 
 
+def test_fus_covariance_is_the_latest_on_or_before_the_day(source: FixtureSource) -> None:
+    read = source.factor_covariance(date(2025, 1, 31), FU)  # fu's last run is 01-30's
+    assert read.lineage["as_of"] == "2025-01-30"
+    codes = [r["factor_code"] for r in source.factor_models().table.to_pylist()]
+    assert read.table["factor"].to_pylist() == codes
+    assert read.table.column_names == ["factor", *codes]
+    none = source.factor_covariance(date(2024, 5, 31), FU)
+    assert none.table.num_rows == 0 and none.lineage["as_of"] is None
+
+
 def test_classification_is_read_only_behind_the_sectors_gate(source: FixtureSource) -> None:
     with pytest.raises(ReadGated, match="fafnir ADR 0028") as refused:
         source.classification(AGGREGATES_V1)
@@ -244,7 +265,8 @@ def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str
         return fn
 
     for name, spec in ((r.name, r) for r in READS):
-        setattr(panels, spec.duk_read, panel(name, spec.duk_read))
+        where = factors if spec.duk_read.startswith("factor_") else panels
+        setattr(where, spec.duk_read, panel(name, spec.duk_read))
 
     def factor_specific(*, dsn: str, security_ids: list[int], **kwargs: Any) -> _Panel:
         whole = source.table("delisting_returns")
@@ -346,6 +368,37 @@ def test_duk_source_reads_the_dq_flags_the_curve_and_the_calendar_through_duk(
     with pytest.raises(ReadGated):
         src.classification(AGGREGATES_V1)
     assert src.classification(SECTORS).table.num_rows > 0
+
+
+def test_duk_source_reads_fus_risk_through_duk(fake_duk: dict[str, types.ModuleType]) -> None:
+    """A session's exposures and covariance, by fu's version. A session before fu's first
+    covariance is an empty read; any other refusal of duk's stands."""
+    src = DukSource(DSN)
+    calls = fake_duk["duk.datasource.panels"].calls  # type: ignore[attr-defined]
+    day = date(2024, 7, 1)
+    assert src.factor_models().lineage == _lineage("factor_models")
+    src.factor_exposures(day, FU)
+    assert calls["factor_exposures"] == {"date": day, "model": FU}
+    src.factor_covariance(day, FU)
+    assert calls["factor_covariance"] == {"date": day, "model": FU}
+    assert src.factor_risk([1001], day, day, FU).lineage["args"]["model"] == FU
+    factors = fake_duk["duk.datasource.factors"]
+
+    def refusing(message: str) -> Any:
+        def fn(**kwargs: Any) -> _Panel:
+            raise DataSourceError(message)
+
+        return fn
+
+    factors.factor_covariance = refusing(  # type: ignore[attr-defined]
+        "no factor covariance of fu_golden@1 on or before 2024-07-01: it is produced once 252 "
+        "sessions of factor returns exist (fu ADR 0007)"
+    )
+    none = src.factor_covariance(day, FU)
+    assert none.table.num_rows == 0 and none.lineage["as_of"] is None
+    factors.factor_covariance = refusing("unknown model 'fu_golden'")  # type: ignore[attr-defined]
+    with pytest.raises(InputError, match="unknown model"):
+        src.factor_covariance(day, FU)
 
 
 def test_duk_source_keeps_only_fus_imputed_rows(fake_duk: dict[str, types.ModuleType]) -> None:

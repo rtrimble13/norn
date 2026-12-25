@@ -141,7 +141,8 @@ def test_two_delistings_only_one_with_an_extract() -> None:
     assert universe[1006]["last_trade_date"] == date(2024, 8, 30)
     assert universe[1006]["acquirer_security_id"] == 1020
     extract = read("factor_specific")
-    assert set(extract["security_id"].to_pylist()) == {1005}
+    # The fu run holds 1006 to its last bar, and no imputed return for it.
+    assert max(r["date"] for r in rows("factor_specific", 1006)) == date(2024, 8, 30)
     imputed = extract.filter(extract["return_imputed"]).to_pylist()
     assert [(r["date"], r["total_return"]) for r in imputed] == [(date(2024, 6, 17), -0.55)]
     for sid, last in ((1005, date(2024, 6, 14)), (1006, date(2024, 8, 30))):

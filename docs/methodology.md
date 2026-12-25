@@ -133,6 +133,7 @@ lineage block, copied into the manifest.
 | `panel_statements` | the SF1 items of §8.2, every version with `known_from`, `known_to` | joined as of each origin in memory |
 | `panel_classification` | SIC intervals | sector aggregates only, gated on fafnir ADR 0028 (§4.4) |
 | `factor_specific` (`duk factor specific`) | rows with `return_imputed` true: fu's imputed delisting return | targets only (§9.1), never an input to a forecast |
+| `factor_models`, `factor_specific`, `factor_exposures`, `factor_covariance` | the version of fu's model in production, its one-day specific risk and specific return, a session's industry and style exposures, and the daily factor covariance made at that close | scored in the evaluation report (§9.9), never an input to a forecast |
 | the XNYS calendar | sessions, month-ends, window ends | |
 
 ### 3.2 Valid one-session returns
@@ -1506,6 +1507,40 @@ result is `does_not_meet` when any condition fails, `not_evaluated` when none fa
 cannot be judged (no test, no market history, no voting cell), else `meets`. A return
 model is judged against each of its baselines apart: (1) is R²_OS > 0, (2) the baseline's
 test (§9.5), and (3) and (4) read squared error, (4) by Diebold–Mariano.
+
+### 9.9 fu's one-day risk forecasts
+
+Read, never produced, and scored in a volatility model's evaluation report alone
+(`norn.fu_risk`, `fu_risk` in the report; A8-6). At the close of t fu's model gives each
+security it covers a specific risk s_t (daily), exposures x_t and a daily factor
+covariance F_t. x is 1 on the market, 1 on the security's industry, and its final style
+exposures.
+
+- **The total variance**, x_t′F_t x_t + s_t², is the forecast of the return's variance as
+  fu composes it. It is scored as a one-session volatility forecast is (§9.3): L_Q′
+  against x²_{t+1}, beside the model's EWMA over the same origins and securities, with
+  the one-sided Diebold–Mariano test over origins and the slices of §9.7.
+  `fallback_with` holds fu's structural specific risks (a short own history).
+- **The specific variance**, s_t², is a forecast of the specific part of the return
+  alone, so against the squared total return it would be too low by the factor part for
+  every security. It is compared with fu's own specific return on t + 1, e_{t+1}: the
+  ratio ∑ e² / ∑ s², the bias statistic √mean(e²/s²), both 1 if the risk is right, and
+  mean L_Q′. It has no benchmark, since EWMA forecasts the whole return, and no test.
+- **What fu does not forecast is counted, never zero.** Of the security-origins with a
+  matured one-session EWMA forecast, those without a fu forecast are counted by the
+  first of: no row of fu's, out of its coverage, no specific risk, no exposures, no
+  covariance made at that close (an older one is not used in its place). A forecast
+  whose next session fu has not loaded, or has no specific return for, is counted too:
+  a delisting is among the latter, since fu imputes the total return and no specific
+  one, so the calibration leaves delistings out.
+- **An absent run is reported.** The report states how many of its origins have a fu
+  run, and that none has, or that no version is in production, when that is so.
+- **The version** is the one in production, or the one `--fu-model` names. Its rows are
+  each session's current run, and `duk` does not say when a run was made: `live` and
+  `backfilled` are norn's forecast's provenance.
+
+It is evidence on fu's model, not a condition of §9.8 for norn's: which risk forecast
+serves which use is Phase B's to decide (§12).
 
 ## 10. Model-fit diagnostics
 

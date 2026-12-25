@@ -99,7 +99,8 @@ Identities that hold exactly, checked to machine tolerance:
 
 Compute outputs up to origin t. Then alter every input dated after t — prices, bars,
 rates by publication date, statements known later, universe events, attribute
-snapshots, fu's imputed delisting returns for later delistings — and recompute. Outputs at t
+snapshots, fu's imputed delisting returns for later delistings, its risk, exposures and
+covariances — and recompute. Outputs at t
 and before must be identical, bit for bit. A second form perturbs a statement after
 its period end but before its knowledge date, which catches a join on period end. A
 third moves a refit's window end one session past the origin and requires the test to
@@ -141,6 +142,10 @@ And the rules that decide what is scored:
   hand from the 12·Y months after the origin; a window is scored only once its last
   month-end and session t + h have closed; US equity is pending with the market; the
   aggregates read a year at a time give the targets of one read.
+- **fu's risk forecasts** (`tests/test_fu_risk.py`). A security's x′Fx + s² by hand, each
+  reason a security has none, and the comparison with EWMA and the specific return by
+  hand; on the fixture's fu run the report's losses recomputed from the returns; a period
+  without a fu run, and no version in production, are stated and nothing is zero.
 
 ### 7. Artifact contract (norn's side)
 
@@ -200,6 +205,7 @@ cases:
 | a planted failed fit | `not_converged` or `nonstationary`, and the fallback rule |
 | a security with less than 504 sessions | EWMA and HAR only; history counts |
 | the market and size buckets | aggregates and a pending member |
+| a synthetic fu run: a covariance that starts a month late, a structural risk, a security that leaves its coverage | fu's one-day risk forecasts scored, and counted where absent |
 | the risk-free rate, part of the Treasury curve, two asset-class proxies | excess returns; the CMAs and the asset-class covariance |
 
 The generator writes the three sets the project strategy names: the database seed

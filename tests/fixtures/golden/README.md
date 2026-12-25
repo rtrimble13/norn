@@ -22,7 +22,10 @@ them, filtering as duk's read filters the warehouse.
 | `treasury_vintages.parquet` | `panel_treasury_rates` | every vintage of six DGS tenors; a read as of a date is taken from it |
 | `statements.parquet`, `splits.parquet` | `panel_statements` and its `splits` extra | |
 | `dq_flags.parquet` | `panel_dq_flags` | every flag, any severity; the read keeps error level |
-| `factor_specific.parquet` | `factor_specific` | an extract: 1005's last five rows and fu's imputed return |
+| `factor_specific.parquet` | `factor_specific` | the synthetic fu run's specific returns and risk, and 1005's last five rows with fu's imputed return |
+| `factor_models.parquet` | `factor_models` | one version, `fu_golden@1`, in production |
+| `factor_exposures.parquet` | `factor_exposures` | industry and final style exposures; the read takes one session's |
+| `factor_covariance.parquet` | `factor_covariance` | every session's matrix, dated; the read takes the latest on or before a day |
 | `classification.parquet` | `panel_classification` | read only behind the sectors gate |
 
 `seed/` is the database seed for fafnir's CI: the facts the reads are computed from,
@@ -81,7 +84,7 @@ The hard cases (test strategy, test 9), by security:
 1003  a 2-for-1 split (ex 2023-06-15): one total return across it
 1004  quarterly cash dividends: total versus price return
 1005  bankruptcy (NASDAQ), last bar 2024-06-14; fu's imputed return (-0.55, flagged
-      ``return_imputed``) on 2024-06-17 in ``reads/factor_specific.parquet``
+      ``return_imputed``) on 2024-06-17 in ``reads/factor_specific.parquet``; no exposures
 1006  merger, last bar 2024-08-30, event recorded 2024-09-04; no fu return: pending
 1007  a stale stretch: 8 repeated closes 2024-03-11..2024-03-20, each bar with an open
       error-level ``stale`` DQ flag
@@ -131,8 +134,18 @@ earlier prices by den/num and volumes by num/den; a cash dividend D multiplies
 earlier prices by (P − D)/P, P the raw close on the last bar before the ex-date. The
 risk-free return follows ``mart.fn_risk_free``.
 
-What the seed does not hold: fu's imputed return as a factor run artifact made by fu
-itself (the test strategy asks for one). ``reads/factor_specific.parquet`` is an extract
-in ``duk factor specific``'s columns, enough for norn; the artifact needs fu run on
-the fixture and is open.
+**The fu run** (``FU_IDS``). ``fu_golden@1`` is in production, with a market factor, two
+industries and two styles, over 2024-05-01 to 2025-01-30: exposures and specific risk
+from the first session, a covariance from 2024-06-03, so May has none, and nothing for
+the last session of the fixture. Factor returns, exposures and the seeds of the two
+EWMAs are drawn from a stream of their own (``[SEED, FU_STREAM]``); a specific return is
+the session's total return less the previous close's exposures times the factor returns;
+specific risk is an EWMA of its squares with an 84-session half-life, the covariance one
+of the factor returns' products at 126. 1010's specific risk is flagged structural
+(a short history), 1021 leaves fu's coverage on 2024-12-16, a row with ``covered`` false
+and no risk, and 1006's rows end with its last bar.
+
+What the seed does not hold: a factor run artifact made by fu itself (the test strategy
+asks for one). The four ``factor_*`` files are in the columns of ``duk``'s reads, enough
+for norn; the artifact needs fu run on the fixture and is open.
 ```

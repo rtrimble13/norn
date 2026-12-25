@@ -584,6 +584,7 @@ def _report(args: argparse.Namespace) -> Result:
         batch_size=args.batch_size,
         dry_run=args.dry_run,
         market_history=args.market_history,
+        fu_model=args.fu_model,
     )
     return result.summary()
 
@@ -804,6 +805,11 @@ def _add_report(top: Any) -> None:
     sub.add_argument("--dry-run", action="store_true", help="compute and print; write nothing")
     sub.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE, help="securities per batch")
     _add_history_arg(sub)
+    sub.add_argument(
+        "--fu-model", metavar="NAME@VERSION",
+        help="the version of fu's model whose one-day risk forecasts are scored beside a "
+        "volatility model's (default: the one in production)",
+    )  # fmt: skip
     sub.set_defaults(handler=_report, name="report", planned=False)
 
 

@@ -390,3 +390,11 @@ score run does, never by recomputing it.
 The contract's schema is unchanged. Its meaning widens: a `norn_run` input of a **compute**
 run may name a run of another model. fafnir's loader checks each against the runs it
 holds, and must accept another model's there; a score run's still name its own.
+
+## Amendment (2026-12-25): fu's model read for scoring (A8-6, norn#88)
+
+`factor_models`, `factor_exposures` and `factor_covariance` were to be read in Phase B.
+The evaluation report reads them now, with `factor_specific`'s specific risk, to score
+fu's one-day risk forecasts (ADR 0007's amendment of the same date). They are read in
+`norn.data` through `duk`, a session's cross-section and matrix at a time, are in the
+leakage test, and are an input of no forecast. `factor_returns` is still Phase B's.

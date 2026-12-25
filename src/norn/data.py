@@ -181,6 +181,39 @@ CONTRACT: dict[str, dict[str, pa.DataType]] = {
         "total_return": pa.float64(),
         "return_imputed": pa.bool_(),
     },
+    # fu's model versions and their factors, in position order: which version is in
+    # production, and what each row and column of its covariance is.
+    "factor_models": {
+        "model_name": pa.string(),
+        "model_version": pa.string(),
+        "model_status": pa.string(),
+        "config_hash": pa.string(),
+        "published_at": _UTC_US,
+        "position": pa.int32(),
+        "factor_code": pa.string(),
+        "role": pa.string(),
+    },
+    # duk factor specific again, the columns fu's risk forecasts are scored from.
+    "factor_risk": {
+        "security_id": pa.int64(),
+        "date": pa.date32(),
+        "run_id": pa.string(),
+        "covered": pa.bool_(),
+        "specific_return": pa.float64(),
+        "specific_risk": pa.float64(),
+        "specific_risk_structural": pa.bool_(),
+    },
+    # One session's cross-section; the model's styles are float64 columns beside these.
+    "factor_exposures": {
+        "security_id": pa.int64(),
+        "date": pa.date32(),
+        "run_id": pa.string(),
+        "industry_code": pa.string(),
+    },
+    # One session's matrix, labelled: a float64 column per factor beside ``factor``.
+    "factor_covariance": {
+        "factor": pa.string(),
+    },
     "classification": {
         "security_id": pa.int64(),
         "scheme": pa.string(),
@@ -208,7 +241,8 @@ class ReadSpec:
     gate: str | None = None
 
 
-#: Every read norn makes (ADR 0006 decision 2, the Phase A reads). The leakage test
+#: Every read norn makes (ADR 0006 decision 2, the Phase A reads, and fu's model, risk,
+#: exposures and covariance, which the evaluation report scores: A8-6). The leakage test
 #: enumerates this; a Source method that is not here fails a test.
 READS: tuple[ReadSpec, ...] = (
     ReadSpec("prices", "panel_prices", ("trade_date",)),
@@ -225,6 +259,10 @@ READS: tuple[ReadSpec, ...] = (
     ReadSpec("statements", "panel_statements", ("known_from",)),
     ReadSpec("dq_flags", "panel_dq_flags", ("trade_date", "detected_at", "resolved_at")),
     ReadSpec("delisting_returns", "factor_specific", ("date",)),
+    ReadSpec("factor_models", "factor_models", ("published_at",)),
+    ReadSpec("factor_risk", "factor_specific", ("date",)),
+    ReadSpec("factor_exposures", "factor_exposures", ("date",)),
+    ReadSpec("factor_covariance", "factor_covariance", ("date",)),
     ReadSpec(
         "classification",
         "panel_classification",
@@ -279,6 +317,16 @@ class Source(Protocol):
     def delisting_returns(
         self, security_ids: Sequence[int], start: date, end: date, model: str | None = None
     ) -> Read: ...
+
+    def factor_models(self) -> Read: ...
+
+    def factor_risk(
+        self, security_ids: Sequence[int], start: date, end: date, model: str
+    ) -> Read: ...
+
+    def factor_exposures(self, day: date, model: str) -> Read: ...
+
+    def factor_covariance(self, day: date, model: str) -> Read: ...
 
     def classification(
         self, aggregates: AggregatesConfig, security_ids: Sequence[int] | None = None
@@ -499,6 +547,42 @@ class DukSource:
         imputed = table.filter(pc.fill_null(table["return_imputed"], False))
         return Read(imputed, dict(panel.lineage))
 
+    def factor_models(self) -> Read:
+        """fu's registered model versions, one row per version and factor."""
+        return self._panel("factor_models", self._factors.factor_models)
+
+    def factor_risk(self, security_ids: Sequence[int], start: date, end: date, model: str) -> Read:
+        """fu's one-day specific risk and specific return per security and session, from
+        each session's current run; no row where fu has none."""
+        _range(start, end, "factor_risk")
+        return self._panel(
+            "factor_risk",
+            self._factors.factor_specific,
+            security_ids=_ids(security_ids),
+            start_date=start,
+            end_date=end,
+            model=model,
+        )
+
+    def factor_exposures(self, day: date, model: str) -> Read:
+        """fu's exposures at the close of ``day``, every security of its cross-section."""
+        return self._panel(
+            "factor_exposures", self._factors.factor_exposures, date=day, model=model
+        )
+
+    def factor_covariance(self, day: date, model: str) -> Read:
+        """fu's daily factor covariance in force on ``day``. The block's ``as_of`` is the
+        session it was made at, which may be earlier. An empty table when fu had made none
+        by then, which duk refuses in words that name it; any other refusal stands."""
+        try:
+            return self._panel(
+                "factor_covariance", self._factors.factor_covariance, date=day, model=model
+            )
+        except InputError as exc:
+            if "no factor covariance of" not in str(exc):
+                raise
+        return Read(NO_COVARIANCE, _no_covariance(day, model, self._fafnir_version))
+
     def classification(
         self, aggregates: AggregatesConfig, security_ids: Sequence[int] | None = None
     ) -> Read:
@@ -508,6 +592,22 @@ class DukSource:
             self._panels.panel_classification,
             security_ids=_ids(security_ids),
         )
+
+
+#: What a covariance read holds when fu had made none by the day asked.
+NO_COVARIANCE = pa.table({"factor": pa.array([], pa.string())})
+
+
+def _no_covariance(day: date, model: str, version: str) -> dict[str, Any]:
+    return {
+        "read": "factor_covariance",
+        "run_ids": [],
+        "notes": [f"no factor covariance on or before {day}"],
+        "as_of": None,
+        "read_at": "1970-01-01T00:00:00+00:00",
+        "fafnir_version": version,
+        "args": {"date": day.isoformat(), "model": model},
+    }
 
 
 #: The file each read is served from in a fixture directory.
@@ -523,6 +623,10 @@ FIXTURE_FILES: dict[str, str] = {
     "splits": "splits",
     "dq_flags": "dq_flags",
     "delisting_returns": "factor_specific",
+    "factor_models": "factor_models",
+    "factor_risk": "factor_specific",
+    "factor_exposures": "factor_exposures",
+    "factor_covariance": "factor_covariance",
     "classification": "classification",
 }
 
@@ -543,6 +647,7 @@ class FixtureSource:
     read filters the warehouse; the files hold the read over the fixture's whole
     range. ``treasury_vintages`` holds every vintage of the curve, from which a read
     as of a date is taken. ``dq_flags`` is in norn's proposed columns.
+    ``factor_covariance`` holds every session's matrix, dated and with its run.
     """
 
     def __init__(self, directory: str | Path) -> None:
@@ -749,6 +854,42 @@ class FixtureSource:
         t = t.filter(pc.fill_null(t["return_imputed"], False))
         args = {**self._args(start, end, ids), "model": model}
         return Read(t, self._lineage("delisting_returns", "factor_specific", args))
+
+    def factor_models(self) -> Read:
+        return Read(
+            self.table("factor_models"), self._lineage("factor_models", "factor_models", {})
+        )
+
+    def factor_risk(self, security_ids: Sequence[int], start: date, end: date, model: str) -> Read:
+        _range(start, end, "factor_risk")
+        ids = _ids(security_ids)
+        t = self._dated("factor_risk", "date", start, end, ids)
+        args = {**self._args(start, end, ids), "model": model}
+        return Read(t, self._runs(self._lineage("factor_risk", "factor_specific", args), t))
+
+    def factor_exposures(self, day: date, model: str) -> Read:
+        t = self._dated("factor_exposures", "date", day, day, None)
+        args = {"date": day.isoformat(), "model": model}
+        return Read(t, self._runs(self._lineage("factor_exposures", "factor_exposures", args), t))
+
+    def factor_covariance(self, day: date, model: str) -> Read:
+        """The latest matrix made on or before ``day``, as duk's read picks it."""
+        t = self.table("factor_covariance")
+        t = t.filter(pc.less_equal(t["date"], _day(day)))
+        if t.num_rows == 0:
+            return Read(NO_COVARIANCE, _no_covariance(day, model, "fixture"))
+        made = pc.max(t["date"])
+        t = t.filter(pc.equal(t["date"], made))
+        args = {"date": day.isoformat(), "model": model}
+        lineage = self._runs(self._lineage("factor_covariance", "factor_covariance", args), t)
+        lineage["as_of"] = made.as_py().isoformat()
+        return Read(t.drop_columns(["date", "run_id"]), lineage)
+
+    @staticmethod
+    def _runs(lineage: dict[str, Any], table: pa.Table) -> dict[str, Any]:
+        """A fu read's block names the fu runs its rows came from."""
+        lineage["run_ids"] = sorted(set(table["run_id"].to_pylist()))
+        return lineage
 
     def classification(
         self, aggregates: AggregatesConfig, security_ids: Sequence[int] | None = None

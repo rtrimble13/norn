@@ -52,6 +52,7 @@ from golden import (
 from norn import aggregates as A
 from norn import cma as CMA
 from norn import cma_run as CR
+from norn import fu_risk as FU
 from norn import realized as R
 from norn import ret_run as RR
 from norn import run as RUN
@@ -69,6 +70,9 @@ START, END = date(2024, 1, 2), date(2024, 9, 30)
 #: and 1006, which delists after t*. The full universe costs 45 s a run (the budgets).
 WALK_IDS = (1001, 1006, 1009, 1010, 1011, 1012, 1013, 1044, 1045)
 
+#: Securities of the fixture's fu run, one of them leaving its coverage.
+FU_IDS = (1001, 1006, 1010, 1021, 1022)
+
 #: The reads the computing paths make today. A path that starts making another read
 #: fails test_the_paths_make_exactly_the_consumed_reads until its outputs join the
 #: comparison here.
@@ -83,6 +87,10 @@ CONSUMED = frozenset(
         "dq_flags",
         "treasury_curve",
         "statements",
+        "factor_models",
+        "factor_risk",
+        "factor_exposures",
+        "factor_covariance",
     }
 )
 #: The asset classes over the fixture (A5-2): the fixture's ETFs stand in for the
@@ -163,6 +171,29 @@ HELD: dict[str, dict[str, str]] = {
     },
     "dq_flags": {"flag_id": "identity", "security_id": "identity"},
     "delisting_returns": {"security_id": "identity", "run_id": "identity of fu's run"},
+    "factor_models": {
+        "model_name": "identity of the version the report names",
+        "model_version": "identity of the version the report names",
+        "model_status": "current-only: which version is read, and the report names it",
+        "model_family": "identity",
+        "config_hash": "identity",
+        "start_date": "a property of the version",
+        "position": "structure: the factors' order",
+        "factor_code": "identity",
+        "factor_name": "identity",
+        "role": "structure: what a factor is",
+    },
+    "factor_risk": {
+        "security_id": "identity",
+        "run_id": "identity of fu's run",
+        "covered": "structure: whether the row has a risk",
+    },
+    "factor_exposures": {
+        "security_id": "identity",
+        "run_id": "identity of fu's run",
+        "industry_code": "identity of a factor; the styles and the covariance move",
+    },
+    "factor_covariance": {"run_id": "identity of fu's run", "factor": "identity"},
     "classification": {
         "security_id": "identity",
         "scheme": "identity",
@@ -173,6 +204,7 @@ HELD: dict[str, dict[str, str]] = {
 #: Dated columns that are lifecycle events, moved later by SHIFT where after t*.
 MOVED: dict[str, tuple[str, ...]] = {
     "universe": ("last_trade_date", "delisted_date", "delist_event_date"),
+    "factor_models": ("published_at",),
 }
 
 
@@ -217,7 +249,9 @@ def perturb(name: str, table: pa.Table, t: date) -> pa.Table:
         i = table.schema.get_field_index(column)
         values = table[column]
         if column in moved:
-            later = pc.fill_null(pc.greater(values, pa.scalar(t, pa.date32())), False)
+            later = after
+            if pa.types.is_date(values.type):
+                later = pc.fill_null(pc.greater(values, pa.scalar(t, pa.date32())), False)
             shifted = pc.add(values, pa.scalar(SHIFT, pa.duration("s")))
             table = table.set_column(
                 i, column, pc.if_else(later, pc.cast(shifted, values.type), values)
@@ -355,6 +389,15 @@ def slice_labels(source: Any) -> pa.Table:
     )
 
 
+def fu_forecasts(source: Any) -> pa.Table:
+    """fu's one-day forecasts as the evaluation report scores them (A8-6, norn#88)."""
+    model = FU.choose_model(source.factor_models().table, None)
+    assert model is not None
+    calendar = source.calendar(START, END).table
+    origins = calendar.filter(calendar["is_open"])["date"].to_pylist()
+    return FU.forecasts(source, model, FU_IDS, origins).table
+
+
 def outputs(source: Any, after: date | None = None) -> Outputs:
     cov = U.coverage(source, START, END)
     real = R.realized(source, START, END)
@@ -388,6 +431,7 @@ def outputs(source: Any, after: date | None = None) -> Outputs:
         "cma.class_presence": (classes.presence, "origin"),
         "cma.equity_months": (equity.table(), "month_end"),
         "slices.labels": (slice_labels(source), "origin"),
+        "fu_risk.forecasts": (fu_forecasts(source), "origin"),
         "ret_run.security_monthend": (ret_outputs(source, after), "origin_date"),
         **{f"cma_run.{name}": (t, "origin_date") for name, t in sorted(run.items())},
     }
@@ -448,6 +492,7 @@ def test_the_perturbation_reaches_the_outputs_after_t(
         "cma_run.aggregate_forecast",
         "cma_run.asset_class_covariance",
         "slices.labels",
+        "fu_risk.forecasts",
         "ret_run.security_monthend",
     ):
         table, column = baseline[name]
@@ -480,10 +525,9 @@ def test_every_read_and_every_column_is_in_the_test() -> None:
         assert perturbed.filter(before).equals(table.filter(before))
 
 
-#: Reads whose fixture rows all fall on or before t*, and why that is acceptable.
-NOTHING_AFTER = {
-    "delisting_returns": "the extract is 1005's, delisted before t*; read as of its own date below",
-}
+#: Reads whose fixture rows all fall on or before t*, and why that is acceptable. (fu's
+#: imputed return is 1005's, dated before t*: it is read as of its own date below.)
+NOTHING_AFTER: dict[str, str] = {}
 
 
 def test_the_fixture_has_rows_after_t_in_every_read() -> None:
