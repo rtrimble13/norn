@@ -432,6 +432,11 @@ Python objects: at the 4 KB a forecast measured on a small run, some 30 GB here.
 market's history (`norn market-history`) is one year of aggregates at a time, 30 to 45 s
 each at A4-14: about 20 minutes, once, and seconds a month after.
 
+With ten-day VaR, ES and its simulated p-values, and the horizons above 63 sessions
+(0.35.0), the same run takes **145 s**, 19 s of it the source, and peaks at 1.29 GB. None
+of its months is old enough for a 126-session target; a month that is reads prices 126
+or 252 sessions past its month-end instead of 63.
+
 ## What the pilot measures
 
 The pilot (VM-A11, G3) reports each of these against the estimate it replaces, from

@@ -23,6 +23,7 @@ import resource
 import sys
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date
 from functools import partial
 from pathlib import Path
@@ -78,7 +79,9 @@ class CachedSource(T.SyntheticSource):
 def artifact(out: Path, n: int, origins: Sequence[date]) -> S.ScoredRun:
     """A run of ``us_vol_v1@1``'s files at ``origins``, as :class:`S.ScoredRun` reads
     them; its manifest holds only what a score run takes from it."""
-    model = US_VOL_V1_1
+    # The synthetic calendar starts later than us_vol_v1's first origin.
+    config = replace(US_VOL_V1_1.config, forecast_origin_start=origins[0])
+    model = replace(US_VOL_V1_1, config=config)
     ids = np.array([s.sid for s in T.universe_spec(n)], dtype=np.int64)
     rng = np.random.default_rng([T.SEED, 1])
     base = 10 ** rng.uniform(-4.5, -3.0, n)
@@ -116,6 +119,7 @@ def artifact(out: Path, n: int, origins: Sequence[date]) -> S.ScoredRun:
                     {
                         "security_id": ids,
                         "series_code": [code] * n,
+                        "refit_date": pa.array([refit[m]] * n, pa.date32()),
                         "training_end": pa.array([refit[m]] * n, pa.date32()),
                         "horizon_sessions": pa.nulls(n, pa.int32()),
                         "omega": base * (1 - alpha - beta),
@@ -123,8 +127,13 @@ def artifact(out: Path, n: int, origins: Sequence[date]) -> S.ScoredRun:
                         "beta": beta,
                         "gamma": np.zeros(n),
                         "kappa": np.full(n, 0.5),
+                        "nu": rng.uniform(3.0, 12.0, n),
+                        "skew_lambda": rng.uniform(-0.2, 0.2, n),
+                        "long_run_var_shrunk": base,
                         "z_q95": np.full(n, -1.6),
                         "z_q99": np.full(n, -2.5),
+                        "z_es95": np.full(n, 2.2),
+                        "z_es99": np.full(n, 3.2),
                     }
                 )
             )

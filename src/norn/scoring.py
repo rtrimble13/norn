@@ -13,15 +13,22 @@ as of a session:
    the model's first origin up to the session before the as-of must be an origin of a
    given run, or the run refuses (exit 3) and names the missing ones. A session with
    two runs of one provenance refuses too: the run to score is fafnir's choice.
-3. **Forecasts.** On daily origins, the horizons a series serves up to 63 sessions that
-   the daily state determines: EWMA, GARCH-t and GJR-skew-t at 1, 5, 10, 21 and 63
+3. **Forecasts.** On daily origins, the horizons a series serves up to 63 sessions
+   (:func:`daily_horizons`): EWMA, GARCH-t and GJR-skew-t at 1, 5, 10, 21 and 63
    (σ²_{t+k|t} by :func:`norn.volatility.garch.fitted_session_variances`, from the state and
    the parameters of the refit the row names, ``__refit``, found in any given run of the
    model; a row served from the EWMA state, φ = 1); HAR at 1, 5 and 21 from its stored
-   values, split evenly over the window's sessions (V^c = n_c V_HAR(h)/h, §9.1); and
-   one-session VaR at 95% and 99% for every family but HAR, the loss about the
-   risk-free return −q_a σ_{t+1|t}, q_a the fit's (Normal for EWMA and for every
-   fallback row, §6.11). Forecasts whose target has not matured as of the as-of are left
+   values, split evenly over the window's sessions (V^c = n_c V_HAR(h)/h, §9.1). On
+   month-end origins alone, the horizons above 63 sessions and HAR's stored ones
+   (:func:`month_end_horizons`): a challenger's capped and blended toward the V̄ of its
+   origin's own refit (:func:`norn.volatility.garch.blended_session_variances`), and
+   not scored where that refit gave none, as it is not served; the EWMA benchmark's
+   flat; HAR's as stored. These are a track record, without a significance claim (§9.6).
+   VaR and ES at 95% and 99% for every family but HAR, losses about the risk-free
+   return, −q_a √V_t(h) and e_a √V_t(h), the constants the fit's (Normal for EWMA and
+   for every fallback row, §6.11): one session on every origin, ten sessions on every
+   tenth session from the model's first origin, so that no two windows overlap (§9.4).
+   Forecasts whose target has not matured as of the as-of are left
    for a later run and counted (``not_matured``), never read (invariant 9).
 4. **Targets** for every forecast that has matured (:func:`norn.realized.realized_targets`),
    with the pending rule.
@@ -44,11 +51,9 @@ run: it is written once (idempotent, ADR 0009 decision 5). A pending target is e
 again by every later run that is given its forecast; once fu's return is loaded the
 read's lineage changes, and so does the run.
 
-Not scored yet, and stated in every score artifact's limitations: horizons above 63
-sessions and HAR's month-end horizons (they need the blend's state from the month-end,
-§6.6), the ten-day VaR and ES, aggregates, and the returns and CMA families (§9.5,
-§9.6); a run of those is refused (A8-6, norn#88). The whole-period comparison a
-promotion rests on is :func:`norn.report.report`'s (A8-5).
+Not scored yet, and stated in every score artifact's limitations: aggregates, and the
+returns and CMA families (§9.5, §9.6); a run of those is refused (A8-6, norn#88). The
+whole-period comparison a promotion rests on is :func:`norn.report.report`'s (A8-5).
 
 **``norn diagnose``** (:func:`diagnose`) judges one artifact's statistics against
 thresholds: the ``diagnostic`` rows it stores, and for a volatility model run, the
@@ -83,6 +88,7 @@ from norn import library as L
 from norn import slices as SL
 from norn._planned import planned
 from norn.artifacts import writer as WR
+from norn.artifacts.assemble import FALLBACK
 from norn.artifacts.datasets import PARAM_COLUMNS, fixed_schema
 from norn.artifacts.manifest import (
     PURPOSES,
@@ -97,18 +103,23 @@ from norn.data import READ_BATCH_SIZE, Source, batches
 from norn.errors import InputError, ThresholdBreach, UsageError
 from norn.evaluation import model as M
 from norn.model import ModelVersion, WalkForwardConfig, resolve_model
-from norn.realized import TargetReader, Targets
+from norn.realized import TargetReader, Targets, open_sessions
 from norn.reproduce import read_original
 from norn.run import SourceFactory, derive_run_id, release, unique_lineage, with_run_id
-from norn.volatility.garch import fitted_session_variances
+from norn.volatility.garch import (
+    blended_session_variances,
+    fitted_session_variances,
+    normal_tail_constants,
+)
 
 #: The largest horizon a score run derives from the daily state (methodology §6.5: the
-#: exact term structure; above it the blend needs the month-end's state).
+#: exact term structure). Above it the blend needs the month-end's V̄, and the horizon is
+#: scored on month-end origins alone (§9.6).
 MAX_SCORED_HORIZON = 63
 #: HAR's horizons stored in the daily state (``security_state``).
 HAR_DAILY = {1: "__var_h1", 5: "__var_h5", 21: "__var_h21"}
-#: The VaR tails scored at one session, with the parameter column of each quantile.
-VAR_TAILS = {0.05: "z_q95", 0.01: "z_q99"}
+#: The VaR tails scored, with the parameter columns of each quantile and shortfall.
+VAR_TAILS = {0.05: ("z_q95", "z_es95"), 0.01: ("z_q99", "z_es99")}
 GARCH_FAMILIES = ("garch_t", "gjr_skewt")
 SCORED_METHODS = ("ewma", *GARCH_FAMILIES, "har_rv")
 #: The manifest input that names a run a score run scored.
@@ -116,9 +127,15 @@ NORN_RUN = "norn_run"
 
 LIMIT_NOT_SCORED = Limitation(
     "scoring_partial",
-    "Scored: daily-origin variance forecasts up to 63 sessions (HAR at 1, 5 and 21) and "
-    "one-session VaR. Not scored yet: horizons above 63 sessions and HAR's month-end "
-    "horizons, the ten-day VaR, ES, aggregates, returns and CMAs (A8-6, norn#88).",
+    "Scored: a volatility model's variance, VaR and ES forecasts of securities. Not "
+    "scored yet: aggregates, returns and CMAs (A8-6, norn#88).",
+)
+LIMIT_ES_SIMULATION = Limitation(
+    "es_p_value_simulated",
+    f"The ES p-values are simulated ({M.ES_DRAWS} histories, seed {M.ES_SEED}): in a "
+    "history every security of an origin takes one draw, as if the cross-section moved "
+    "together, so a p-value never overstates the evidence. The VaR tests pool securities "
+    "as independent, which does.",
 )
 LIMIT_NO_REGIMES = Limitation(
     "regimes_not_sliced",
@@ -304,19 +321,55 @@ _VARIANCE_SCHEMA = pa.schema(
         ("session_variance", pa.list_(pa.float64())),
     ]
 )
-_VAR_SCHEMA = pa.schema([*_COMMON, ("tail", pa.float64()), ("var", pa.float64())])
+_VAR_SCHEMA = pa.schema(
+    [
+        *_COMMON,
+        ("horizon_sessions", pa.int32()),
+        ("tail", pa.float64()),
+        ("var", pa.float64()),
+        ("es", pa.float64()),
+        ("nu", pa.float64()),
+        ("skew_lambda", pa.float64()),
+    ]
+)
 
-#: Φ⁻¹(a), the Normal quantiles (§6.11), to double precision.
-_NORMAL_Q = {0.05: -1.6448536269514722, 0.01: -2.3263478740408408}
+_N = normal_tail_constants(tuple(VAR_TAILS))
+#: The Normal's quantile and shortfall at each tail (§6.11).
+_NORMAL = {a: (_N.quantile(a), _N.shortfall(a)) for a in VAR_TAILS}
 
 FloatArray = NDArray[np.float64]
 
 
-def _horizons(model: ModelVersion, code: str) -> tuple[int, ...]:
+def daily_horizons(model: ModelVersion, code: str) -> tuple[int, ...]:
+    """The horizons of a series scored on every daily origin."""
     d = L.definition_of(model, code)
     if d.method == "har_rv":
         return tuple(h for h in d.horizons if h in HAR_DAILY)
     return tuple(h for h in d.horizons if h <= MAX_SCORED_HORIZON)
+
+
+def month_end_horizons(model: ModelVersion, code: str) -> tuple[int, ...]:
+    """The horizons of a series scored on month-end origins alone: those above 63
+    sessions, whose blend rests on the month-end's V̄, and HAR's stored ones."""
+    daily = daily_horizons(model, code)
+    return tuple(h for h in L.definition_of(model, code).horizons if h not in daily)
+
+
+def track_record(model: ModelVersion) -> frozenset[tuple[str, int]]:
+    """The (series, horizon) pairs reported without a significance claim (§9.6)."""
+    return frozenset((s.code, h) for s in model.series for h in month_end_horizons(model, s.code))
+
+
+def var_horizons(model: ModelVersion) -> tuple[int, ...]:
+    """The horizons of VaR and ES (``var_horizons``, §6.11)."""
+    config = model.config
+    assert isinstance(config, WalkForwardConfig)
+    return config.garch.var_horizons
+
+
+def is_month_end(sessions: Sequence[date], i: int) -> bool:
+    """Whether session ``i`` is its month's last, by a calendar read past it."""
+    return i + 1 < len(sessions) and sessions[i + 1].month != sessions[i].month
 
 
 def _floats(table: pa.Table, column: str) -> FloatArray:
@@ -338,12 +391,16 @@ class _Fits:
     phi: FloatArray
     omega: FloatArray
     quantile: Mapping[float, FloatArray]
+    shortfall: Mapping[float, FloatArray]
+    nu: FloatArray
+    skew: FloatArray
 
     @staticmethod
     def of(params: pa.Table | None, code: str) -> _Fits:
         if params is None:
             none = np.zeros(0)
-            return _Fits(none.astype(np.int64), none, none, dict.fromkeys(VAR_TAILS, none))
+            tails = dict.fromkeys(VAR_TAILS, none)
+            return _Fits(none.astype(np.int64), none, none, tails, tails, none, none)
         t = params.filter(pc.equal(params["series_code"], code))
         key = (t["security_id"].to_numpy().astype(np.int64) << 16) | _day_numbers(t["training_end"])
         # A refit found in two runs: the last run's, as the runs are given.
@@ -355,7 +412,10 @@ class _Fits:
             key,
             _floats(t, "alpha") + _floats(t, "beta") + gamma * kappa,
             _floats(t, "omega"),
-            {a: _floats(t, column) for a, column in VAR_TAILS.items()},
+            {a: _floats(t, q) for a, (q, _) in VAR_TAILS.items()},
+            {a: _floats(t, e) for a, (_, e) in VAR_TAILS.items()},
+            _floats(t, "nu"),
+            np.nan_to_num(_floats(t, "skew_lambda")),
         )
 
     def find(self, key: NDArray[np.int64]) -> NDArray[np.int64]:
@@ -364,6 +424,102 @@ class _Fits:
             return np.full(key.size, -1, dtype=np.int64)
         at = np.minimum(np.searchsorted(self.key, key), self.key.size - 1)
         return np.where(self.key[at] == key, at, -1)
+
+
+def _positions(run: ScoredRun, rows: pa.Table, days: NDArray[np.int64]) -> NDArray[np.int64]:
+    """The place of each row's origin among the sessions ``days``."""
+    origin = _day_numbers(rows["origin_date"])
+    i = np.searchsorted(days, origin)
+    if np.any(i >= days.size) or np.any(days[np.minimum(i, days.size - 1)] != origin):
+        raise InputError(f"run {run.run_id}: an origin is not an XNYS session")
+    return np.asarray(i, dtype=np.int64)
+
+
+def _month_ends(days: NDArray[np.int64]) -> NDArray[np.bool_]:
+    """Whether each session is its month's last; the last session's month is not known to
+    have ended."""
+    month = days.astype("datetime64[D]").astype("datetime64[M]")
+    return np.append(month[1:] != month[:-1], False)
+
+
+def _common(run: ScoredRun, code: str, rows: pa.Table, fallback: pa.ChunkedArray) -> pa.Table:
+    """The columns of every forecast table, of ``rows``."""
+    n = rows.num_rows
+    base: dict[str, Any] = {
+        "series_code": pa.array([code] * n, pa.string()),
+        "level": pa.array([M.LEVEL_SECURITY] * n, pa.string()),
+        "entity_code": pa.nulls(n, pa.string()),
+        "security_id": rows["security_id"],
+        "origin_date": rows["origin_date"],
+        "provenance": pa.array([run.provenance] * n, pa.string()),
+        "input_dq": rows["input_dq"],
+        "fallback": fallback,
+    }
+    return pa.table(base).select([name for name, _ in _COMMON])
+
+
+@dataclass(frozen=True)
+class _Stored:
+    """One run's rows of the origins asked: the daily state, HAR's month-end horizons
+    and the month-end refits' V̄."""
+
+    run: ScoredRun
+    state: pa.Table
+    monthend: pa.Table | None
+    anchors: pa.Table | None
+
+    def of(self, security_ids: Sequence[int]) -> _Stored:
+        ids = pa.array(security_ids, pa.int64())
+
+        def some(t: pa.Table) -> pa.Table:
+            return t.filter(pc.is_in(t["security_id"], value_set=ids))
+
+        return _Stored(
+            self.run,
+            some(self.state),
+            None if self.monthend is None else some(self.monthend),
+            None if self.anchors is None else some(self.anchors),
+        )
+
+    def stored(self, code: str, horizons: Sequence[int]) -> Iterator[tuple[int, pa.Table]]:
+        """HAR's rows with a value at each month-end horizon."""
+        if self.monthend is None:
+            return
+        t = self.monthend
+        mine = t.filter(pc.and_(pc.equal(t["series_code"], code), pc.is_valid(t["variance"])))
+        for h in horizons:
+            rows = mine.filter(pc.equal(mine["horizon_sessions"], h))
+            if rows.num_rows:
+                yield h, rows
+
+    def anchors_of(self, code: str, rows: pa.Table, month_end: NDArray[np.bool_]) -> FloatArray:
+        """V̄ of each month-end row of the state, from its own origin's refit; NaN where
+        the refit refused it, and off the month-ends. A month-end refits every security,
+        so a row without a refit is refused."""
+        out = np.full(rows.num_rows, math.nan)
+        at = np.flatnonzero(month_end)
+        sid = rows["security_id"].to_numpy().astype(np.int64)[at]
+        key = (sid << 16) | _day_numbers(rows["origin_date"])[at]
+        found = np.zeros(at.size, dtype=np.bool_)
+        if self.anchors is not None:
+            t = self.anchors.filter(pc.equal(self.anchors["series_code"], code))
+            theirs = t["security_id"].to_numpy().astype(np.int64) << 16
+            theirs = theirs | _day_numbers(t["refit_date"])
+            order = np.argsort(theirs)
+            if order.size:
+                j = np.minimum(np.searchsorted(theirs[order], key), order.size - 1)
+                found = theirs[order][j] == key
+                values = _floats(t, "long_run_var_shrunk")[order][j]
+                out[at[found]] = values[found]
+        if not found.all():
+            k = int(np.flatnonzero(~found)[0])
+            raise InputError(
+                f"run {self.run.run_id} has no refit of {code} for security {sid[k]} on "
+                f"{rows['origin_date'][int(at[k])]}, a month-end, where every security is "
+                "refitted",
+                security_id=int(sid[k]),
+            )
+        return out
 
 
 class ModelOrigins:
@@ -383,7 +539,7 @@ class ModelOrigins:
         if not runs:
             raise InputError("no run to score")
         self.model = runs[0].model
-        self._parts: list[tuple[ScoredRun, pa.Table]] = []
+        self._parts: list[_Stored] = []
         if not origins:
             return
         days = pa.array(sorted(origins), pa.date32())
@@ -400,7 +556,7 @@ class ModelOrigins:
             if state is None:
                 continue
             state = state.filter(pc.is_in(state["origin_date"], value_set=days))
-            self._parts.append((run, state))
+            self._parts.append(_Stored(run, state, *self._month_end(run, origins, days)))
             for code, method in self._series:
                 if method in GARCH_FAMILIES:
                     refits |= set(pc.unique(state[f"{code}__refit"]).to_pylist())
@@ -414,11 +570,37 @@ class ModelOrigins:
             code: _Fits.of(table, code) for code, m in self._series if m in GARCH_FAMILIES
         }
 
+    def _month_end(
+        self, run: ScoredRun, origins: set[date], days: pa.Array
+    ) -> tuple[pa.Table | None, pa.Table | None]:
+        """What the month-end origins of a run hold beside the state: HAR's stored
+        horizons (``security_monthend``), and each refit's V̄ (``security_param``,
+        accepted or not), which the refit of the origin itself gives (§6.6, §6.10)."""
+        har = [code for code, method in self._series if method == "har_rv"]
+        garch = [code for code, method in self._series if method in GARCH_FAMILIES]
+        columns = ["security_id", "origin_date", "series_code", "horizon_sessions", "variance",
+                   "flags", "input_dq"]  # fmt: skip
+        stored = run.dataset("security_monthend", (min(origins), max(origins)), columns)
+        if stored is not None:
+            stored = stored.filter(
+                pc.and_(
+                    pc.is_in(stored["origin_date"], value_set=days),
+                    pc.is_in(stored["series_code"], value_set=pa.array(har, pa.string())),
+                )
+            )
+        columns = ["security_id", "series_code", "refit_date", "horizon_sessions",
+                   "long_run_var_shrunk"]  # fmt: skip
+        where = [("refit_date", "in", origins), ("series_code", "in", garch)]
+        anchors = run.dataset("security_param", columns=columns, where=where) if garch else None
+        if anchors is not None:
+            anchors = anchors.filter(pc.is_null(anchors["horizon_sessions"]))
+        return stored, anchors
+
     def security_ids(self) -> list[int]:
         """Every security with a row."""
         ids: set[int] = set()
-        for _, state in self._parts:
-            ids |= set(pc.unique(state["security_id"]).to_pylist())
+        for part in self._parts:
+            ids |= set(pc.unique(part.state["security_id"]).to_pylist())
         return sorted(ids)
 
     def forecasts(
@@ -430,20 +612,26 @@ class ModelOrigins:
         last = int(np.searchsorted(days, np.datetime64(as_of).astype(np.int64)))
         if last >= days.size or sessions[last] != as_of:
             raise InputError(f"the as-of {as_of} is not an XNYS session")
+        config = self.model.config
+        assert isinstance(config, WalkForwardConfig)
+        start = np.datetime64(config.forecast_origin_start).astype(np.int64)
+        if days[0] > start:
+            raise InputError(
+                f"the sessions given start on {sessions[0]}, after the model's first origin: "
+                "the ten-day VaR's origins are counted from it"
+            )
+        grid = int(np.searchsorted(days, start))
         variance: list[pa.Table] = []
         var: list[pa.Table] = []
         not_matured = 0
-        for run, whole in self._parts:
-            state = whole
-            if security_ids is not None:
-                state = whole.filter(
-                    pc.is_in(whole["security_id"], value_set=pa.array(security_ids, pa.int64()))
-                )
+        for whole in self._parts:
+            part = whole if security_ids is None else whole.of(security_ids)
+            state = part.state
             for code, method in self._series:
                 rows = state.filter(pc.is_valid(state[f"{code}__var_h1"]))
                 if rows.num_rows == 0:
                     continue  # absent: refused or short, counted by the run that made it
-                made = self._series_forecasts(run, rows, code, method, days, last)
+                made = self._series_forecasts(part, rows, code, method, days, last, grid)
                 variance += made[0]
                 var += made[1]
                 not_matured += made[2]
@@ -455,37 +643,45 @@ class ModelOrigins:
 
     def _series_forecasts(
         self,
-        run: ScoredRun,
+        part: _Stored,
         rows: pa.Table,
         code: str,
         method: str,
         days: NDArray[np.int64],
         last: int,
+        grid: int,
     ) -> tuple[list[pa.Table], list[pa.Table], int]:
-        n = rows.num_rows
-        origin = _day_numbers(rows["origin_date"])
-        i = np.searchsorted(days, origin)
-        if np.any(i >= days.size) or np.any(days[i] != origin):
-            raise InputError(f"run {run.run_id}: an origin is not an XNYS session")
+        """One series' forecasts of one run: the variance and the VaR tables, and how
+        many have not matured. ``grid`` is the place of the model's first origin among
+        the sessions, from which the ten-day origins are counted."""
+        run, n = part.run, rows.num_rows
+        i = _positions(run, rows, days)
         v1 = _floats(rows, f"{code}__var_h1")
         fallback = pc.fill_null(rows[f"{code}__fallback"], False)
         fell = np.asarray(fallback.to_numpy(), dtype=np.bool_)
         fit = self._fit(run, rows, code, method, fell)
-        base: dict[str, Any] = {
-            "series_code": pa.array([code] * n, pa.string()),
-            "level": pa.array([M.LEVEL_SECURITY] * n, pa.string()),
-            "entity_code": pa.nulls(n, pa.string()),
-            "security_id": rows["security_id"],
-            "origin_date": rows["origin_date"],
-            "provenance": pa.array([run.provenance] * n, pa.string()),
-            "input_dq": rows["input_dq"],
-            "fallback": fallback,
-        }
-        common = pa.table(base).select([name for name, _ in _COMMON])
+        common = _common(run, code, rows, fallback)
+        month_end = _month_ends(days)[i]
         variance: list[pa.Table] = []
-        var: list[pa.Table] = []
         not_matured = 0
-        for h in _horizons(self.model, code):
+
+        def matured(table: pa.Table, keep: NDArray[np.bool_], h: int) -> pa.Table:
+            t = table.filter(pa.array(keep))
+            return t.append_column("horizon_sessions", pa.array(np.full(t.num_rows, h, np.int32)))
+
+        def add(table: pa.Table, keep: NDArray[np.bool_], h: int, sv: FloatArray) -> None:
+            lists = pa.ListArray.from_arrays(
+                pa.array(np.arange(sv.shape[0] + 1, dtype=np.int32) * h), pa.array(sv.ravel())
+            )
+            t = matured(table, keep, h).append_column("session_variance", lists)
+            variance.append(t.cast(_VARIANCE_SCHEMA))
+
+        phi, omega = np.ones(n), np.zeros(n)
+        if fit is not None:
+            own = fit >= 0
+            phi[own] = self._fits[code].phi[fit[own]]
+            omega[own] = self._fits[code].omega[fit[own]]
+        for h in daily_horizons(self.model, code):
             keep = i + h <= last
             not_matured += int(np.count_nonzero(~keep))
             if method == "har_rv":
@@ -493,35 +689,64 @@ class ModelOrigins:
                 keep &= ~np.isnan(stored)
                 sv = np.repeat(stored[keep][:, None] / h, h, axis=1)
             else:
-                phi, omega = np.ones(n), np.zeros(n)
-                if fit is not None:
-                    own = fit >= 0
-                    phi[own] = self._fits[code].phi[fit[own]]
-                    omega[own] = self._fits[code].omega[fit[own]]
                 sv = fitted_session_variances(v1[keep], phi[keep], omega[keep], h)
-            m = int(np.count_nonzero(keep))
-            if m == 0:
-                continue
-            lists = pa.ListArray.from_arrays(
-                pa.array(np.arange(m + 1, dtype=np.int32) * h), pa.array(sv.ravel())
-            )
-            t = common.filter(pa.array(keep))
-            t = t.append_column("horizon_sessions", pa.array(np.full(m, h, dtype=np.int32)))
-            variance.append(t.append_column("session_variance", lists).cast(_VARIANCE_SCHEMA))
+            if keep.any():
+                add(common, keep, h, sv)
+        above = month_end_horizons(self.model, code)
         if method == "har_rv":
-            return variance, var, not_matured
-        keep = i + 1 <= last
-        not_matured += len(VAR_TAILS) * int(np.count_nonzero(~keep))
-        if keep.any():
-            t = common.filter(pa.array(keep))
-            for a in VAR_TAILS:
-                q = np.full(n, _NORMAL_Q[a])
+            for h, stored_rows in part.stored(code, above):
+                k = _positions(run, stored_rows, days)
+                keep = k + h <= last
+                not_matured += int(np.count_nonzero(~keep))
+                if keep.any():
+                    fell_back = pc.not_equal(pc.bit_wise_and(stored_rows["flags"], FALLBACK), 0)
+                    v = _floats(stored_rows, "variance")[keep]
+                    sv = np.repeat(v[:, None] / h, h, axis=1)
+                    add(_common(run, code, stored_rows, fell_back), keep, h, sv)
+            return variance, [], not_matured
+        if month_end.any() and above:
+            config = self.model.config
+            assert isinstance(config, WalkForwardConfig)
+            anchor = part.anchors_of(code, rows, month_end) if fit is not None else None
+            for h in above:
+                keep = month_end & (i + h <= last)
+                not_matured += int(np.count_nonzero(month_end & ~keep))
+                if anchor is None:  # the EWMA benchmark: never capped or blended (§6.2)
+                    sv = fitted_session_variances(v1[keep], phi[keep], omega[keep], h)
+                else:  # without a V̄ the horizon is not served (§6.10), so not scored
+                    keep &= ~np.isnan(anchor)
+                    sv = blended_session_variances(
+                        v1[keep], phi[keep], omega[keep], h, anchor[keep], config.garch
+                    )
+                if keep.any():
+                    add(common, keep, h, sv)
+        var: list[pa.Table] = []
+        for h in var_horizons(self.model):
+            on = (i - grid) % h == 0  # windows that do not overlap (§9.4)
+            keep = on & (i + h <= last)
+            not_matured += len(VAR_TAILS) * int(np.count_nonzero(on & ~keep))
+            if not keep.any():
+                continue
+            t = matured(common, keep, h)
+            total = fitted_session_variances(v1[keep], phi[keep], omega[keep], h).sum(axis=1)
+            for a, normal in _NORMAL.items():
+                q, e, nu, skew = (np.full(n, x) for x in (*normal, math.nan, math.nan))
                 if fit is not None:
                     own = (fit >= 0) & ~fell
-                    q[own] = self._fits[code].quantile[a][fit[own]]
-                tail = t.append_column("tail", pa.array(np.full(t.num_rows, a)))
-                loss = pa.array((-q * np.sqrt(v1))[keep])
-                var.append(tail.append_column("var", loss).cast(_VAR_SCHEMA))
+                    fits, at = self._fits[code], fit[own]
+                    q[own], e[own] = fits.quantile[a][at], fits.shortfall[a][at]
+                    nu[own], skew[own] = fits.nu[at], fits.skew[at]
+                values = {
+                    "tail": np.full(t.num_rows, a),
+                    "var": -q[keep] * np.sqrt(total),
+                    "es": e[keep] * np.sqrt(total),
+                    "nu": nu[keep],
+                    "skew_lambda": skew[keep],
+                }
+                made = t
+                for name, value in values.items():
+                    made = made.append_column(name, pa.array(value, from_pandas=True))
+                var.append(made.cast(_VAR_SCHEMA))
         return variance, var, not_matured
 
     def _fit(
@@ -564,7 +789,8 @@ def _params(run: ScoredRun, refits: set[date]) -> pa.Table | None:
     if not refits:
         return None
     columns = ["security_id", "series_code", "training_end", "horizon_sessions", "omega", "alpha",
-               "beta", "gamma", "kappa", *VAR_TAILS.values()]  # fmt: skip
+               "beta", "gamma", "kappa", "nu", "skew_lambda",
+               *(c for pair in VAR_TAILS.values() for c in pair)]  # fmt: skip
     t = run.dataset("security_param", columns=columns, where=[("training_end", "in", refits)])
     return None if t is None else t.filter(pc.is_null(t["horizon_sessions"]))
 
@@ -613,6 +839,18 @@ class ScoredMonth:
     not_matured: int = 0
 
 
+def _reached(model: ModelVersion, month_end: bool) -> set[int]:
+    """The horizons a model's forecasts of an origin are scored at."""
+    out: set[int] = set()
+    for s in model.series:
+        out |= set(daily_horizons(model, s.code))
+        if month_end:
+            out |= set(month_end_horizons(model, s.code))
+        if L.definition_of(model, s.code).method != "har_rv":
+            out |= set(var_horizons(model))
+    return out
+
+
 def scored_months(
     source: Source,
     models: Mapping[str, ModelMonths],
@@ -642,8 +880,7 @@ def scored_months(
             position[o] + h
             for spec in given
             for o in models[spec].of(month)
-            for s in given[spec].model.series
-            for h in _horizons(given[spec].model, s.code)
+            for h in _reached(given[spec].model, is_month_end(sessions, position[o]))
             if position[o] + h <= last
         ]
         reader: TargetReader | None = None
@@ -784,14 +1021,8 @@ def score(
         by_model[run.model.spec].append(run)
     src = source()
     first = min(min(r.origins()) for r in runs)
-    calendar = src.calendar(first - timedelta(days=14), as_of)
-    sessions = sorted(
-        d
-        for d, is_open in zip(
-            calendar.table["date"].to_pylist(), calendar.table["is_open"].to_pylist(), strict=True
-        )
-        if is_open
-    )
+    calendar = src.calendar(calendar_start(first, runs), as_of)
+    sessions = open_sessions(calendar.table)
     if as_of not in sessions:
         raise InputError(f"the as-of {as_of} is not an XNYS session")
     asked: dict[str, ModelMonths] = {}
@@ -829,7 +1060,7 @@ def score(
     code = code_block(git_sha)
     targets_out = _write_targets(collected, reads, out, run_type, code, config, started, purpose)
     not_matured = collected.not_matured
-    limits = limitations(market_history)
+    limits = [*limitations(market_history), LIMIT_ES_SIMULATION]
     del collected
     release()
     written = [
@@ -850,6 +1081,16 @@ def score(
         if r.accuracy
     ]
     return ScoreResult(as_of, targets_out, written, not_matured, purpose)
+
+
+def calendar_start(first: date, runs: Sequence[ScoredRun]) -> date:
+    """Where the calendar read starts: before the first origin scored, and no later than
+    any model's first origin, from which the ten-day VaR's origins are counted."""
+    starts = [first]
+    for r in runs:
+        assert isinstance(r.model.config, WalkForwardConfig)
+        starts.append(r.model.config.forecast_origin_start)
+    return min(starts) - timedelta(days=14)
 
 
 def make_labels(
@@ -883,7 +1124,12 @@ class _ModelScore:
     def add(self, pairs: M.VariancePairs, hits: M.Hits | None) -> None:
         model = self.asked.runs[0].model
         self.accuracy.append(
-            M.variance_rows(pairs, benchmark_of=benchmarks(model), cadence="daily")
+            M.variance_rows(
+                pairs,
+                benchmark_of=benchmarks(model),
+                cadence="daily",
+                track_record=track_record(model),
+            )
         )
         if hits is not None:
             self.accuracy.append(M.var_rows(hits))

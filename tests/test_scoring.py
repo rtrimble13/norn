@@ -29,8 +29,9 @@ from norn.data import FixtureSource
 from norn.errors import ExitCode, InputError, ThresholdBreach
 from norn.evaluation import model as M
 from norn.evaluation.model import Target
+from norn.model import GARCH_V1
 from norn.run import SourceSpec
-from norn.volatility.garch import fitted_horizon_variance
+from norn.volatility.garch import fitted_horizon_variance, horizon_variance
 
 D = date
 GOLDEN_RUN = EXPECTED_DIR / "golden_vol.1"
@@ -205,9 +206,9 @@ def test_a_var_hit_reads_the_excess_return() -> None:
         ("security", None, 1, S5[0], 1): Target(S5[1], False, -0.01995, 1e-4, YES, -0.02005),
         ("security", None, 1, S5[1], 1): Target(S5[2], False, 0.01, 1e-4, YES, 0.0099),
     }
-    var = [{**_forecast(1, o, 1e-4), "tail": 0.05, "var": 0.02} for o in S5[:2]]
+    law = {"tail": 0.05, "var": 0.02, "es": 0.025, "nu": 5.0, "skew_lambda": None}
+    var = [{**_forecast(1, o, 1e-4), **law} for o in S5[:2]]
     for r in var:
-        r.pop("horizon_sessions")
         r.pop("session_variance")
     table = pa.Table.from_pylist(var)
     out = M.var_accuracy(table, lookup, sessions=S5).to_pylist()
@@ -278,17 +279,21 @@ def test_forecasts_from_the_state_and_the_refit_each_row_names(
         assert sum(sv) == pytest.approx(
             fitted_horizon_variance(v1, phi, fit["omega"], h), rel=1e-12
         )
-    # VaR: the fit's quantile; −q σ, a positive loss.
-    var95 = _find(f.var.to_pylist(), series_code="sec_vol_garch_t", security_id=sid, tail=0.05)
+    # VaR and ES: the fit's constants; −q σ and e σ, positive losses, under its law.
+    one = [r for r in f.var.to_pylist() if r["horizon_sessions"] == 1]
+    var95 = _find(one, series_code="sec_vol_garch_t", security_id=sid, tail=0.05)
     assert var95["var"] == pytest.approx(-fit["z_q95"] * math.sqrt(v1))
+    assert var95["es"] == pytest.approx(fit["z_es95"] * math.sqrt(v1))
+    assert var95["nu"] == fit["nu"]
     # EWMA: flat at σ²_{t+1|t}, Normal VaR.
     ewma = _find(
         f.variance.to_pylist(), series_code="sec_vol_ewma", security_id=sid, horizon_sessions=5
     )
     e1 = row["sec_vol_ewma__var_h1"]
     assert ewma["session_variance"] == [e1] * 5
-    ev = _find(f.var.to_pylist(), series_code="sec_vol_ewma", security_id=sid, tail=0.01)
+    ev = _find(one, series_code="sec_vol_ewma", security_id=sid, tail=0.01)
     assert ev["var"] == pytest.approx(2.3263478740408408 * math.sqrt(e1))
+    assert ev["es"] == pytest.approx(2.665214220345808 * math.sqrt(e1)) and ev["nu"] is None
     # HAR: its stored V(5) spread evenly; no VaR.
     har = _find(
         f.variance.to_pylist(), series_code="sec_vol_har_rv", security_id=sid, horizon_sessions=5
@@ -316,7 +321,7 @@ def test_forecasts_from_the_state_and_the_refit_each_row_names(
         )
         assert fb["fallback"] and fb["session_variance"] == [s0["sec_vol_garch_t__var_h1"]] * 21
         fv = _find(
-            f.var.to_pylist(),
+            one,
             series_code="sec_vol_garch_t",
             security_id=s0["security_id"],
             tail=0.05,
@@ -324,6 +329,89 @@ def test_forecasts_from_the_state_and_the_refit_each_row_names(
         assert fv["var"] == pytest.approx(
             1.6448536269514722 * math.sqrt(s0["sec_vol_garch_t__var_h1"])
         )
+
+
+def test_month_end_horizons_are_what_is_served(run: S.ScoredRun, sessions: list[date]) -> None:
+    # 2024-05-31 is a month-end, 126 sessions before the as-of's; 2024-05-30 is not.
+    origins = {D(2024, 5, 30), D(2024, 5, 31)}
+    f = S.vol_forecasts([run], origins, sessions, AS_OF).variance.to_pylist()
+    long = [r for r in f if r["horizon_sessions"] == 126]
+    assert long and {r["origin_date"] for r in long} == {D(2024, 5, 31)}
+    params = run.dataset("security_param")
+    assert params is not None
+    fits = [p for p in params.to_pylist() if p["horizon_sessions"] is None]
+    for code in ("sec_vol_garch_t", "sec_vol_gjr_skewt"):
+        rows = [r for r in long if r["series_code"] == code]
+        assert any(r["fallback"] for r in rows) and not all(r["fallback"] for r in rows)
+        for r in rows:
+            sid = r["security_id"]
+            state = _state_row(run, sid, D(2024, 5, 31))
+            anchor = _find(fits, security_id=sid, series_code=code, refit_date=D(2024, 5, 31))
+            phi, omega = 1.0, 0.0
+            if (refit := state[f"{code}__refit"]) is not None:
+                fit = _find(fits, security_id=sid, series_code=code, training_end=refit)
+                phi = fit["alpha"] + fit["beta"] + (fit["gamma"] or 0.0) * (fit["kappa"] or 0.0)
+                omega = fit["omega"]
+            want = horizon_variance(
+                state[f"{code}__var_h1"], phi, omega, 126, anchor["long_run_var_shrunk"], GARCH_V1
+            )
+            assert len(r["session_variance"]) == 126
+            assert sum(r["session_variance"]) == pytest.approx(want, rel=1e-12)
+        # Where the refit refused V̄, nothing is served, so nothing is scored.
+        month_end = [p for p in fits if p["refit_date"] == D(2024, 5, 31)]
+        none = {
+            p["security_id"]
+            for p in month_end
+            if p["series_code"] == code and p["long_run_var_shrunk"] is None
+        }
+        assert not none & {r["security_id"] for r in rows}
+    # The EWMA benchmark is flat, never blended.
+    for r in long:
+        if r["series_code"] == "sec_vol_ewma":
+            v1 = _state_row(run, r["security_id"], D(2024, 5, 31))["sec_vol_ewma__var_h1"]
+            assert r["session_variance"] == [v1] * 126
+    # HAR's stored horizons, with the flag each was stored with.
+    stored = run.dataset("security_monthend")
+    assert stored is not None
+    want_har = {
+        (r["security_id"], r["horizon_sessions"]): (r["variance"], bool(r["flags"] & 1))
+        for r in stored.to_pylist()
+        if r["origin_date"] == D(2024, 5, 31) and r["horizon_sessions"] <= 126
+    }
+    har = [r for r in f if r["series_code"] == "sec_vol_har_rv" and r["horizon_sessions"] >= 63]
+    got = {(r["security_id"], r["horizon_sessions"]): r for r in har}
+    assert set(got) == set(want_har)
+    for key, (v, fell) in want_har.items():
+        assert got[key]["session_variance"] == pytest.approx([v / key[1]] * key[1])
+        assert got[key]["fallback"] == fell
+
+
+def test_ten_day_var_is_on_windows_that_do_not_overlap(
+    run: S.ScoredRun, sessions: list[date], model: Any
+) -> None:
+    origins = {o for o in run.origins() if o < D(2024, 4, 1)}
+    f = S.vol_forecasts([run], origins, sessions, AS_OF).var.to_pylist()
+    ten = [r for r in f if r["horizon_sessions"] == 10]
+    first = sessions.index(model.config.forecast_origin_start)
+    assert {r["origin_date"] for r in ten} == {
+        o for o in origins if (sessions.index(o) - first) % 10 == 0
+    }
+    # The one-day constants times √V(10); EWMA's V(10) is ten times σ².
+    r = next(r for r in ten if r["series_code"] == "sec_vol_ewma" and r["tail"] == 0.05)
+    v1 = _state_row(run, r["security_id"], r["origin_date"])["sec_vol_ewma__var_h1"]
+    assert r["var"] == pytest.approx(1.6448536269514722 * math.sqrt(10 * v1))
+    assert r["es"] == pytest.approx(2.0627128075074253 * math.sqrt(10 * v1))
+    # The grid is counted from the model's first origin, so the sessions must reach it.
+    with pytest.raises(InputError, match="after the model's first origin"):
+        S.vol_forecasts([run], origins, sessions[first + 1 :], AS_OF)
+
+
+def test_thresholds_judge_one_day_var_and_horizons_to_63_sessions() -> None:
+    config = M.DIAGNOSTICS_V1
+    assert config.threshold("evaluation", "kupiec_p_95_h1_live") is not None
+    assert config.threshold("evaluation", "kupiec_p_95_h10_live") is None
+    assert config.threshold("evaluation", "mz_beta_gap_h63_live") is not None
+    assert config.threshold("evaluation", "mz_beta_gap_h126_live") is None
 
 
 def test_a_target_not_matured_is_left_and_counted(run: S.ScoredRun, sessions: list[date]) -> None:

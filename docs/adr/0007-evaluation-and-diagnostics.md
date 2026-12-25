@@ -207,3 +207,26 @@ A score that skips delistings is survivorship-biased.
 - **Scoring by columns.** A score run and a report hold a month's forecasts as arrays and
   take its securities a batch at a time, so that a night's five months of origins fit the
   2 GB cap (`docs/performance-budgets.md`). The figures are the same.
+
+## Amendment (2026-12-25): long horizons, ten-day VaR and the ES backtest (A8-6)
+
+- **Horizons above 63 sessions are scored on month-end origins**, as HAR's stored
+  horizons are: their blend rests on the month-end's V̄, and daily origins would add
+  windows that overlap almost entirely. They are a track record (ADR 0003 decision 7):
+  no Diebold–Mariano row, no verdict, no promotion result. The report (its layout
+  version 3) lists them under `without_significance`, each with the number of windows
+  that do not overlap.
+- **Ten-day VaR and ES are backtested on origins ten sessions apart**, counted from the
+  model's first origin, and one-day ES beside one-day VaR: `es_z2_95|99` and
+  `es_z2_p_95|99` join the VaR measures. The contract does not change, since fafnir takes
+  any measure's name.
+- **The ES p-value takes an origin's cross-section as moving together**: one draw an
+  origin in each simulated history (methodology §9.4, as made exact at A8-6). Independent
+  draws would overstate the evidence by about the number of securities.
+- **Thresholds judge neither.** The first thresholds (decision 8) judge one-session VaR
+  and the horizons up to 63 sessions, as before; an approximation and a track record are
+  stated, not alarmed on. The configuration's version does not change.
+- **What a night must give.** A 126- or 252-session forecast is scored once its whole
+  month of origin is given to a score run as of its maturity or later. fafnir's nightly
+  step gives the months of the last 64 sessions, so it scores none of them yet; a score
+  run over a backfill does.

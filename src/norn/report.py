@@ -36,10 +36,10 @@ forecasts scored, pending and refused, the targets pending, the forecasts whose 
 had not matured, the code, and the lineage of every read.
 
 **Without significance claims** (ADR 0003 decision 7): the horizons above 63 sessions,
-HAR's month-end horizons and the CMAs carry a track record, never a test. Their
-scoring is not built yet (the score run's ``scoring_partial`` limitation); the report
-lists each such horizon of the model's series as not scored, and states that no
-significance is claimed for them.
+HAR's month-end horizons and the CMAs carry a track record, never a test. For the
+horizons the report states each mean QLIKE′ over their month-end origins, the
+difference, and how many windows that do not overlap those origins hold. The CMAs'
+scoring is not built yet.
 
 **Reproducible.** ``report_id`` is the SHA-256 of the report's canonical JSON without
 it. Nothing in the report depends on the time it was made or the host: the reads'
@@ -51,14 +51,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 from typing import Any
 
-from norn import library as L
 from norn import scoring as S
 from norn.artifacts.manifest import Limitation, code_block
 from norn.artifacts.registry import canonical_json
@@ -66,13 +66,15 @@ from norn.data import READ_BATCH_SIZE
 from norn.errors import InputError, UsageError
 from norn.evaluation import model as M
 from norn.model import ModelVersion, WalkForwardConfig
+from norn.realized import open_sessions
 from norn.run import SourceFactory, fingerprint, release, unique_lineage
 
 #: The report's layout; a change to what it states or how is a new version.
-REPORT_VERSION = 2  # 2: the slices of A8-6 and the whole promotion rule
+REPORT_VERSION = 3  # 2: the slices and the whole promotion rule; 3: long horizons (A8-6)
 #: ``promote_alpha`` (methodology §9.8): evaluation configuration, outside the model hash.
 DEFAULT_ALPHA = 0.05
-#: The cadence of the origins a report compares (daily origins only, as scored).
+#: The cadence of the origins a report's tests compare: a horizon scored on month-end
+#: origins alone is a track record, not tested.
 CADENCE: M.Cadence = "daily"
 
 PROMOTION_RULE = {
@@ -154,14 +156,8 @@ def report(
         raise UsageError("a run is given twice")
     src = source()
     first = min(min(r.origins()) for r in runs)
-    calendar = src.calendar(first - timedelta(days=14), as_of)
-    sessions = sorted(
-        d
-        for d, is_open in zip(
-            calendar.table["date"].to_pylist(), calendar.table["is_open"].to_pylist(), strict=True
-        )
-        if is_open
-    )
+    calendar = src.calendar(S.calendar_start(first, runs), as_of)
+    sessions = open_sessions(calendar.table)
     if as_of not in sessions:
         raise InputError(f"the as-of {as_of} is not an XNYS session")
     given = sorted({o for r in runs for o in r.origins() if o < as_of})
@@ -190,7 +186,8 @@ def report(
         release()
     if not losses.counts:
         raise InputError(f"nothing has matured as of {as_of} in the runs given")
-    rows = M.comparisons(losses, cadence=CADENCE, alpha=alpha)
+    rows = M.comparisons(losses, cadence=CADENCE, alpha=alpha, track_record=S.track_record(model))
+    tested = [r for r in rows if r["verdict"] != "not_tested"]
     rule = M.PromotionConfig(alpha=alpha)
     doc = _document(
         model,
@@ -200,8 +197,9 @@ def report(
         origins,
         rule,
         losses,
-        rows,
-        M.promotion(rows, rule, slices.dimensions),
+        tested,
+        [r for r in rows if r["verdict"] == "not_tested"],
+        M.promotion(tested, rule, slices.dimensions),
         S.limitations(market_history),
         targets_pending,
         not_matured,
@@ -259,24 +257,16 @@ def _verdicts(
     return [by[k] for k in sorted(by)]
 
 
-def _long_horizons(model: ModelVersion) -> list[dict[str, Any]]:
-    """Every horizon of the model's series that a score run does not score yet: none of
-    them is tested here, and none will be (ADR 0003 decision 7)."""
+def _track_record(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The comparisons without a test (methodology §9.6): over month-end origins, whose
+    windows overlap, each mean QLIKE′ and their difference. ``n_windows`` is how many
+    windows that do not overlap the origins hold: about the independent observations."""
     out = []
-    for s in model.series:
-        d = L.definition_of(model, s.code)
-        scored = set(S._horizons(model, s.code))
-        left = [h for h in d.horizons if h not in scored]
-        if left:
-            out.append(
-                {
-                    "series_code": s.code,
-                    "method": d.method,
-                    "horizons_sessions": left,
-                    "status": NOT_SCORED,
-                    "significance": "none claimed",
-                }
-            )
+    for r in rows:
+        kept = {k: v for k, v in r.items() if k not in ("dm_stat", "dm_p_less", "hac_lags",
+                                                        "verdict")}  # fmt: skip
+        steps = math.ceil(r["horizon_sessions"] / 21)
+        out.append({**kept, "n_windows": math.ceil(r["n_origins"] / steps)})
     return out
 
 
@@ -289,6 +279,7 @@ def _document(
     rule: M.PromotionConfig,
     losses: M.PeriodLosses,
     rows: Sequence[Mapping[str, Any]],
+    untested: Sequence[Mapping[str, Any]],
     promoted: Sequence[Mapping[str, Any]],
     limits: Sequence[Limitation],
     targets_pending: int,
@@ -345,7 +336,7 @@ def _document(
         "comparisons": [dict(r) for r in rows],
         "without_significance": {
             "statement": WITHOUT_SIGNIFICANCE,
-            "volatility": _long_horizons(model),
+            "volatility": _track_record(untested),
             "cma": {
                 "status": NOT_SCORED,
                 "significance": "none claimed",
@@ -504,9 +495,21 @@ def markdown(doc: Mapping[str, Any]) -> str:
         )
     ws = doc["without_significance"]
     lines += ["", "## Without significance claims", "", ws["statement"], ""]
-    for s in ws["volatility"]:
-        hs = ", ".join(str(h) for h in s["horizons_sessions"])
-        lines.append(f"- {s['series_code']} ({s['method']}) at {hs} sessions: not scored yet.")
+    lines += [
+        "| challenger | h | slice | provenance | month-end origins | windows | pairs | QLIKE′ "
+        "| benchmark QLIKE′ | difference |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in ws["volatility"]:
+        if r["entity_code"] is not None or "/" in r["slice"]:
+            continue
+        lines.append(
+            f"| {r['challenger']} | {r['horizon_sessions']} | {r['slice']} | {r['provenance']} "
+            f"| {r['n_origins']} | {r['n_windows']} | {r['n_pairs']} "
+            f"| {_num(r['qlike_prime_challenger'])} | {_num(r['qlike_prime_benchmark'])} "
+            f"| {_num(r['mean_difference'])} |"
+        )
+    lines.append("")
     lines.append(f"- CMAs: not scored yet; {ws['cma']['note']}.")
     lines += ["", "## Limitations", ""]
     lines += [f"- `{lim['code']}`: {lim['text']}" for lim in doc["limitations"]]

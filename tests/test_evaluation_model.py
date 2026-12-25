@@ -7,7 +7,7 @@ Hand-built forecasts and targets, small enough that each figure is written out.
 from __future__ import annotations
 
 import math
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import numpy as np
@@ -22,6 +22,12 @@ from norn.evaluation import generic as G
 from norn.evaluation import model as M
 from norn.evaluation.model import Target
 from norn.realized import realized_targets
+from norn.volatility.garch import (
+    normal_tail_constants,
+    skewt_expected_shortfall,
+    skewt_quantile,
+    standardized_quantiles,
+)
 
 D = date
 O1, O2, O3 = D(2024, 3, 4), D(2024, 3, 5), D(2024, 3, 6)
@@ -256,11 +262,15 @@ def test_var_hits_kupiec_and_christoffersen() -> None:
             "entity_code": "us_market",
             "security_id": None,
             "origin_date": o,
+            "horizon_sessions": 1,
             "provenance": "live",
             "input_dq": False,
             "fallback": False,
             "tail": 0.05,
             "var": 0.02,
+            "es": 0.025,
+            "nu": None,
+            "skew_lambda": None,
         }
         for o in SESSIONS
     ]
@@ -284,6 +294,105 @@ def test_var_hits_kupiec_and_christoffersen() -> None:
     assert _one(out, measure="christoffersen_p_95", **cell)["value"] == pytest.approx(
         expected.conditional_coverage_p
     )
+
+
+def _tail_rows(
+    h: int, origins: list[date], sids: list[int], tail: float, nu: float | None, skew: float | None
+) -> list[dict[str, Any]]:
+    """Forecasts of σ = 1 at ``tail`` under a standardized law, its own constants."""
+    if nu is None:
+        c = normal_tail_constants((tail,))
+        q, e = c.quantile(tail), c.shortfall(tail)
+    else:
+        q = skewt_quantile(tail, nu, skew or 0.0)
+        e = skewt_expected_shortfall(tail, nu, skew or 0.0, 1e-10)
+    return [
+        {
+            "series_code": "v",
+            "level": "security",
+            "entity_code": None,
+            "security_id": s,
+            "origin_date": o,
+            "horizon_sessions": h,
+            "provenance": "live",
+            "input_dq": False,
+            "fallback": False,
+            "tail": tail,
+            "var": -q,
+            "es": e,
+            "nu": nu,
+            "skew_lambda": skew,
+        }
+        for s in sids
+        for o in origins
+    ]
+
+
+@pytest.mark.parametrize(("nu", "skew"), [(None, None), (4.0, None), (3.0, -0.3)])
+def test_the_es_backtest_is_acerbi_and_szekelys(nu: float | None, skew: float | None) -> None:
+    # One security over 40 origins, three returns past VaR: Z2 is the generic layer's, and
+    # its p that of a simulation drawn here from the same law.
+    origins = [D(2024, 1, 1) + timedelta(days=i) for i in range(40)]
+    rows = _tail_rows(1, origins, [1], 0.05, nu, skew)
+    var, es = rows[0]["var"], rows[0]["es"]
+    x = np.zeros(40)
+    x[[3, 17, 18]] = [-1.05 * var, -1.3 * es, -2.0 * es]
+    lookup = {
+        ("security", None, 1, o, 1): Target(o, False, 0.0, 0.0, YES, float(v))
+        for o, v in zip(origins, x, strict=True)
+    }
+    hits = M.pair_var(pa.Table.from_pylist(rows), lookup, sessions=origins)
+    stats = M.RunStatistics()
+    stats._add_hits(hits)
+    got = {r["name"]: r["value"] for r in stats.table().to_pylist()}
+    v, e = np.full(40, var), np.full(40, es)
+    z2 = G.es_z2(x, v, e, alpha=0.05)
+    assert got["es_z2_95_h1_live"] == pytest.approx(z2, rel=1e-12)
+    u = np.random.default_rng(7).random((20_000, 40))
+    law = (np.array([math.inf if nu is None else nu]), np.array([skew or 0.0]))
+    draws = standardized_quantiles(u.ravel(), *law).reshape(u.shape)
+    p = G.es_z2_pvalue(z2, draws, v, e, alpha=0.05)
+    assert 0.02 < p < 0.6
+    assert got["es_z2_p_95_h1_live"] == pytest.approx(p, abs=0.02)
+
+
+def test_es_histories_move_a_cross_section_together() -> None:
+    # Fifty securities with one security's forecasts and returns hold no more evidence
+    # than it does: the same Z2 and the same p.
+    origins = [D(2024, 1, 1) + timedelta(days=i) for i in range(20)]
+    out = []
+    for sids in ([1], list(range(1, 51))):
+        rows = _tail_rows(1, origins, sids, 0.05, 5.0, None)
+        lookup = {
+            ("security", None, s, o, 1): Target(
+                o, False, 0.0, 0.0, YES, -3.0 if i in (4, 9) else 0.1
+            )
+            for s in sids
+            for i, o in enumerate(origins)
+        }
+        table = M.var_accuracy(pa.Table.from_pylist(rows), lookup, sessions=origins).to_pylist()
+        out.append([_one(table, measure=m, slice="all") for m in ("es_z2_95", "es_z2_p_95")])
+    for one, many in zip(*out, strict=True):
+        assert many["n"] == 50 * one["n"]
+        assert many["value"] == pytest.approx(one["value"], rel=1e-9)
+
+
+def test_ten_day_hits_follow_one_another_ten_sessions_apart() -> None:
+    sessions = [D(2024, 1, 1) + timedelta(days=i) for i in range(60)]
+    origins = sessions[::10]
+    rows = _tail_rows(10, origins, [1], 0.05, None, None)
+    covered = np.ones(10, dtype=bool)
+    lookup = {
+        ("security", None, 1, o, 10): Target(
+            o + timedelta(days=10), False, 0.0, 0.0, covered, -2.0 if i in (1, 2) else 0.0
+        )
+        for i, o in enumerate(origins)
+    }
+    out = M.var_accuracy(pa.Table.from_pylist(rows), lookup, sessions=sessions).to_pylist()
+    got = _one(out, measure="christoffersen_p_95", slice="all", origin_month=D(2024, 1, 1))
+    # January's origins 1, 11, 21 and 31: hits 0 1 1 0.
+    want = G.christoffersen_counts(0, 1, 1, 1, n=4, hits=2, alpha=0.05).conditional_coverage_p
+    assert got["horizon_sessions"] == 10 and got["value"] == pytest.approx(want)
 
 
 # ---------------------------------------------------------------------------------------
