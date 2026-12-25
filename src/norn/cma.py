@@ -64,7 +64,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from numpy.typing import NDArray
 
-from norn.aggregates import MARKET, aggregates
+from norn.aggregates import MARKET, Aggregates, aggregates
 from norn.aggregates import names as agg_names
 from norn.covariance import OriginCovariance, annualized
 from norn.data import Source
@@ -317,6 +317,11 @@ class AssetClassReturns:
     #: DTB3 rate in force (percent; None when none is): what §8.3 and §8.4 take.
     curves: dict[date, Curve | None] = field(default_factory=dict)
     rates: dict[date, float | None] = field(default_factory=dict)
+    #: Each aggregate's months, by name, as ``returns`` holds the market's; and the last
+    #: bar of each ETF class whose delisting is recorded, by code: what a scoring run's
+    #: realized figures take (§9.6).
+    aggregate_months: dict[str, ClassReturns] = field(default_factory=dict)
+    closed: dict[str, date] = field(default_factory=dict)
 
     def series(self, code: str) -> ClassReturns:
         rows = [r for r in self.returns.to_pylist() if r["asset_class"] == code]
@@ -343,6 +348,12 @@ def _first_of_month_before(day: date, months: int) -> date:
     return date(y, m + 1, 1)
 
 
+def aggregates_start(start: date) -> date:
+    """Where the aggregates of months from ``start`` begin: a complete month before the
+    first one."""
+    return _first_of_month_before(start, 2)
+
+
 def asset_class_returns(
     source: Source,
     start: date,
@@ -352,17 +363,21 @@ def asset_class_returns(
     aggregates_config: AggregatesConfig = AGGREGATES_V1,
     realized: RealizedConfig = REALIZED_V1,
     universe: UniverseConfig = UNIVERSE_V1,
+    market: Aggregates | None = None,
 ) -> AssetClassReturns:
     """Every class's monthly returns at the month-ends from ``start`` to ``end``, and
     which classes are present on each. The input market aggregate is computed from the
-    first day of the month two months before ``start``'s, so that every month from
-    ``start`` on has a month before it. The curve is read once a month-end, as of it;
-    nothing is read past ``end`` except the published calendar.
+    first day of the month two months before ``start``'s (:func:`aggregates_start`), so
+    that every month from ``start`` on has a month before it. The curve is read once a
+    month-end, as of it; nothing is read past ``end`` except the published calendar.
+    ``market`` are the aggregates over that span where the caller has them: a scoring
+    run's target aggregates (§9.6).
     """
     if end < start:
         raise InputError(f"asset classes: end date {end} precedes start date {start}")
-    lo = _first_of_month_before(start, 2)  # a complete month before the first one
-    market = aggregates(source, lo, end, aggregates_config, realized, universe)
+    lo = aggregates_start(start)
+    if market is None:
+        market = aggregates(source, lo, end, aggregates_config, realized, universe)
     ids = list(config.etf_ids())
     meta = source.universe(lo, end, ids) if ids else None
     firsts = [] if meta is None else [d for d in meta.table["first_trade_date"].to_pylist() if d]
@@ -405,36 +420,39 @@ def asset_class_returns(
             lineage.append(read.lineage)
 
     # The market's and the ETFs' months, by the rule of §7.1; cash's from ρ.
-    total = market.total_returns(MARKET)
     at = {d: i for i, d in enumerate(market.sessions)}
     missing = [d for d in days[:last] if d not in at]
     if missing:
         raise InputError(f"the market aggregate does not cover {missing[0]}")
-    m_ret = market.series(MARKET, realized)
     daily: dict[str, Returns] = {}
     take = np.array([at[d] for d in days[:last]], dtype=np.int64)
-    for name in agg_names(aggregates_config):
-        daily[name] = _slice_returns(market.series(name, realized), take)
-    market_r = np.full(n, np.nan)
-    market_has = np.zeros(n, dtype=bool)
-    m_screened = np.zeros(n, dtype=bool)
-    for i, d in enumerate(days[:last]):
-        market_r[i] = m_ret.r[at[d]]
-        market_has[i] = not math.isnan(total[at[d]])
-        m_screened[i] = bool(m_ret.screened[at[d]])
+    aggregate_months: dict[str, ClassReturns] = {}
     no = np.zeros(n, dtype=bool)
+    for name in agg_names(aggregates_config):
+        ret = _slice_returns(market.series(name, realized), take)
+        daily[name] = ret
+        r_, has, screened = np.full(n, np.nan), no.copy(), no.copy()
+        r_[:last] = ret.r
+        has[:last] = ~np.isnan(market.total_returns(name)[take])
+        screened[:last] = ret.screened
+        mk = monthly_returns(window, r_, has, screened, rho)
+        aggregate_months[name] = ClassReturns(name, mk.month_end, mk.r, mk.reason)
     series: dict[str, tuple[tuple[date, ...], FloatArray, tuple[str | None, ...]]] = {}
-    mk = monthly_returns(window, market_r, market_has, m_screened, rho)
-    series["market"] = (mk.month_end, mk.r, mk.reason)
+    mkt = aggregate_months[MARKET]
+    series["market"] = (mkt.month_end, mkt.r, mkt.reason)
     cash = monthly_returns(window, rho, np.ones(n, dtype=bool), no, rho)
     series["cash"] = (cash.month_end, cash.r, cash.reason)
 
     listings: dict[int, Listing] = {}
+    closed: dict[str, date] = {}
     if ids:
         assert meta is not None
         for r in meta.table.to_pylist():
             known = r["delist_event_date"] or r["delisted_date"]
             listings[int(r["security_id"])] = Listing(r["first_trade_date"], known)
+            for c in config.classes:
+                if c.security_id == int(r["security_id"]) and r["delisted_date"] is not None:
+                    closed[c.code] = r["last_trade_date"]
         prices = source.prices(lo, end, ids)
         lineage += [meta.lineage, prices.lineage]
         rows = per_security(
@@ -534,6 +552,8 @@ def asset_class_returns(
         daily,
         {m: curves.get(m) for m in in_range},
         {m: rate_pct.get(m) for m in in_range},
+        aggregate_months,
+        closed,
     )
 
 

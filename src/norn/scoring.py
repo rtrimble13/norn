@@ -1,7 +1,7 @@
 """A score run and ``norn diagnose`` (A8-4, norn#34; ADR 0007; methodology §9, §10).
 
 **A score run** (:func:`score`) scores the forecasts of the runs it is given, volatility
-or return models', as of a session. For a volatility model's:
+return or CMA models', as of a session. For a volatility model's:
 
 1. Each artifact is read whole and checked against its manifest (sha256 of every file,
    the contract). Its model version is resolved and its configuration hash checked.
@@ -56,9 +56,17 @@ predictive standard deviation and F(h) from ``security_monthend``, against the r
 cumulative log total return (:mod:`norn.evaluation.returns`). A month of it is whole with
 its month-end, and its slices are its variance model's.
 
-Not scored yet, and stated in every score artifact's limitations: aggregates, and the CMA
-family (§9.6); a run of it is refused (A8-6, norn#88). The
-whole-period comparison a promotion rests on is :func:`norn.report.report`'s (A8-5).
+**A CMA model's run** (§9.6) is scored on its month-end origins too: the annualized
+return and volatility of every class and aggregate over 3, 5 and 10 years against what
+the 12·Y months after the origin realized (:mod:`norn.cma_scoring`,
+:mod:`norn.evaluation.track_record`), a track record with no test. Its aggregates'
+variance is also scored on daily returns as a volatility model's is, against the target
+aggregate, whose rows go to the realized set (``aggregate_target``). It has no regime,
+size or liquidity slices.
+
+Not scored, and stated in every score artifact's limitations: fu's one-day risk
+forecasts (A8-6, norn#88). The whole-period comparison a promotion rests on is
+:func:`norn.report.report`'s (A8-5).
 
 **``norn diagnose``** (:func:`diagnose`) judges one artifact's statistics against
 thresholds: the ``diagnostic`` rows it stores, and for a volatility model run, the
@@ -89,6 +97,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
+from norn import cma_scoring as CS
 from norn import library as L
 from norn import slices as SL
 from norn._planned import planned
@@ -108,7 +117,14 @@ from norn.data import READ_BATCH_SIZE, Source, batches
 from norn.errors import InputError, ThresholdBreach, UsageError
 from norn.evaluation import model as M
 from norn.evaluation import returns as RT
-from norn.model import ModelVersion, UsRetConfig, WalkForwardConfig, resolve_model
+from norn.evaluation import track_record as TR
+from norn.model import (
+    ModelVersion,
+    UsCmaConfig,
+    UsRetConfig,
+    WalkForwardConfig,
+    resolve_model,
+)
 from norn.realized import TargetReader, Targets, open_sessions
 from norn.reproduce import read_original
 from norn.run import SourceFactory, derive_run_id, release, unique_lineage, with_run_id
@@ -134,9 +150,17 @@ NORN_RUN = "norn_run"
 
 LIMIT_NOT_SCORED = Limitation(
     "scoring_partial",
-    "Scored: a volatility model's variance, VaR and ES forecasts and a return model's "
-    "expected returns, of securities. Not scored yet: aggregates and CMAs (A8-6, "
-    "norn#88).",
+    "Scored: a volatility model's variance, VaR and ES forecasts, a return model's "
+    "expected returns, and a CMA model's returns and volatilities of classes and "
+    "aggregates. Not scored yet: fu's one-day risk forecasts (A8-6, norn#88).",
+)
+LIMIT_TRACK_RECORD = Limitation(
+    "track_record",
+    "CMAs and 3-10-year volatilities are scored on month-end vintages whose windows "
+    "overlap almost entirely: errors, without a test or a claim of significance "
+    "(methodology 9.6). A class's realized figures are in the accuracy rows, not in "
+    "aggregate_target, whose variance is of daily returns; covariances and the "
+    "reverse-optimization cross-check are not scored.",
 )
 LIMIT_RETURN_MEASURES = Limitation(
     "return_measures_partial",
@@ -295,6 +319,8 @@ def read_run(
     """A run a score run scores: :func:`open_run`, of a family and series it can score."""
     run = open_run(path, models, provenance_of)
     methods = {"volatility": SCORED_METHODS, "return": RETURN_METHODS}
+    if is_cma(run.model):
+        return run
     if run.model.model_family not in methods:
         planned("VM-A8", f"Scoring a {run.model.model_family} model's run", 88)
     for s in run.model.series:
@@ -309,10 +335,15 @@ def is_return(model: ModelVersion) -> bool:
     return model.model_family == "return"
 
 
+def is_cma(model: ModelVersion) -> bool:
+    """Whether a model's forecasts are CMAs and long-horizon volatilities, month-end."""
+    return model.model_family == "cma"
+
+
 def first_origin(model: ModelVersion) -> date:
     """The model's ``forecast_origin_start``."""
     config = model.config
-    assert isinstance(config, WalkForwardConfig | UsRetConfig)
+    assert isinstance(config, WalkForwardConfig | UsRetConfig | UsCmaConfig)
     return config.forecast_origin_start
 
 
@@ -949,6 +980,7 @@ class ScoredMonth:
     returns: dict[str, RT.ReturnPairs] = field(default_factory=dict)
     targets: list[pa.Table] = field(default_factory=list)
     pending: list[pa.Table] = field(default_factory=list)
+    aggregate: list[pa.Table] = field(default_factory=list)
     refused: dict[str, int] = field(default_factory=dict)
     lineage: list[dict[str, Any]] = field(default_factory=list)
     not_matured: int = 0
@@ -1064,9 +1096,9 @@ def check_whole_months(
 ) -> dict[date, list[ScoredRun]]:
     """The runs that give each origin of the months scored, refusing (exit 3) a month
     that is not whole and an origin with two runs of one provenance. A volatility
-    model's month is whole with every session of it, a return model's with its
+    model's month is whole with every session of it, a return or CMA model's with its
     month-end."""
-    month_ends = is_return(runs[0].model)
+    month_ends = is_return(runs[0].model) or is_cma(runs[0].model)
     by_origin: dict[date, list[ScoredRun]] = defaultdict(list)
     for run in runs:
         for o in run.origins():
@@ -1166,13 +1198,16 @@ def score(
         asked[spec] = ModelMonths(
             group, scored, [o for o in given if o.replace(day=1) in set(scored)]
         )
+    cmas = {spec: mm for spec, mm in asked.items() if is_cma(mm.runs[0].model)}
+    of_securities = {spec: mm for spec, mm in asked.items() if spec not in cmas}
     labels = {
-        spec: make_labels(src, mm, market_history, batch_size, models) for spec, mm in asked.items()
+        spec: make_labels(src, mm, market_history, batch_size, models)
+        for spec, mm in of_securities.items()
     }
     release()
     results = {spec: _ModelScore(mm) for spec, mm in asked.items()}
     collected = ScoredMonth(as_of)  # every month's targets, for the realized set
-    for month in scored_months(src, asked, sessions, as_of, batch_size, labels):
+    for month in scored_months(src, of_securities, sessions, as_of, batch_size, labels):
         collected.targets += month.targets
         collected.pending += month.pending
         collected.lineage += month.lineage
@@ -1184,6 +1219,17 @@ def score(
         for spec, made in month.returns.items():
             results[spec].add_returns(made)
         release()
+    if cmas:
+        long = CS.score_cma(src, cmas, as_of, batch_size)
+        collected.aggregate += long.targets
+        collected.lineage += long.lineage
+        collected.not_matured += long.not_matured
+        for k, v in long.refused.items():
+            collected.refused[k] = collected.refused.get(k, 0) + v
+        for spec, vintages in long.vintages.items():
+            results[spec].add_vintages(vintages, long.variance.get(spec))
+        del long
+        release()
     if not any(r.accuracy for r in results.values()):
         raise InputError(f"nothing has matured as of {as_of} in the runs given")
     reads = unique_lineage([calendar.lineage, *collected.lineage])
@@ -1191,24 +1237,20 @@ def score(
     code = code_block(git_sha)
     targets_out = _write_targets(collected, reads, out, run_type, code, config, started, purpose)
     not_matured = collected.not_matured
-    limits = limitations(market_history)
     del collected
     release()
     written = [
         _write_accuracy(
             r,
             refused,
-            unique_lineage([*reads, *labels[spec].lineage]),
+            unique_lineage([*reads, *(labels[spec].lineage if spec in labels else [])]),
             out,
             run_type,
             code,
             config,
             started,
             purpose,
-            [
-                *limits,
-                LIMIT_RETURN_MEASURES if is_return(r.asked.runs[0].model) else LIMIT_ES_SIMULATION,
-            ],
+            limitations(r.asked.runs[0].model, market_history),
         )
         | {"model": spec, "months": [m.isoformat()[:7] for m in r.asked.months]}
         for spec, r in results.items()
@@ -1240,9 +1282,15 @@ def make_labels(
     return SL.origin_slices(source, model, asked.origins, history, batch_size=batch_size)
 
 
-def limitations(market_history: Path | None) -> list[Limitation]:
-    """What a score run or a report did not do."""
-    return [LIMIT_NOT_SCORED, *([LIMIT_NO_REGIMES] if market_history is None else [])]
+def limitations(model: ModelVersion, market_history: Path | None) -> list[Limitation]:
+    """What a score run of ``model`` did not do, or did by an approximation."""
+    if is_cma(model):
+        return [LIMIT_NOT_SCORED, LIMIT_TRACK_RECORD]
+    return [
+        LIMIT_NOT_SCORED,
+        *([LIMIT_NO_REGIMES] if market_history is None else []),
+        LIMIT_RETURN_MEASURES if is_return(model) else LIMIT_ES_SIMULATION,
+    ]
 
 
 @dataclass
@@ -1254,6 +1302,7 @@ class _ModelScore:
     accuracy: list[pa.Table] = field(default_factory=list)
     statistics: M.RunStatistics = field(default_factory=M.RunStatistics)
     returns: RT.ReturnLosses | None = None
+    record: TR.TrackRecord | None = None
     universe: dict[date, int] = field(default_factory=dict)
 
     def add(self, pairs: M.VariancePairs, hits: M.Hits | None) -> None:
@@ -1279,8 +1328,22 @@ class _ModelScore:
         self.returns.add(pairs)
         self.universe.update(pairs.entities_by_origin())
 
+    def add_vintages(
+        self, vintages: Sequence[TR.Vintage], variance: M.VariancePairs | None
+    ) -> None:
+        """A CMA model's forecasts, every month's at once."""
+        self.record = TR.TrackRecord(benchmarks(self.asked.runs[0].model))
+        self.record.add(vintages)
+        self.accuracy.append(self.record.rows())
+        if variance is not None:
+            self.accuracy.append(M.variance_rows(variance, benchmark_of={}, cadence="month_end"))
+            self.statistics.add(variance, None)
+        self.universe.update(self.record.entities_by_origin())
+
     def diagnostics(self) -> pa.Table:
         """The whole run's statistics."""
+        if self.record is not None:
+            return pa.concat_tables([self.record.table(), self.statistics.table()])
         return (self.returns if self.returns is not None else self.statistics).table()
 
 
@@ -1330,6 +1393,10 @@ def _existing(out: Path, run_id: str) -> tuple[Path, dict[str, Any]] | None:
     return None
 
 
+def _ordered_by(*entity: str) -> list[tuple[str, str]]:
+    return [(c, "ascending") for c in (*entity, "origin_date", "horizon_sessions")]
+
+
 def _write_targets(
     scored: ScoredMonth,
     reads: Sequence[Mapping[str, Any]],
@@ -1340,16 +1407,31 @@ def _write_targets(
     started: datetime,
     purpose: str,
 ) -> dict[str, Any] | None:
-    """The realized-set artifact of the targets: ``security_target`` and
-    ``pending_target``; None when no request has a row (every one refused)."""
-    if not scored.targets:
+    """The realized-set artifact of the targets: ``security_target``, ``pending_target``
+    and ``aggregate_target``; None when no request has a row (every one refused)."""
+    if not (scored.targets or scored.aggregate):
         return None
-    keys = [("security_id", "ascending"), ("origin_date", "ascending"),
-            ("horizon_sessions", "ascending")]  # fmt: skip
-    table = pa.concat_tables(scored.targets).sort_by(keys)
-    per_origin = table.group_by("origin_date").aggregate([("security_id", "count_distinct")])
-    origins = sorted(per_origin["origin_date"].to_pylist())
-    sizes = per_origin["security_id_count_distinct"].to_pylist()
+    tables: dict[str, pa.Table] = {}
+    seen: list[pa.Table] = []
+    if scored.targets:
+        whole = pa.concat_tables(scored.targets).sort_by(_ordered_by("security_id"))
+        tables["security_target"] = whole
+        seen.append(whole.select(["origin_date", "security_id"]).rename_columns(["o", "e"]))
+    if scored.pending:
+        tables["pending_target"] = pa.concat_tables(scored.pending).sort_by(
+            _ordered_by("security_id")
+        )
+    if scored.aggregate:
+        whole = pa.concat_tables(scored.aggregate).sort_by(_ordered_by("level", "entity_code"))
+        tables["aggregate_target"] = whole
+        seen.append(whole.select(["origin_date", "entity_code"]).rename_columns(["o", "e"]))
+    entities: dict[date, int] = defaultdict(int)
+    for t in seen:
+        per = t.group_by("o").aggregate([("e", "count_distinct")])
+        for o, n in zip(per["o"].to_pylist(), per["e_count_distinct"].to_pylist(), strict=True):
+            entities[o] += int(n)
+    origins = sorted(entities)
+    sizes = list(entities.values())
     run_id = derive_run_id(
         model=None,
         run_type=run_type,
@@ -1363,10 +1445,7 @@ def _write_targets(
     found = _existing(out, run_id)
     if found is not None:
         return _written(run_id, found[0], found[1], False)
-    tables = {"security_target": _cast("security_target", with_run_id(table, run_id))}
-    if scored.pending:
-        pending = pa.concat_tables(scored.pending).sort_by(keys)
-        tables["pending_target"] = _cast("pending_target", with_run_id(pending, run_id))
+    tables = {name: _cast(name, with_run_id(t, run_id)) for name, t in tables.items()}
     counts = WR.derive_counts(tables, origins)
     artifact = WR.write_artifact(
         out,

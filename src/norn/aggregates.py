@@ -57,8 +57,8 @@ is VM-A8's (:func:`target_aggregate`).
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any
 
@@ -1020,12 +1020,125 @@ class AggregateTargets:
         return self.table.select(list(self.ARTIFACT_COLUMNS))
 
 
+@dataclass(frozen=True)
+class Members:
+    """The members that contributed to each aggregate, by name: arrays of security ids
+    and the first and last session, by position, of a run of sessions they did on."""
+
+    runs: Mapping[str, tuple[IntArray, IntArray, IntArray]]
+
+    @staticmethod
+    def of(aggs: Aggregates, offset: int = 0) -> Members:
+        """Those of ``aggs``, its sessions counted from ``offset``."""
+        w = aggs.weights
+        weight = w["weight"].to_numpy(zero_copy_only=False).astype(np.float64)
+        w = w.filter(pa.array(~np.isnan(weight)))
+        name = np.array(w["aggregate"].to_pylist(), dtype=object)
+        sid = w["security_id"].to_numpy().astype(np.int64)
+        days = np.array(aggs.sessions, dtype="datetime64[D]")
+        at = np.searchsorted(days, w["session"].to_numpy(zero_copy_only=False))
+        out = {}
+        for a in _names_of(aggs):
+            mine = np.flatnonzero(name == a)
+            mine = mine[np.lexsort((at[mine], sid[mine]))]
+            s, k = sid[mine], at[mine].astype(np.int64)
+            new = np.ones(s.size, dtype=bool)
+            new[1:] = (np.diff(s) != 0) | (np.diff(k) != 1)
+            starts = np.flatnonzero(new)
+            ends = np.append(starts[1:], s.size) - 1 if starts.size else starts
+            out[a] = (s[starts], k[starts] + offset, k[ends] + offset)
+        return Members(out)
+
+    @staticmethod
+    def joined(parts: Sequence[Members]) -> Members:
+        return Members(
+            {
+                a: (
+                    np.concatenate([p.runs[a][0] for p in parts]),
+                    np.concatenate([p.runs[a][1] for p in parts]),
+                    np.concatenate([p.runs[a][2] for p in parts]),
+                )
+                for a in parts[0].runs
+            }
+        )
+
+    def count(self, name: str, first: int, last: int) -> int:
+        """How many contributed on any session from ``first`` to ``last``."""
+        sid, lo, hi = self.runs[name]
+        return int(np.unique(sid[(lo <= last) & (hi >= first)]).size)
+
+
+def target_history(
+    source: Source,
+    start: date,
+    end: date,
+    config: AggregatesConfig = AGGREGATES_V1,
+    realized: RealizedConfig = REALIZED_V1,
+    universe: UniverseConfig = UNIVERSE_V1,
+    *,
+    batch_size: int = READ_BATCH_SIZE,
+) -> tuple[Aggregates, Members]:
+    """The aggregates from ``start`` to ``end``, made a calendar year at a time so that a
+    target of ten years fits the memory cap, and who contributed to each.
+
+    The result holds what a target needs (:func:`target_aggregate`,
+    :func:`aggregate_targets`) and no more: every session's return and contributing cap,
+    the delistings, and of ``weights`` only the halted members', the ones a delisting
+    return can still find carried. ``buckets``, ``counts`` and ``limitations`` are the
+    last year's. Membership takes who is covered, never how long a history they have, so
+    the coverage is read without its history window (:mod:`norn.slices`)."""
+    parts: list[Aggregates] = []
+    members: list[Members] = []
+    n = 0
+    for year in range(start.year, end.year + 1):
+        first, last = max(start, date(year, 1, 1)), min(end, date(year, 12, 31))
+        made = aggregates(
+            source,
+            first,
+            last,
+            config,
+            realized,
+            replace(universe, history_window=1),
+            batch_size=batch_size,
+        )
+        members.append(Members.of(made, n))
+        n += len(made.sessions)
+        made.weights = made.weights.filter(pc.equal(made.weights["status"], HALTED))
+        parts.append(made)
+    returns = pa.concat_tables([p.returns for p in parts])
+    names_ = _names_of(parts[0])
+    whole = Aggregates(
+        sessions=[d for p in parts for d in p.sessions],
+        rho=np.concatenate([p.rho for p in parts]),
+        returns=pa.concat_tables(
+            [returns.filter(pc.equal(returns["aggregate"], a)) for a in names_]
+        ),
+        weights=pa.concat_tables([p.weights for p in parts]),
+        buckets=parts[-1].buckets,
+        counts=parts[-1].counts,
+        delistings=pa.concat_tables([p.delistings for p in parts]),
+        limitations=parts[-1].limitations,
+        lineage=[b for p in parts for b in p.lineage],
+    )
+    return whole, Members.joined(members)
+
+
+def with_delisting_returns(aggs: Aggregates, delisting_returns: pa.Table) -> Aggregates:
+    """``aggs`` with each session's return the target aggregate's (:func:`target_aggregate`)."""
+    series = target_aggregate(aggs, pending_delistings(aggs.delistings, delisting_returns))
+    values = np.concatenate([series[a] for a in _names_of(aggs)])
+    i = aggs.returns.schema.get_field_index("total_return")
+    column = pa.array(values, pa.float64(), mask=np.isnan(values))
+    return replace(aggs, returns=aggs.returns.set_column(i, "total_return", column))
+
+
 def aggregate_targets(
     aggs: Aggregates,
     delisting_returns: pa.Table,
     requests: Sequence[tuple[str, date, int]],
     as_of: date,
     config: TargetConfig = TARGETS_V1,
+    members: Members | None = None,
 ) -> AggregateTargets:
     """The target aggregates' realized targets over t + 1 … t + h (methodology §4.3, §9.1;
     ADR 0003 decisions 10 and 11).
@@ -1045,23 +1158,15 @@ def aggregate_targets(
       covers, so a member is never refused (ADR 0003 decision 11's refused member does
       not arise in Phase A). Once resolved, its return enters on fu's landing session,
       inside the window or not.
-    - ``n_members``: the members that contributed on any session of the window.
+    - ``n_members``: the members that contributed on any session of the window, from
+      ``members`` when ``aggs`` holds only its halted members' weights
+      (:func:`target_history`).
     """
     joined = pending_delistings(aggs.delistings, delisting_returns)
     series = target_aggregate(aggs, joined)
     sessions = list(aggs.sessions)
     pend = [r for r in joined.to_pylist() if r["pending"]]
-    contributing: dict[str, dict[int, set[int]]] = {}
-    pos = {d: k for k, d in enumerate(sessions)}
-    for a, d, sid, weight in zip(
-        aggs.weights["aggregate"].to_pylist(),
-        aggs.weights["session"].to_pylist(),
-        aggs.weights["security_id"].to_pylist(),
-        aggs.weights["weight"].to_pylist(),
-        strict=True,
-    ):
-        if weight is not None and not math.isnan(weight):
-            contributing.setdefault(a, {}).setdefault(pos[d], set()).add(int(sid))
+    contributed = Members.of(aggs) if members is None else members
 
     rows: dict[str, list[Any]] = {
         k: []
@@ -1118,9 +1223,6 @@ def aggregate_targets(
             for p in pend
             if _applies(name, p["bucket"]) and sessions[i] <= p["last_bar"] < sessions[m]
         )
-        members: set[int] = set()
-        for k in range(i + 1, m + 1):
-            members |= contributing.get(name, {}).get(k, set())
         pending = n_pending > 0
         total = float(np.sum(r))
         rows["level"].append("aggregate")
@@ -1132,7 +1234,7 @@ def aggregate_targets(
         rows["realized_variance"].append(None if pending else float(np.sum(x[covered] ** 2)))
         rows["pending"].append(pending)
         rows["pending_reason"].append(str(PendingReason.MEMBER_PENDING) if pending else None)
-        rows["n_members"].append(len(members))
+        rows["n_members"].append(contributed.count(name, i + 1, m))
         rows["n_members_pending"].append(n_pending)
         rows["aggregate"].append(name)
         rows["realized_excess_log_return"].append(None if pending else total - float(np.sum(rho)))

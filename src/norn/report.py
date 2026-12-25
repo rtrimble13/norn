@@ -44,8 +44,13 @@ had not matured, the code, and the lineage of every read.
 **Without significance claims** (ADR 0003 decision 7): the horizons above 63 sessions,
 HAR's month-end horizons and the CMAs carry a track record, never a test. For the
 horizons the report states each mean QLIKE′ over their month-end origins, the
-difference, and how many windows that do not overlap those origins hold. The CMAs'
-scoring is not built yet.
+difference, and how many windows that do not overlap those origins hold.
+
+**A CMA model's report** (methodology §9.6) is its track record alone: per series, class
+or aggregate, horizon and quantity (annualized log return or volatility), the mean error,
+realized less forecast, with its Newey–West and Hansen–Hodrick standard errors, the root
+mean squared error, and both errors beside the trailing history's over the same origins
+(:mod:`norn.evaluation.track_record`). It has no comparison, verdict or promotion result.
 
 **Reproducible.** ``report_id`` is the SHA-256 of the report's canonical JSON without
 it. Nothing in the report depends on the time it was made or the host: the reads'
@@ -65,20 +70,23 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from norn import cma_scoring as CS
 from norn import scoring as S
 from norn.artifacts.manifest import Limitation, code_block
 from norn.artifacts.registry import canonical_json
-from norn.data import READ_BATCH_SIZE
+from norn.data import READ_BATCH_SIZE, Source
 from norn.errors import InputError, UsageError
 from norn.evaluation import model as M
 from norn.evaluation import returns as RT
+from norn.evaluation import track_record as TR
 from norn.model import ModelVersion
 from norn.realized import open_sessions
 from norn.run import SourceFactory, fingerprint, release, unique_lineage
 
 #: The report's layout; a change to what it states or how is a new version.
-#: 2: the slices and the whole promotion rule; 3: long horizons, and return models (A8-6).
-REPORT_VERSION = 3
+#: 2: the slices and the whole promotion rule; 3: long horizons, and return models; 4: the
+#: CMAs' track record (A8-6).
+REPORT_VERSION = 4
 #: ``promote_alpha`` (methodology §9.8): evaluation configuration, outside the model hash.
 DEFAULT_ALPHA = 0.05
 #: The cadence of the origins a report's tests compare: a horizon scored on month-end
@@ -122,7 +130,13 @@ WITHOUT_SIGNIFICANCE = (
     "Long horizons and CMAs are reported, not tested (ADR 0003 decision 7): a track "
     "record over rolling vintages, without significance claims."
 )
-NOT_SCORED = "not_scored_yet"
+#: How a CMA model's vintages are judged: they are not.
+CMA_RULE = {
+    "conditions": {},
+    "statement": "CMAs are reported, not tested (ADR 0003 decision 7): no rule promotes a CMA "
+    "model. It is published on the owner's review of this record and of the reverse-"
+    "optimization cross-check.",
+}
 
 
 @dataclass(frozen=True)
@@ -195,6 +209,10 @@ def report(
     origins = [o for o in given if o.replace(day=1) in set(period)]
     not_matured = targets_pending = 0
     asked = {model.spec: S.ModelMonths(runs, period, origins)}
+    if S.is_cma(model):
+        return _cma_report(
+            src, runs, asked, as_of, period, origins, lineage, git_sha, out, batch_size, dry_run
+        )
     slices = S.make_labels(src, asked[model.spec], market_history, batch_size, models)
     lineage.extend(dict(b) for b in slices.lineage)
     release()
@@ -222,9 +240,9 @@ def report(
         )
         tested = [r for r in rows if r["verdict"] != "not_tested"]
         promoted = M.promotion(tested, rule, slices.dimensions)
-    limits = S.limitations(market_history)
-    if S.is_return(model):
-        limits.append(S.LIMIT_RETURN_MEASURES)
+    limits = [
+        x for x in S.limitations(model, market_history) if x is not S.LIMIT_ES_SIMULATION
+    ]  # a report has no ES backtest
     doc = _document(
         model,
         runs,
@@ -245,16 +263,65 @@ def report(
     return _write(doc, out, dry_run)
 
 
+def _cma_report(
+    source: Source,
+    runs: Sequence[S.ScoredRun],
+    asked: Mapping[str, S.ModelMonths],
+    as_of: date,
+    period: Sequence[date],
+    origins: Sequence[date],
+    lineage: Sequence[Mapping[str, Any]],
+    git_sha: str,
+    out: Path,
+    batch_size: int,
+    dry_run: bool,
+) -> ReportResult:
+    model = runs[0].model
+    scored = CS.score_cma(source, asked, as_of, batch_size)
+    if not scored.vintages:
+        raise InputError(f"nothing has matured as of {as_of} in the runs given")
+    record = TR.TrackRecord(S.benchmarks(model))
+    record.add(scored.vintages[model.spec])
+    doc = _document(
+        model,
+        runs,
+        as_of,
+        period,
+        origins,
+        M.PromotionConfig(),
+        record,
+        [],
+        [],
+        [],
+        S.limitations(model, None),
+        sum(int(sum(t["pending"].to_pylist())) for t in scored.targets),
+        scored.not_matured,
+        code_block(git_sha),
+        unique_lineage([*lineage, *scored.lineage]),
+    )
+    return _write(doc, out, dry_run)
+
+
 def _losses(model: ModelVersion) -> M.PeriodLosses | RT.ReturnLosses:
     if S.is_return(model):
         return RT.ReturnLosses(S.return_baselines(model))
     return M.PeriodLosses(S.benchmarks(model))
 
 
-def _evaluation(
-    losses: M.PeriodLosses | RT.ReturnLosses, rule: M.PromotionConfig
-) -> dict[str, Any]:
+#: What a report of each family rests on.
+_Losses = M.PeriodLosses | RT.ReturnLosses | TR.TrackRecord
+
+
+def _evaluation(losses: _Losses, rule: M.PromotionConfig) -> dict[str, Any]:
     """How the model's family is compared: the loss, the tests and the baselines."""
+    if isinstance(losses, TR.TrackRecord):
+        return {
+            "loss": "error",
+            "test": "none",
+            "hac_lags": "12 Y - 1, Y the horizon in years",
+            "cadence": "month_end",
+            "benchmarks": dict(sorted(losses.benchmark_of.items())),
+        }
     out: dict[str, Any] = {
         "alpha": rule.alpha,
         "slice_share": rule.slice_share,
@@ -278,9 +345,11 @@ def _evaluation(
     }
 
 
-def _counts(losses: M.PeriodLosses | RT.ReturnLosses) -> dict[str, dict[str, int]]:
+def _counts(losses: _Losses) -> dict[str, dict[str, int]]:
     """Per provenance, the forecasts scored, pending and refused (slice ``all``), with the
     benchmarks' included."""
+    if isinstance(losses, TR.TrackRecord):
+        return losses.counts()
     out: dict[str, dict[str, int]] = {}
     for cell, (scored, pending, refused) in sorted(
         losses.counts.items(), key=lambda kv: (kv[0][5], kv[0][0], kv[0][1])
@@ -341,6 +410,12 @@ def _track_record(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _rule_of(losses: _Losses) -> dict[str, Any]:
+    if isinstance(losses, TR.TrackRecord):
+        return CMA_RULE
+    return RETURN_PROMOTION_RULE if isinstance(losses, RT.ReturnLosses) else PROMOTION_RULE
+
+
 def _document(
     model: ModelVersion,
     runs: Sequence[S.ScoredRun],
@@ -348,7 +423,7 @@ def _document(
     period: Sequence[date],
     origins: Sequence[date],
     rule: M.PromotionConfig,
-    losses: M.PeriodLosses | RT.ReturnLosses,
+    losses: _Losses,
     rows: Sequence[Mapping[str, Any]],
     untested: Sequence[Mapping[str, Any]],
     promoted: Sequence[Mapping[str, Any]],
@@ -394,20 +469,15 @@ def _document(
         },
         "verdicts": _verdicts(rows, promoted),
         "promotion": [dict(p) for p in promoted],
-        "promotion_rule": RETURN_PROMOTION_RULE
-        if isinstance(losses, RT.ReturnLosses)
-        else PROMOTION_RULE,
+        "promotion_rule": _rule_of(losses),
         "comparisons": [dict(r) for r in rows],
         "measures": losses.skills() if isinstance(losses, RT.ReturnLosses) else [],
         "without_significance": {
             "statement": WITHOUT_SIGNIFICANCE,
             "volatility": _track_record(untested),
             "cma": {
-                "status": NOT_SCORED,
                 "significance": "none claimed",
-                "note": "a CMA model's track record is scored on rolling month-end vintages "
-                "(methodology 9.6), not built yet; us_cma_v1 is published on the owner's "
-                "review of that record and of the reverse-optimization cross-check",
+                "record": losses.record() if isinstance(losses, TR.TrackRecord) else [],
             },
         },
         "limitations": [{"code": x.code, "text": x.text} for x in limits],
@@ -471,6 +541,7 @@ _HOW = {
     "qlike_prime": "Loss QLIKE′; one-sided Diebold–Mariano, HAC lags at least h − 1",
     "squared_error": "Squared error at month-end origins; one-sided Clark–West against zero "
     "excess, Diebold–Mariano against another series, HAC lags at least ⌈h/21⌉ − 1",
+    "error": "Errors of month-end vintages, realized less forecast; no test",
 }
 
 
@@ -530,40 +601,10 @@ def _return_tables(doc: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def markdown(doc: Mapping[str, Any]) -> str:
-    """``report.md``: the report for a reader, from ``report.json`` alone."""
-    m = doc["model"]
-    o = doc["origins"]
+def _judged(doc: Mapping[str, Any]) -> list[str]:
+    """The verdicts, the promotion rule and the comparisons."""
     ev = doc["evaluation"]
     lines = [
-        f"# Evaluation report: {m['name']}@{m['version']}",
-        "",
-        f"Report `{doc['report_id']}`, as of {doc['as_of']}. Model hash `{m['config_hash']}`.",
-        f"Origins {o['first']} to {o['last']}: {o['count']} sessions in {len(o['months'])} "
-        f"months. {_HOW[ev['loss']]}; alpha {ev['alpha']}.",
-        "",
-        "## Runs",
-        "",
-        "| run | provenance | type | origins | manifest sha256 |",
-        "|---|---|---|---|---|",
-    ]
-    for r in doc["runs"]:
-        lines.append(
-            f"| `{r['run_id']}` | {r['provenance']} | {r['run_type']} | "
-            f"{r['first_origin']} to {r['last_origin']} | `{r['manifest_sha256']}` |"
-        )
-    lines += ["", "## Counts", "", "| provenance | scored | pending | refused |"]
-    lines.append("|---|---|---|---|")
-    for prov, c in doc["counts"]["by_provenance"].items():
-        lines.append(
-            f"| {prov} | {c['forecasts_scored']} | {c['forecasts_pending']} | "
-            f"{c['forecasts_refused']} |"
-        )
-    lines += [
-        "",
-        f"Targets pending: {doc['counts']['targets_pending']}. Forecasts whose target had "
-        f"not matured by the as-of: {doc['counts']['forecasts_not_matured']}.",
-        "",
         "## Verdicts",
         "",
         doc["promotion_rule"]["statement"],
@@ -609,6 +650,79 @@ def markdown(doc: Mapping[str, Any]) -> str:
         "",
     ]
     lines += _return_tables(doc) if ev["loss"] == "squared_error" else _variance_table(doc)
+    return lines
+
+
+def _cma_table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    lines = [
+        "Annualized log returns and volatilities of 12·Y months. Error: realized less "
+        "forecast. Windows: how many that do not overlap the origins hold. NW and HH: the mean "
+        "error's Newey–West and Hansen–Hodrick standard errors at 12·Y − 1 lags, — where there "
+        "is none. The last two columns are over the origins the trailing history has too.",
+        "",
+        "| series | of | h | figure | provenance | origins | windows | mean forecast "
+        "| mean realized | mean error | NW | HH | RMSE | RMSE, same origins | trailing RMSE |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| {r['series_code']} | {r['entity_code']} | {r['horizon_sessions']} "
+            f"| {r['quantity']} | {r['provenance']} | {r['n_origins']} | {r['n_windows']} | "
+            + " | ".join(
+                _num(r[k])
+                for k in (
+                    "mean_forecast",
+                    "mean_realized",
+                    "mean_error",
+                    "mean_error_nw_se",
+                    "mean_error_hh_se",
+                    "rmse",
+                    "rmse_common",
+                    "benchmark_rmse",
+                )
+            )
+            + " |"
+        )
+    return [*lines, ""]
+
+
+def markdown(doc: Mapping[str, Any]) -> str:
+    """``report.md``: the report for a reader, from ``report.json`` alone."""
+    m = doc["model"]
+    o = doc["origins"]
+    ev = doc["evaluation"]
+    cma = ev["loss"] == "error"
+    lines = [
+        f"# Evaluation report: {m['name']}@{m['version']}",
+        "",
+        f"Report `{doc['report_id']}`, as of {doc['as_of']}. Model hash `{m['config_hash']}`.",
+        f"Origins {o['first']} to {o['last']}: {o['count']} sessions in {len(o['months'])} "
+        f"months. {_HOW[ev['loss']]}" + (f"; alpha {ev['alpha']}." if "alpha" in ev else "."),
+        "",
+        "## Runs",
+        "",
+        "| run | provenance | type | origins | manifest sha256 |",
+        "|---|---|---|---|---|",
+    ]
+    for r in doc["runs"]:
+        lines.append(
+            f"| `{r['run_id']}` | {r['provenance']} | {r['run_type']} | "
+            f"{r['first_origin']} to {r['last_origin']} | `{r['manifest_sha256']}` |"
+        )
+    lines += ["", "## Counts", "", "| provenance | scored | pending | refused |"]
+    lines.append("|---|---|---|---|")
+    for prov, c in doc["counts"]["by_provenance"].items():
+        lines.append(
+            f"| {prov} | {c['forecasts_scored']} | {c['forecasts_pending']} | "
+            f"{c['forecasts_refused']} |"
+        )
+    lines += [
+        "",
+        f"Targets pending: {doc['counts']['targets_pending']}. Forecasts whose target had "
+        f"not matured by the as-of: {doc['counts']['forecasts_not_matured']}.",
+        "",
+    ]
+    lines += [doc["promotion_rule"]["statement"]] if cma else _judged(doc)
     ws = doc["without_significance"]
     lines += ["", "## Without significance claims", "", ws["statement"], ""]
     if ws["volatility"]:
@@ -626,8 +740,9 @@ def markdown(doc: Mapping[str, Any]) -> str:
         )
     if ws["volatility"]:
         lines.append("")
-    lines.append(f"- CMAs: not scored yet; {ws['cma']['note']}.")
-    lines += ["", "## Limitations", ""]
+    if cma:
+        lines += _cma_table(ws["cma"]["record"])
+    lines += ["## Limitations", ""]
     lines += [f"- `{lim['code']}`: {lim['text']}" for lim in doc["limitations"]]
     c = doc["code"]
     lines += [

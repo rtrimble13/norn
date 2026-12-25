@@ -64,6 +64,18 @@ def test_newey_west_at_a_given_lag(lags: int, expected: float) -> None:
     assert g.newey_west(X4, lags=lags) == pytest.approx(expected, rel=1e-15)
 
 
+# Hansen and Hodrick's, without the weights: ℓ = 1: 1.25 + 2·0.3125 = 1.875;
+# ℓ = 2: 1.875 − 2·0.375 = 1.125; a series that swings can give a negative one:
+# u = (1, −1, 1, −1), γ̂₀ = 1, γ̂₁ = −3/4, Ω̂ = 1 − 1.5 = −0.5.
+@pytest.mark.parametrize(("lags", "expected"), [(0, 1.25), (1, 1.875), (2, 1.125)])
+def test_hansen_hodrick_at_a_given_lag(lags: int, expected: float) -> None:
+    assert g.hansen_hodrick(X4, lags=lags) == pytest.approx(expected, rel=1e-15)
+
+
+def test_hansen_hodrick_can_be_negative() -> None:
+    assert g.hansen_hodrick([1.0, -1.0, 1.0, -1.0], lags=1) == pytest.approx(-0.5, rel=1e-15)
+
+
 def test_hac_covariance_of_a_mean_is_the_long_run_variance_over_t() -> None:
     # With X a column of ones, V = (1/T) S (1/T) and S = T Ω̂: V = Ω̂/T = (17/12)/4.
     u = np.array(X4) - 2.5
@@ -109,6 +121,7 @@ def test_no_lag_count_has_a_default() -> None:
     assert set(seen) >= {
         "newey_west",
         "newey_west_lag",
+        "hansen_hodrick",
         "hac_covariance",
         "mincer_zarnowitz",
         "diebold_mariano",

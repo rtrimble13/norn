@@ -245,3 +245,19 @@ A score that skips delistings is survivorship-biased.
   tested, as §9.8's rule for a return model requires.
 - **A return run is scored with its own model file and its variance model's**
   (`--model-file`, both when neither is built in): the slices are the variance model's.
+
+## Amendment (2026-12-25): the CMAs' track record and the aggregates (A8-6)
+
+- **`norn score` and `norn report` take a CMA model's runs.** The figures are methodology
+  §9.6's, in `norn.evaluation.track_record`: errors over month-end vintages with
+  Newey–West and Hansen–Hodrick standard errors, and no test, verdict or promotion result
+  (ADR 0003 decision 7).
+- **Aggregates are scored where they are forecast**, in a CMA model's
+  `aggregate_forecast`: on daily returns, as decision 5 has every series, and in the track
+  record. A volatility model's run walks no aggregate series (ADR 0008's amendment of
+  2026-12-10).
+- **`aggregate_target` holds aggregates alone.** fafnir defines its variance as of daily
+  returns, which a Treasury bucket does not have, so a class's realized figures are in the
+  accuracy rows (`return_realized`, `volatility_realized`). The contract does not change.
+- **CMA models scored in one run share their aggregates' definition**; others are refused
+  and scored apart, since an aggregate has one realized target.
