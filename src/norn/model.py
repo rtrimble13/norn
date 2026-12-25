@@ -725,7 +725,9 @@ class AssetClassesConfig:
 #: Version 1 (ADR 0004 decision 8; methodology §8.1, Appendix A). The ETFs are §8.1's
 #: candidates, their ``security_id``s and first bars confirmed through ``duk`` on
 #: 2026-12-13 (first bars: EFA 2001-08-17, IYR 2000-06-19, LQD 2002-07-30, EEM
-#: 2003-04-14, TIP 2003-12-05, DBC 2006-02-03, HYG 2007-04-11).
+#: 2003-04-14, TIP 2003-12-05, DBC 2006-02-03, HYG 2007-04-11). US core bonds and
+#: municipal bonds joined the draft on 2026-12-25, when the owner agreed the firm's class
+#: list (AGG 2003-09-29, MUB 2007-09-10, confirmed the same day).
 ASSET_CLASSES_V1 = AssetClassesConfig(
     classes=(
         AssetClass("us_equity", "US equity", "market_aggregate"),
@@ -740,6 +742,8 @@ ASSET_CLASSES_V1 = AssetClassesConfig(
         AssetClass("tips", "US TIPS", "etf", None, 16068, "TIP"),
         AssetClass("reits", "US REITs", "etf", None, 16231, "IYR"),
         AssetClass("commodities", "Commodities", "etf", None, 16418, "DBC"),
+        AssetClass("us_core_bonds", "US core bonds", "etf", None, 15941, "AGG"),
+        AssetClass("municipal", "US municipal bonds", "etf", None, 15994, "MUB"),
     ),
     class_warmup_sessions=HISTORY_MIN_GARCH,
     curve_max_age_days=7,
@@ -942,7 +946,9 @@ class ReverseOptimizationConfig:
 
 
 #: Version 1 (methodology §8.8, Appendix A): He and Litterman's δ and the stated
-#: weights, confirmed by the owner on 2026-12-15.
+#: weights, confirmed by the owner on 2026-12-15. US core bonds and municipal bonds
+#: weigh nothing: the Treasuries and credit already in the weights are what core bonds
+#: hold, and municipal bonds stand in for them, so the confirmed weights stand.
 REVERSE_OPTIMIZATION_V1 = ReverseOptimizationConfig(
     ro_delta=2.5,
     ro_reference_weights=(
@@ -957,16 +963,174 @@ REVERSE_OPTIMIZATION_V1 = ReverseOptimizationConfig(
         ("tips", 0.03),
         ("reits", 0.02),
         ("commodities", 0.02),
+        ("us_core_bonds", 0.0),
+        ("municipal", 0.0),
     ),
 )
 
 
 @dataclass(frozen=True)
+class PayoutGrowthCma:
+    """A foreign equity class's CMA (methodology §8.11): its fund's payout yield, a
+    stated real growth per share and `cma_inflation`."""
+
+    class_code: str
+    #: `cma_payout_real_growth` (§8.11): real growth of payouts **per share**, an annual
+    #: rate: net issuance is in it, unlike `cma_real_growth`, which is aggregate growth.
+    real_growth: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.real_growth) and self.real_growth > -1.0):
+            raise ValueError(f"PayoutGrowthCma {self.class_code}: real_growth must exceed -1")
+
+
+def _key_maturity(name: str, years: int) -> None:
+    if years < 2:
+        raise ValueError(f"{name}: maturity_years is at least 2: the roll-down reads M − 1")
+
+
+@dataclass(frozen=True)
+class RealYieldCma:
+    """TIPS' CMA (methodology §8.11): a real par yield and its roll-down, plus
+    `cma_inflation`."""
+
+    class_code: str
+    maturity_years: int
+    #: `real_yield_series` (§8.11): (FRED code, tenor in months) of the real
+    #: constant-maturity yields the curve is made from, increasing in tenor.
+    series: tuple[tuple[str, int], ...]
+    #: `real_yield_max_age_days` (§8.11): a real curve observed longer before t is none.
+    max_age_days: int
+
+    def __post_init__(self) -> None:
+        _key_maturity("RealYieldCma", self.maturity_years)
+        months = [m for _, m in self.series]
+        if len(months) < 2 or months != sorted(set(months)):
+            raise ValueError("RealYieldCma: series names at least two tenors, increasing")
+        lo, hi = 12 * (self.maturity_years - 1), 12 * self.maturity_years
+        if months[0] > lo or months[-1] < hi:
+            raise ValueError("RealYieldCma: the tenors must span M − 1 to M")
+        if len({c for c, _ in self.series}) != len(self.series):
+            raise ValueError("RealYieldCma: a series is named twice")
+        if self.max_age_days < 0:
+            raise ValueError("RealYieldCma: max_age_days must be non-negative")
+
+
+@dataclass(frozen=True)
+class CreditSpreadCma:
+    """US core bonds' CMA (methodology §8.11): the Treasury par yield plus a stated share
+    of the high-quality corporate spread, and the roll-down."""
+
+    class_code: str
+    maturity_years: int
+    #: `corporate_yield_series` (§8.11): the FRED code of a monthly average corporate
+    #: yield at ``maturity_years``.
+    corporate_series: str
+    #: `core_spread_share` (§8.11): the share of the corporate spread the class earns.
+    spread_share: float
+    #: `corporate_yield_max_age_days` (§8.11): the month's end is at most this many
+    #: calendar days before t.
+    max_age_days: int
+
+    def __post_init__(self) -> None:
+        _key_maturity("CreditSpreadCma", self.maturity_years)
+        if not self.corporate_series:
+            raise ValueError("CreditSpreadCma: a corporate yield series is named")
+        if not 0.0 <= self.spread_share <= 1.0:
+            raise ValueError("CreditSpreadCma: spread_share must be in [0, 1]")
+        if self.max_age_days < 0:
+            raise ValueError("CreditSpreadCma: max_age_days must be non-negative")
+
+
+@dataclass(frozen=True)
+class YieldRatioCma:
+    """Municipal bonds' CMA (methodology §8.11): a stated ratio of the Treasury par
+    curve, before any tax."""
+
+    class_code: str
+    maturity_years: int
+    #: `municipal_yield_ratio` (§8.11): the class's yield over the Treasury's.
+    yield_ratio: float
+
+    def __post_init__(self) -> None:
+        _key_maturity("YieldRatioCma", self.maturity_years)
+        if not (math.isfinite(self.yield_ratio) and self.yield_ratio > 0.0):
+            raise ValueError("YieldRatioCma: yield_ratio must be positive and finite")
+
+
+@dataclass(frozen=True)
+class CashExcessCma:
+    """Commodities' CMA (methodology §8.11): cash's arithmetic return times one plus a
+    stated expected excess, a simple annual rate."""
+
+    class_code: str
+    #: `commodity_excess_return` (§8.11).
+    excess_return: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.excess_return) and self.excess_return > -1.0):
+            raise ValueError("CashExcessCma: excess_return must be a finite rate above -1")
+
+
+@dataclass(frozen=True)
+class FundCmaConfig:
+    """The CMAs of the classes held through an ETF (methodology §8.11). A class no
+    section names has no CMA: its trailing history and implied return only."""
+
+    payout_growth: tuple[PayoutGrowthCma, ...]
+    #: `payout_window_months` (§8.11): the months the payout yield averages over, whole
+    #: years: a fund's payouts are few and uneven.
+    payout_window_months: int
+    real_yield: RealYieldCma | None
+    credit_spread: CreditSpreadCma | None
+    yield_ratio: YieldRatioCma | None
+    cash_excess: CashExcessCma | None
+
+    def __post_init__(self) -> None:
+        codes = self.class_codes()
+        if len(set(codes)) != len(codes):
+            raise ValueError("FundCmaConfig: a class takes one CMA method")
+        if self.payout_window_months < 12 or self.payout_window_months % 12:
+            raise ValueError("FundCmaConfig: payout_window_months must be whole years")
+
+    def class_codes(self) -> tuple[str, ...]:
+        """Every class a section names."""
+        single = (self.real_yield, self.credit_spread, self.yield_ratio, self.cash_excess)
+        return (
+            *(p.class_code for p in self.payout_growth),
+            *(s.class_code for s in single if s is not None),
+        )
+
+    def yield_codes(self) -> tuple[str, ...]:
+        """The FRED codes the sections read, in order."""
+        real = () if self.real_yield is None else tuple(c for c, _ in self.real_yield.series)
+        corporate = () if self.credit_spread is None else (self.credit_spread.corporate_series,)
+        return (*real, *corporate)
+
+
+#: Version 1 (methodology §8.11, Appendix A). The owner agreed the classes on 2026-12-25;
+#: **the four stated numbers (real growth per share, the core spread share, the municipal
+#: ratio and the commodity excess) are proposed, for the owner to confirm** before
+#: ``us_cma_v1@1`` is published.
+FUND_CMA_V1 = FundCmaConfig(
+    payout_growth=(
+        PayoutGrowthCma("intl_developed", 0.015),
+        PayoutGrowthCma("emerging", 0.020),
+    ),
+    payout_window_months=36,
+    real_yield=RealYieldCma("tips", 7, (("DFII5", 60), ("DFII7", 84)), 14),
+    credit_spread=CreditSpreadCma("us_core_bonds", 7, "HQMCB7YR", 0.50, 120),
+    yield_ratio=YieldRatioCma("municipal", 7, 0.75),
+    cash_excess=CashExcessCma("commodities", 0.0),
+)
+
+
+@dataclass(frozen=True)
 class UsCmaConfig:
-    """``us_cma_v1``'s whole configuration: the CMAs, the asset classes, the
-    covariance, long-horizon volatility and the reverse-optimization cross-check (ADR
-    0008 decision 4). Every number that changes one of its outputs is here, so in its
-    model document and its hash (:func:`cma_config_to_dict`)."""
+    """``us_cma_v1``'s whole configuration: the CMAs, the ETF classes' among them,
+    the asset classes, the covariance, long-horizon volatility and the
+    reverse-optimization cross-check (ADR 0008 decision 4). Every number that changes one
+    of its outputs is here, so in its model document and its hash (:func:`cma_config_to_dict`)."""
 
     #: `forecast_origin_start` (§6.9): one date with ``us_vol_v1``'s; the first origin
     #: is the first month-end session on or after it.
@@ -978,6 +1142,7 @@ class UsCmaConfig:
     #: ``realized_start`` (a complete month before the first).
     history_start: date
     cma: CmaConfig
+    fund_cma: FundCmaConfig
     asset_classes: AssetClassesConfig
     covariance: CovarianceConfig
     long_volatility: LongVolatilityConfig
@@ -997,6 +1162,10 @@ class UsCmaConfig:
                 f"missing {sorted(set(risky) - set(stated))}, "
                 f"unknown {sorted(set(stated) - set(risky))}"
             )
+        funds = {c.code for c in self.asset_classes.classes if c.proxy == "etf"}
+        stray = sorted(set(self.fund_cma.class_codes()) - funds)
+        if stray:
+            raise ValueError(f"UsCmaConfig: fund_cma names {stray}, not ETF classes")
 
 
 #: Version 1 (methodology Appendix A).
@@ -1004,6 +1173,7 @@ US_CMA_CONFIG_V1 = UsCmaConfig(
     forecast_origin_start=date(2001, 1, 2),
     history_start=date(1999, 3, 1),
     cma=CMA_V1,
+    fund_cma=FUND_CMA_V1,
     asset_classes=ASSET_CLASSES_V1,
     covariance=COVARIANCE_V1,
     long_volatility=LONG_VOLATILITY_V1,
@@ -1586,6 +1756,11 @@ def _cma_series(definition_version: str = "1") -> tuple[SeriesRef, ...]:
         ("ac_cov_lw", "benchmark"),
         ("ac_cov_ewma", "challenger"),
         ("ac_ro_implied", "challenger"),
+        ("ac_cma_payout_growth", "challenger"),
+        ("ac_cma_real_yield", "challenger"),
+        ("ac_cma_credit_spread", "challenger"),
+        ("ac_cma_yield_ratio", "challenger"),
+        ("ac_cma_cash_excess", "challenger"),
     )
     return tuple(SeriesRef(c, r, i, definition_version) for i, (c, r) in enumerate(codes))
 

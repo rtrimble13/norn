@@ -1,7 +1,7 @@
 # ADR 0004: The coverage universe, the aggregates and the asset classes
 
 - Status: Accepted (G1, 2026-12-06)
-- Date: 2026-12-06
+- Date: 2026-12-06; amended 2026-12-25 (the firm's class list, CMAs for the ETF classes)
 - Decided at: G0, 2026-12-06 (memo Q6 option 1; Q11b for funds that close; Q13 for
   ETFs in Phase B)
 - Related: [ADR 0003](0003-catalog-benchmarks-and-promotion.md),
@@ -125,3 +125,28 @@ What fafnir holds (memo Q6, Phase 0 note):
   point in time, and a splice joins two different return definitions.
 - **Every priced security, without a type rule.** Includes warrants, rights and units
   that fafnir ADR 0012 puts out of scope.
+
+## Amendment, 2026-12-25: the firm's class list, and CMAs for the ETF classes
+
+The owner agreed the asset classes the firm uses and asked that the CMAs reflect them
+(norn#95). Decision 8's list gains two classes, **US core bonds** (AGG) and **US municipal
+bonds** (MUB), and six ETF classes get an expected return, which decision 8 and ADR 0003
+left out because fafnir held no yields or foreign fundamentals:
+
+| Class | Expected return |
+|---|---|
+| International developed, emerging | the fund's own payouts over three years, a stated growth per share, inflation |
+| TIPS | the real Treasury curve (DFII5, DFII7) and inflation |
+| US core bonds | the Treasury curve and half the high-quality corporate spread (HQMCB7YR) |
+| US municipal bonds | three quarters of the Treasury curve, before tax |
+| Commodities | cash's arithmetic return, no excess |
+
+Methodology §8.11 makes them exact. Investment-grade credit, high yield and REITs are not on
+the owner's list and still have no CMA. The change is made in `us_cma_v1@1`, a draft; the
+stated numbers are the owner's to confirm before it is published (ADR 0008). The three
+yield series come through fafnir's indicator registry, by vintage.
+
+Rejected: a fund's **distribution yield** as a bond class's return, which lags the market
+by years; a spread **inferred** from fund prices, unstable across windows; ICE's index
+spreads on FRED, whose licence forbids redistribution and whose history there is three
+years; a municipal yield from a vendor, for which there is no free point-in-time source.

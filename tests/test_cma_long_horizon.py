@@ -374,7 +374,7 @@ def test_pi_is_delta_times_the_annual_lw_matrix_times_the_renormalized_weights()
     # never stated.
     assert got.dropped == (
         "ust_short", "ust_long", "emerging", "ig_credit", "high_yield", "tips", "reits",
-        "commodities",
+        "commodities", "us_core_bonds", "municipal",
     )  # fmt: skip
     assert got.reference == REVERSE_OPTIMIZATION_V1.ro_reference_weights
     assert got.label == IMPLIED and got.delta == 2.5

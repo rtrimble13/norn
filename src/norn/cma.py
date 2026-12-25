@@ -22,6 +22,11 @@ bands two kinds never merged: outcome bands, lognormal quantiles of the realized
 annualized return; and equity's assumption band, over π ± b, g ± b and the valuation
 term none or full.
 
+**The ETF classes' CMAs** (§8.11): foreign equity from its fund's payout yield and a
+stated growth per share; TIPS from the real curve; US core bonds from the Treasury curve
+and a share of the corporate spread; municipal bonds from a stated ratio of the Treasury
+curve; commodities from cash. A class the configuration names in none has no CMA.
+
 **One series per class, from its stated proxy, never spliced** (ADR 0004 decisions
 8-9). Each is a monthly log total return at each month-end m, made from what is known
 at the close of m:
@@ -88,13 +93,18 @@ from norn.model import (
     AggregatesConfig,
     AssetClass,
     AssetClassesConfig,
+    CashExcessCma,
     CmaConfig,
+    CreditSpreadCma,
     GarchConfig,
     LongRunConfig,
+    PayoutGrowthCma,
     RealizedConfig,
+    RealYieldCma,
     UniverseConfig,
     UsCmaConfig,
     WalkForwardConfig,
+    YieldRatioCma,
     resolve_model,
 )
 from norn.realized import Returns, classify, longest_zero_run, per_security, session_inputs
@@ -576,8 +586,18 @@ def _order(config: AssetClassesConfig, code: str) -> int:
 # ---------------------------------------------------------------------------------------
 
 #: The method behind a figure: its series in fafnir (``ac_cma_building_block``,
-#: ``ac_cma_yield_rolldown``, ``ac_cma_cash``).
-CmaMethod = Literal["building_block", "yield_rolldown", "cash"]
+#: ``ac_cma_yield_rolldown``, ``ac_cma_cash``), and the ETF
+#: classes' five (§8.11).
+CmaMethod = Literal[
+    "building_block",
+    "yield_rolldown",
+    "cash",
+    "payout_growth",
+    "real_yield",
+    "credit_spread",
+    "yield_ratio",
+    "cash_excess",
+]
 #: Which total a figure is: equity's two (§8.2), or the one a Treasury bucket and cash have.
 CmaVariant = Literal["full", "ex_valuation", "total"]
 SESSIONS_PER_YEAR = 252
@@ -636,6 +656,17 @@ def modified_duration(y: float, maturity_years: int) -> float:
     return -math.expm1(-2.0 * maturity_years * math.log1p(y / 2.0)) / y
 
 
+#: What a figure read off a static curve is, in every table (§8.3, §8.11).
+STATIC_CURVE = "approximation: static curve, no convexity, no change of duration"
+
+
+def yield_and_rolldown(y_m: float, y_m1: float, maturity_years: int) -> tuple[float, float, float]:
+    """(y_cc, D_M, RD_M) of a par bond of ``maturity_years`` at yield ``y_m`` on a curve
+    that gives ``y_m1`` a year shorter (§8.3): RD_M = D_M (y_M − y_{M−1})."""
+    duration = modified_duration(y_m, maturity_years)
+    return continuous_yield(y_m), duration, duration * (y_m - y_m1)
+
+
 def treasury_cma(
     code: str, maturity_years: int, curve: Curve, config: CmaConfig = CMA_V1
 ) -> tuple[CmaFigure, ...] | None:
@@ -648,9 +679,7 @@ def treasury_cma(
     y_m1 = curve.yield_at(maturity_years - 1)
     if y_m is None or y_m1 is None:
         return None
-    y_cc = continuous_yield(y_m)
-    duration = modified_duration(y_m, maturity_years)
-    rolldown = duration * (y_m - y_m1)
+    y_cc, duration, rolldown = yield_and_rolldown(y_m, y_m1, maturity_years)
     return tuple(
         _finite_mu(
             CmaFigure(
@@ -667,7 +696,7 @@ def treasury_cma(
                     ("modified_duration", duration),
                 ),
                 beside=(("yield_only", y_cc),),
-                label="approximation: static curve, no convexity, no change of duration",
+                label=STATIC_CURVE,
             )
         )
         for years in config.cma_horizons
@@ -821,6 +850,379 @@ def equity_cma(
     return EquityCma(ex, tuple(full), None)
 
 
+# -- The classes held through an ETF (§8.11) ----------------------------------------------
+
+
+def payout_yield(
+    close: Sequence[float],
+    split: Sequence[float],
+    total_return: Sequence[float | None],
+    years: int,
+) -> float | None:
+    """A fund's average annual payout over a window of ``years`` whole years, over its
+    last close (§8.11). ``close`` (raw), ``split`` (the volume factor, which moves with
+    splits alone) and ``total_return`` are the window's bars in order, led by the bar
+    before the window. A bar's payout, in the
+    terms of one share throughout, is P_{s−1} − P_s/(1 + R_s): what the total return holds
+    beyond the price, exactly, since fafnir's is 1 + R_s = P_s/(P_{s−1} − D_s). None when a
+    return or a price is missing; a negative total is refused."""
+    if len(close) < 2 or any(r is None for r in total_return[1:]):
+        return None
+    price = [c / f for c, f in zip(close, split, strict=True)]
+    if not all(math.isfinite(p) and p > 0.0 for p in price):
+        return None
+    paid = math.fsum(
+        a - b / (1.0 + float(r or 0.0))
+        for a, b, r in zip(price, price[1:], total_return[1:], strict=False)
+    )
+    got = paid / years / price[-1]
+    if not math.isfinite(got) or got < -1e-6:
+        raise InputError(f"a payout yield of {got!r}: the total returns fall short of the prices")
+    return max(got, 0.0)
+
+
+def payout_cma(
+    spec: PayoutGrowthCma, payout: float, config: CmaConfig = CMA_V1
+) -> tuple[CmaFigure, ...]:
+    """A foreign equity class at every horizon (§8.11): μ_Y = ln(1 + PY_t) + ln(1 + g) +
+    ln(1 + π), g the stated real growth **per share**. No valuation term: fafnir holds no
+    foreign earnings, so the figure stands beside US equity's ex-valuation total."""
+    pi, g = config.cma_inflation, spec.real_growth
+    parts = (
+        ("payout_yield", math.log1p(payout)),
+        ("real_growth", math.log1p(g)),
+        ("inflation", math.log1p(pi)),
+    )
+    return tuple(
+        _finite_mu(
+            CmaFigure(
+                spec.class_code,
+                y,
+                "payout_growth",
+                "ex_valuation",
+                math.fsum(v for _, v in parts),
+                parts,
+                (("inflation", pi), ("real_growth", g)),
+                label="no valuation term; the payout yield is after the fund's costs and "
+                "withholding tax",
+            )
+        )
+        for y in config.cma_horizons
+    )
+
+
+@dataclass(frozen=True)
+class YieldValue:
+    """One observation of a yield series as known at t: its decimal yield, the day it
+    describes and the last day of its period (the same day for a daily series)."""
+
+    observed: date
+    period_end: date
+    value: float
+
+
+def yields_known(table: pa.Table, as_of: date) -> dict[str, dict[date, YieldValue]]:
+    """Each series' observations by date, each at its latest vintage available before
+    ``as_of`` (§8.11), from a ``yields`` read made as of it. A vintage available on or
+    after ``as_of`` is refused (exit 3); a withdrawn value is no observation."""
+    latest: dict[tuple[str, date], dict[str, Any]] = {}
+    for r in table.to_pylist():
+        if r["available_on"] >= as_of:
+            raise InputError(
+                f"the yields read for {as_of} hold a vintage available on "
+                f"{r['available_on']}: it was not read as of the origin",
+                as_of=as_of.isoformat(),
+            )
+        key = (r["code"], r["obs_date"])
+        if key not in latest or r["realtime_start"] > latest[key]["realtime_start"]:
+            latest[key] = r
+    out: dict[str, dict[date, YieldValue]] = {}
+    for (code, day), r in sorted(latest.items()):
+        if r["value"] is not None and math.isfinite(r["value"]):
+            out.setdefault(code, {})[day] = YieldValue(day, r["period_end"], r["value"] / 100.0)
+    return out
+
+
+def real_curve(
+    known: Mapping[str, Mapping[date, YieldValue]], as_of: date, spec: RealYieldCma
+) -> Curve | None:
+    """The real par curve as known at ``as_of``: the latest day on which every series of
+    ``spec`` has a value, at most ``real_yield_max_age_days`` old, or None."""
+    series = [known.get(code, {}) for code, _ in spec.series]
+    days = set(series[0]).intersection(*series[1:])
+    if not days or (as_of - max(days)).days > spec.max_age_days:
+        return None
+    day = max(days)
+    tenors = tuple((m, known[code][day].value) for code, m in spec.series)
+    return Curve(as_of, day, tenors)
+
+
+def real_yield_cma(
+    spec: RealYieldCma, curve: Curve, config: CmaConfig = CMA_V1
+) -> tuple[CmaFigure, ...]:
+    """TIPS at every horizon (§8.11): §8.3's yield and roll-down on the real curve, plus
+    ln(1 + π). The real yield is data and π the assumption."""
+    y_m, y_m1 = curve.yield_at(spec.maturity_years), curve.yield_at(spec.maturity_years - 1)
+    if y_m is None or y_m1 is None:
+        raise OutputInvariantError(f"the real curve does not span {spec.maturity_years} years")
+    y_cc, duration, rolldown = yield_and_rolldown(y_m, y_m1, spec.maturity_years)
+    pi = config.cma_inflation
+    return tuple(
+        _finite_mu(
+            CmaFigure(
+                spec.class_code,
+                y,
+                "real_yield",
+                "total",
+                y_cc + rolldown + math.log1p(pi),
+                (
+                    ("real_yield_cc", y_cc),
+                    ("rolldown", rolldown),
+                    ("inflation", math.log1p(pi)),
+                    ("real_yield", y_m),
+                    ("real_yield_one_year_shorter", y_m1),
+                    ("modified_duration", duration),
+                ),
+                (("inflation", pi),),
+                label=STATIC_CURVE,
+            )
+        )
+        for y in config.cma_horizons
+    )
+
+
+def corporate_yield(
+    known: Mapping[str, Mapping[date, YieldValue]], as_of: date, spec: CreditSpreadCma
+) -> YieldValue | None:
+    """The latest month's corporate yield known at ``as_of``, or None when there is none
+    or its month ended more than ``corporate_yield_max_age_days`` before."""
+    values = known.get(spec.corporate_series, {})
+    if not values:
+        return None
+    latest = values[max(values)]
+    return None if (as_of - latest.period_end).days > spec.max_age_days else latest
+
+
+def month_average_yield(
+    table: pa.Table, as_of: date, years: int, config: AssetClassesConfig = ASSET_CLASSES_V1
+) -> float | None:
+    """The mean over the days of ``table`` (a ``treasury_curve`` read of one month, as of
+    ``as_of``) of the par yield at ``years``: what a monthly average corporate yield is
+    compared with. None when a day of the month's curve does not reach ``years``, or
+    there is no day."""
+    days = sorted({r for r in table["date"].to_pylist() if r is not None})
+    got = []
+    for d in days:
+        day = table.filter(pc.equal(table["date"], pa.scalar(d, pa.date32())))
+        if all(v is None for v in day["value"].to_pylist()):
+            continue
+        curve = Curve(
+            as_of,
+            d,
+            tuple(
+                sorted(
+                    (int(r["tenor_months"]), float(r["value"]) / 100.0)
+                    for r in day.to_pylist()
+                    if r["value"] is not None
+                )
+            ),
+        )
+        y = curve.yield_at(years)
+        if y is None:
+            return None
+        got.append(y)
+    return math.fsum(got) / len(got) if got else None
+
+
+def _scaled_curve_cma(
+    code: str,
+    maturity_years: int,
+    method: CmaMethod,
+    y_m: float,
+    y_m1: float,
+    components: tuple[tuple[str, float], ...],
+    assumption: tuple[str, float],
+    beside: tuple[tuple[str, float], ...],
+    label: str,
+    config: CmaConfig,
+) -> tuple[CmaFigure, ...]:
+    y_cc, duration, rolldown = yield_and_rolldown(y_m, y_m1, maturity_years)
+    parts = (
+        ("yield_cc", y_cc),
+        ("rolldown", rolldown),
+        ("yield", y_m),
+        ("yield_one_year_shorter", y_m1),
+        ("modified_duration", duration),
+        *components,
+    )
+    return tuple(
+        _finite_mu(
+            CmaFigure(
+                code, y, method, "total", y_cc + rolldown, parts, (assumption,), beside, label
+            )
+        )
+        for y in config.cma_horizons
+    )
+
+
+def credit_spread_cma(
+    spec: CreditSpreadCma,
+    curve: Curve,
+    corporate: YieldValue,
+    treasury_average: float,
+    config: CmaConfig = CMA_V1,
+) -> tuple[CmaFigure, ...] | None:
+    """US core bonds at every horizon (§8.11): §8.3 on the Treasury par curve as known at
+    t raised by share · (corporate yield − the Treasury yield's average over the same
+    month). No default loss is taken off. None when the curve lacks M or M − 1."""
+    t_m, t_m1 = curve.yield_at(spec.maturity_years), curve.yield_at(spec.maturity_years - 1)
+    if t_m is None or t_m1 is None:
+        return None
+    spread = corporate.value - treasury_average
+    add = spec.spread_share * spread
+    return _scaled_curve_cma(
+        spec.class_code, spec.maturity_years, "credit_spread", t_m + add, t_m1 + add,
+        (("treasury_yield", t_m), ("corporate_spread", spread), ("spread_earned", add)),
+        ("spread_share", spec.spread_share),
+        (("treasury_only", continuous_yield(t_m)),),
+        f"{STATIC_CURVE}; no default loss is taken off", config,
+    )  # fmt: skip
+
+
+def yield_ratio_cma(
+    spec: YieldRatioCma, curve: Curve, config: CmaConfig = CMA_V1
+) -> tuple[CmaFigure, ...] | None:
+    """Municipal bonds at every horizon (§8.11): §8.3 on the Treasury par curve times the
+    stated ratio. **Before any tax**: the income is exempt from federal income tax, and
+    every table says so. None when the curve lacks M or M − 1."""
+    t_m, t_m1 = curve.yield_at(spec.maturity_years), curve.yield_at(spec.maturity_years - 1)
+    if t_m is None or t_m1 is None:
+        return None
+    k = spec.yield_ratio
+    return _scaled_curve_cma(
+        spec.class_code, spec.maturity_years, "yield_ratio", k * t_m, k * t_m1,
+        (("treasury_yield", t_m),),
+        ("yield_ratio", k),
+        (("treasury_only", continuous_yield(t_m)),),
+        f"{STATIC_CURVE}; federally tax-exempt income, not grossed up", config,
+    )  # fmt: skip
+
+
+def cash_excess_cma(
+    spec: CashExcessCma, cash: CmaFigure, cash_variance: float, variance: float
+) -> CmaFigure:
+    """Commodities at cash's horizon (§8.11): the assumption is about the **arithmetic**
+    return, 1 + A_Y = (1 + A_cash,Y)(1 + x), so μ_Y = μ_cash + s²_cash/2 + ln(1 + x) −
+    s²_Y/2, and the geometric return is lower by the class's own variance."""
+    s2, c2 = _checked_variance(variance), _checked_variance(cash_variance)
+    x = math.log1p(spec.excess_return)
+    parts = (
+        ("cash", cash.mu),
+        ("cash_half_variance", c2 / 2.0),
+        ("excess_return", x),
+        ("half_variance", -s2 / 2.0),
+    )
+    return _finite_mu(
+        CmaFigure(
+            spec.class_code,
+            cash.years,
+            "cash_excess",
+            "total",
+            math.fsum(v for _, v in parts),
+            parts,
+            (("excess_return", spec.excess_return), *cash.assumptions),
+            label="the arithmetic return is cash's plus the stated excess; the geometric "
+            "return is lower by half the variance",
+        )
+    )
+
+
+@dataclass
+class FundInputs:
+    """What the ETF classes' CMAs read at each month-end t (§8.11): the payout yields by
+    class, the real curve, the corporate yield with the Treasury average of its month,
+    each None where there is none, and every read's lineage."""
+
+    payout: dict[tuple[str, date], float | None]
+    real: dict[date, Curve | None]
+    corporate: dict[date, tuple[YieldValue, float] | None]
+    lineage: list[dict[str, Any]]
+
+
+def _payouts(
+    source: Source,
+    origins: Sequence[date],
+    config: UsCmaConfig,
+    out: FundInputs,
+) -> None:
+    ids = {c.code: c.security_id for c in config.asset_classes.classes}
+    wanted = {p.class_code: ids[p.class_code] for p in config.fund_cma.payout_growth}
+    if not wanted:
+        return
+    months = config.fund_cma.payout_window_months
+    # From the month before the first window: the window is led by the bar before it.
+    lo = _first_of_month_before(origins[0], months)
+    read = source.prices(lo, origins[-1], sorted(i for i in wanted.values() if i is not None))
+    out.lineage.append(read.lineage)
+    bars: dict[int, list[dict[str, Any]]] = {}
+    columns = ["security_id", "trade_date", "close_raw", "volume_factor", "total_return"]
+    for r in read.table.select(columns).to_pylist():
+        bars.setdefault(int(r["security_id"]), []).append(r)
+    for code, sid in wanted.items():
+        rows = sorted(bars.get(int(sid or 0), []), key=lambda r: r["trade_date"])
+        days = [r["trade_date"] for r in rows]
+        for t in origins:
+            first = _first_of_month_before(t, months - 1)
+            a, b = bisect.bisect_left(days, first), bisect.bisect_right(days, t)
+            value = None
+            if a >= 1 and b > a and days[b - 1].replace(day=1) == t.replace(day=1):
+                w = rows[a - 1 : b]
+                if all(r["close_raw"] is not None and r["volume_factor"] for r in w):
+                    value = payout_yield(
+                        [r["close_raw"] for r in w],
+                        [r["volume_factor"] for r in w],
+                        [r["total_return"] for r in w],
+                        months // _MONTHS_PER_YEAR,
+                    )
+            out.payout[(code, t)] = value
+
+
+def fund_inputs(
+    source: Source, origins: Sequence[date], config: UsCmaConfig = US_CMA_CONFIG_V1
+) -> FundInputs:
+    """Every input of §8.11 at the month-ends ``origins``. The yields are read once an
+    origin, as of it, and so is the Treasury curve over the corporate yield's month."""
+    funds = config.fund_cma
+    out = FundInputs({}, {}, {}, [])
+    if not origins:
+        return out
+    _payouts(source, origins, config, out)
+    codes = funds.yield_codes()
+    if not codes:
+        return out
+    real, credit = funds.real_yield, funds.credit_spread
+    ages = [s.max_age_days for s in (real, credit) if s is not None]
+    for t in origins:
+        # A monthly observation is dated the first of its month: 31 days more.
+        read = source.yields(codes, t - timedelta(days=max(ages) + 31), t, t)
+        out.lineage.append(read.lineage)
+        known = yields_known(read.table, t)
+        if real is not None:
+            out.real[t] = real_curve(known, t, real)
+        if credit is None:
+            continue
+        out.corporate[t] = None
+        got = corporate_yield(known, t, credit)
+        if got is None:
+            continue
+        month = source.treasury_curve(got.period_end.replace(day=1), got.period_end, t)
+        out.lineage.append(month.lineage)
+        average = month_average_yield(month.table, t, credit.maturity_years)
+        if average is not None:
+            out.corporate[t] = (got, average)
+    return out
+
+
 # -- Geometric, arithmetic and bands (§2.7, §8.6) ----------------------------------------
 
 
@@ -891,6 +1293,22 @@ def assumption_band(blocks: EquityBlocks, years: int, config: CmaConfig = CMA_V1
     low = min(corners, key=lambda c: c[0])
     high = max(corners, key=lambda c: c[0])
     return AssumptionBand(years, low[0], high[0], low[1], high[1], refused)
+
+
+def payout_band(
+    spec: PayoutGrowthCma, payout: float, years: int, config: CmaConfig = CMA_V1
+) -> AssumptionBand:
+    """A foreign equity class's band (§8.11): every corner of π ± b and g ± b. There is
+    no valuation term to range over."""
+    b = config.cma_assumption_band
+    corners = []
+    for pi in (config.cma_inflation - b, config.cma_inflation + b):
+        for g in (spec.real_growth - b, spec.real_growth + b):
+            mu = math.fsum((math.log1p(payout), math.log1p(g), math.log1p(pi)))
+            corners.append((geometric(mu), (pi, g, "none")))
+    low = min(corners, key=lambda c: c[0])
+    high = max(corners, key=lambda c: c[0])
+    return AssumptionBand(years, low[0], high[0], low[1], high[1], None)
 
 
 # ---------------------------------------------------------------------------------------

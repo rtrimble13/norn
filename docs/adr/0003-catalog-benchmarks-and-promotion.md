@@ -9,6 +9,9 @@
   historical figures", is computed in every `us_cma_v1` run as each class's μ and s²
   over its last 3, 5 and 10 years of monthly returns (methodology §8.9, norn 0.25.0),
   a track record; Ledoit–Wolf stays the covariance's benchmark.
+- Status note (2026-12-25, norn#95): the ETF classes on the owner's class list have CMAs
+  too (ADR 0004's amendment of 2026-12-25; methodology §8.11, norn 0.39.0), against the
+  same trailing-history benchmark.
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q12 option 1, Q2 catalog 1, Q7 option 1, Q11 (a),
   Q11b option 1, Q13 option 1)

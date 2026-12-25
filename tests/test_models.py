@@ -37,8 +37,9 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 #: with any change to its configuration or series: update it deliberately, in the same
 #: commit, and say why. Once published it never moves again (ADR 0008 decision 5).
 US_VOL_V1_1_DRAFT_HASH = "2c5694cd1f4863d3a7cde583b920558796b712b77d20097263a7c8dfb25ce035"
-#: ``us_cma_v1@1``'s draft hash: a change to its configuration or series is seen here.
-US_CMA_V1_1_DRAFT_HASH = "e28d4bf5cfb8fe082eb2ec1feba910495654fb1ac57ccd55cd2f40aa34a96d4e"
+#: ``us_cma_v1@1``'s draft hash: a change to its configuration or series is seen here. It
+#: moved on 2026-12-25 with the ETF classes' CMAs (§8.11) and two more classes.
+US_CMA_V1_1_DRAFT_HASH = "9c80084a60c954a2b359cfb4ba48546107e019a840e93a5b5df91cb77cabc581"
 US_RET_V1_1_DRAFT_HASH = "f6681f2a919e19340d63d638471320c7fa568cb56bea7de970efc0431c496908"
 
 

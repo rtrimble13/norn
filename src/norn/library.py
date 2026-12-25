@@ -261,6 +261,8 @@ _CMA_HORIZONS = tuple(252 * y for y in (3, 5, 10))
 #: What a class's monthly returns read (§8.1): prices for equity and the ETFs, the
 #: rates for cash, the curve for the buckets.
 _CLASSES = (*_PRICES, "panel_attribute_snapshots", "panel_treasury_rates")
+#: The real and corporate yields of §8.11, read by vintage from fafnir's indicators.
+_YIELDS = "panel_indicator_vintages"
 
 
 def _cma(
@@ -442,6 +444,70 @@ CMA_SERIES: tuple[SeriesDefinition, ...] = (
         (),
         _CLASSES,
         None,
+    ),  # fmt: skip
+    _cma(
+        "ac_cma_payout_growth",
+        "Foreign equity CMA, payout yield and growth",
+        "The class's fund's payout yield over three years, a stated real growth per share and "
+        "inflation, with no valuation term (methodology §8.11).",
+        "cma",
+        "asset_class",
+        "payout_growth",
+        "annual_rate",
+        _CMA_HORIZONS,
+        _CLASSES,
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "ac_cma_real_yield",
+        "TIPS CMA, real yield and roll-down",
+        "The real par yield at seven years and its roll-down as known at the origin, plus "
+        "inflation, an approximation (methodology §8.11).",
+        "cma",
+        "asset_class",
+        "real_yield",
+        "annual_rate",
+        _CMA_HORIZONS,
+        (*_CLASSES, _YIELDS),
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "ac_cma_credit_spread",
+        "US core bond CMA, Treasury yield and credit spread",
+        "The Treasury par curve raised by a stated share of the high-quality corporate "
+        "spread, with the roll-down and no default loss, an approximation (methodology §8.11).",
+        "cma",
+        "asset_class",
+        "credit_spread",
+        "annual_rate",
+        _CMA_HORIZONS,
+        (*_CLASSES, _YIELDS),
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "ac_cma_yield_ratio",
+        "Municipal bond CMA, ratio to Treasuries",
+        "A stated ratio of the Treasury par curve and its roll-down, before any tax: federally "
+        "tax-exempt income, not grossed up (methodology §8.11).",
+        "cma",
+        "asset_class",
+        "yield_ratio",
+        "annual_rate",
+        _CMA_HORIZONS,
+        _CLASSES,
+        _TRAILING,
+    ),  # fmt: skip
+    _cma(
+        "ac_cma_cash_excess",
+        "Commodities CMA, cash plus an excess",
+        "Cash's arithmetic return and a stated expected excess (methodology §8.11).",
+        "cma",
+        "asset_class",
+        "cash_excess",
+        "annual_rate",
+        _CMA_HORIZONS,
+        _CLASSES,
+        _TRAILING,
     ),  # fmt: skip
 )
 

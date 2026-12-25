@@ -43,6 +43,8 @@ def _call(src: Any, name: str) -> data.Read:
     method = getattr(src, name)
     if name == "treasury_curve":
         return method(lo, hi, as_of=hi)  # type: ignore[no-any-return]
+    if name == "yields":
+        return method(["DFII5", "HQMCB7YR"], lo, hi, as_of=hi)  # type: ignore[no-any-return]
     if name == "statements":
         return method(["shares_outstanding"], lo, hi)  # type: ignore[no-any-return]
     if name == "delisting_returns":
@@ -159,6 +161,22 @@ def test_the_curve_as_of_a_date_takes_the_vintage_known_then(source: FixtureSour
     assert source.treasury_curve(day, day, as_of=day).table.num_rows == 0  # published next day
 
 
+def test_a_yield_is_served_by_every_vintage_available_before_the_date(
+    source: FixtureSource,
+) -> None:
+    day = date(2024, 5, 28)
+
+    def seven_year(as_of: date) -> list[float]:
+        return list(source.yields(["DFII7"], day, day, as_of=as_of).table["value"].to_pylist())
+
+    assert seven_year(date(2024, 5, 29)) == []  # available on the 29th, not before it
+    first, both = seven_year(date(2024, 5, 30)), seven_year(date(2024, 5, 31))
+    assert len(first) == 1 and both[0] == first[0]
+    assert both[1] == pytest.approx(first[0] + 0.05)
+    with pytest.raises(InputError, match="no series"):
+        source.yields(["DFII7", "NOPE"], day, day, as_of=day)
+
+
 def test_statements_never_return_a_version_known_only_after_the_range(
     source: FixtureSource,
 ) -> None:
@@ -248,6 +266,7 @@ def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str
     panels = types.ModuleType("duk.datasource.panels")
     db = types.ModuleType("duk.datasource.db")
     factors = types.ModuleType("duk.datasource.factors")
+    macro = types.ModuleType("duk.datasource.macro")
 
     calls: dict[str, dict[str, Any]] = {}
 
@@ -266,6 +285,7 @@ def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str
 
     for name, spec in ((r.name, r) for r in READS):
         where = factors if spec.duk_read.startswith("factor_") else panels
+        where = macro if spec.name == "yields" else where
         setattr(where, spec.duk_read, panel(name, spec.duk_read))
 
     def factor_specific(*, dsn: str, security_ids: list[int], **kwargs: Any) -> _Panel:
@@ -274,6 +294,7 @@ def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str
 
     factors.factor_specific = factor_specific  # type: ignore[attr-defined]
     datasource.panels, datasource.db, datasource.factors = panels, db, factors  # type: ignore[attr-defined]
+    datasource.macro = macro  # type: ignore[attr-defined]
     duk.datasource = datasource  # type: ignore[attr-defined]
     modules = {
         "fafnir": fafnir,
@@ -282,6 +303,7 @@ def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str
         "duk.datasource.panels": panels,
         "duk.datasource.db": db,
         "duk.datasource.factors": factors,
+        "duk.datasource.macro": macro,
     }
     for key, module in modules.items():
         monkeypatch.setitem(sys.modules, key, module)
@@ -360,6 +382,14 @@ def test_duk_source_reads_the_dq_flags_the_curve_and_the_calendar_through_duk(
         "as_of": date(2024, 1, 15),
     }
     assert curve.lineage == _lineage("panel_treasury_rates")
+    yields = src.yields(["DFII7", "DFII5"], lo, hi, as_of=hi)
+    assert calls["panel_indicator_vintages"] == {
+        "codes": ["DFII5", "DFII7"],
+        "as_of": hi,
+        "start_date": lo,
+        "end_date": hi,
+    }
+    assert yields.lineage == _lineage("panel_indicator_vintages")
     calendar = src.calendar(lo, hi)
     assert calls["panel_calendar"] == {"start_date": lo, "end_date": hi, "exchange": "NYSE"}
     assert calendar.lineage == _lineage("panel_calendar")
