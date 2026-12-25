@@ -1414,7 +1414,7 @@ class TargetReader:
         self._source, self._as_of = source, as_of
         self._config, self._realized = config, realized
         calendar = source.calendar(first - timedelta(days=14), as_of)
-        self.sessions = _open_sessions(calendar.table)
+        self.sessions = open_sessions(calendar.table)
         lo = bisect.bisect_left(self.sessions, first)
         if lo == 0:
             raise InputError(f"realized targets: the calendar read has no session before {first}")
@@ -1505,7 +1505,8 @@ class TargetReader:
         return result
 
 
-def _open_sessions(calendar: pa.Table) -> list[date]:
+def open_sessions(calendar: pa.Table) -> list[date]:
+    """A calendar read's open XNYS sessions, in order."""
     return sorted(
         d
         for d, is_open in zip(
@@ -1536,7 +1537,7 @@ def realized_targets(
         raise InputError("realized targets: nothing is requested")
     first = min(o for _, o, _ in requests)
     calendar = source.calendar(first - timedelta(days=14), as_of)
-    sessions = _open_sessions(calendar.table)
+    sessions = open_sessions(calendar.table)
     last = sessions[max(maturity(sessions, o, h, as_of) for _, o, h in requests)]
     reader = TargetReader(
         source, first, last, [s for s, _, _ in requests], as_of, config, realized, universe

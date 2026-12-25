@@ -25,7 +25,11 @@ as of a session:
    for a later run and counted (``not_matured``), never read (invariant 9).
 4. **Targets** for every forecast that has matured (:func:`norn.realized.realized_targets`),
    with the pending rule.
-5. **Artifacts.** Every one states the run's ``purpose`` (``score``, or
+5. **Slices** (§9.7, :mod:`norn.slices`). Each forecast is sliced by its row's
+   ``input_dq`` and fallback, and by its security's size bucket and liquidity quintile
+   at the review its origin follows. With a market history (``market_history``) it is
+   also sliced by the regime of its origin; without one the run says it made none.
+6. **Artifacts.** Every one states the run's ``purpose`` (``score``, or
    ``rescore_pending`` when fafnir asks for it because pending targets resolved). The
    targets go to a realized-set artifact (model null:
    ``security_target``, and ``pending_target`` when a target is pending). Each model's
@@ -43,9 +47,8 @@ read's lineage changes, and so does the run.
 Not scored yet, and stated in every score artifact's limitations: horizons above 63
 sessions and HAR's month-end horizons (they need the blend's state from the month-end,
 §6.6), the ten-day VaR and ES, aggregates, and the returns and CMA families (§9.5,
-§9.6); a run of those is refused. Regime, size and liquidity slices come later too
-(A8-6, norn#88). The whole-period comparison a promotion rests on is
-:func:`norn.report.report`'s (A8-5).
+§9.6); a run of those is refused (A8-6, norn#88). The whole-period comparison a
+promotion rests on is :func:`norn.report.report`'s (A8-5).
 
 **``norn diagnose``** (:func:`diagnose`) judges one artifact's statistics against
 thresholds: the ``diagnostic`` rows it stores, and for a volatility model run, the
@@ -77,6 +80,7 @@ import pyarrow.parquet as pq
 from numpy.typing import NDArray
 
 from norn import library as L
+from norn import slices as SL
 from norn._planned import planned
 from norn.artifacts import writer as WR
 from norn.artifacts.datasets import PARAM_COLUMNS, fixed_schema
@@ -114,8 +118,13 @@ LIMIT_NOT_SCORED = Limitation(
     "scoring_partial",
     "Scored: daily-origin variance forecasts up to 63 sessions (HAR at 1, 5 and 21) and "
     "one-session VaR. Not scored yet: horizons above 63 sessions and HAR's month-end "
-    "horizons, the ten-day VaR, ES, aggregates, returns and CMAs; regime, size and "
-    "liquidity slices (A8-6, norn#88).",
+    "horizons, the ten-day VaR, ES, aggregates, returns and CMAs (A8-6, norn#88).",
+)
+LIMIT_NO_REGIMES = Limitation(
+    "regimes_not_sliced",
+    "No regime slices: a regime ranks an origin's market volatility against its whole "
+    "history, and no market history was given (--market-history; norn market-history "
+    "makes it).",
 )
 LIMIT_FIT_RESIDUALS = Limitation(
     "fit_residual_tests_absent",
@@ -610,9 +619,11 @@ def scored_months(
     sessions: Sequence[date],
     as_of: date,
     batch_size: int = READ_BATCH_SIZE,
+    labels: Mapping[str, M.Labels] | None = None,
 ) -> Iterator[ScoredMonth]:
     """Every month of origin of ``models``, in order, its forecasts paired with their
-    targets (module docstring, steps 3 and 4). Within a month the securities are taken
+    targets (module docstring, steps 3 and 4) and labelled with each model's regime,
+    size and liquidity slices. Within a month the securities are taken
     ``batch_size`` at a time: only the pairs, a few numbers a forecast, are kept."""
     position = {d: i for i, d in enumerate(sessions)}
     last = position[as_of]
@@ -649,10 +660,11 @@ def scored_months(
             targets = reader.targets(requests, batch_size=batch_size)
             frame = M.target_lookup(targets)
             for spec, f in made.items():
+                label = (labels or {}).get(spec)
                 if f.variance.num_rows:
-                    variance[spec].append(M.pair_variance(f.variance, frame))
+                    variance[spec].append(M.pair_variance(f.variance, frame, label))
                 if f.var.num_rows:
-                    var[spec].append(M.pair_var(f.var, frame, sessions=sessions))
+                    var[spec].append(M.pair_var(f.var, frame, sessions=sessions, labels=label))
             if targets.table.num_rows:
                 out.targets.append(_cast("security_target", targets.artifact()))
             if targets.pending.num_rows:
@@ -752,13 +764,15 @@ def score(
     config: M.DiagnosticsConfig = M.DIAGNOSTICS_V1,
     batch_size: int = READ_BATCH_SIZE,
     purpose: str = "score",
+    market_history: Path | None = None,
 ) -> ScoreResult:
     """Score the runs ``artifacts`` as of ``as_of`` into ``out`` (module docstring).
     ``months`` (first, last; first days) limits the months of origin scored; by default
     every month of the runs' origins with a forecast matured. ``purpose`` is
     ``rescore_pending`` when fafnir asks for the run because pending targets resolved
     (fafnir ADR 0040 §8), else ``score``; the manifest states it, and it is in the run
-    id."""
+    id. ``market_history`` is the file the regimes rank an origin against
+    (:mod:`norn.slices`); without one there are no regime slices, a stated limitation."""
     if purpose not in PURPOSES:
         raise UsageError(f"a score run's purpose is one of {PURPOSES}: {purpose!r}")
     started = datetime.now(UTC)
@@ -794,9 +808,11 @@ def score(
         asked[spec] = ModelMonths(
             group, scored, [o for o in given if o.replace(day=1) in set(scored)]
         )
+    labels = {spec: make_labels(src, mm, market_history, batch_size) for spec, mm in asked.items()}
+    release()
     results = {spec: _ModelScore(mm) for spec, mm in asked.items()}
     collected = ScoredMonth(as_of)  # every month's targets, for the realized set
-    for month in scored_months(src, asked, sessions, as_of, batch_size):
+    for month in scored_months(src, asked, sessions, as_of, batch_size, labels):
         collected.targets += month.targets
         collected.pending += month.pending
         collected.lineage += month.lineage
@@ -813,15 +829,45 @@ def score(
     code = code_block(git_sha)
     targets_out = _write_targets(collected, reads, out, run_type, code, config, started, purpose)
     not_matured = collected.not_matured
+    limits = limitations(market_history)
     del collected
     release()
     written = [
-        _write_accuracy(r, refused, reads, out, run_type, code, config, started, purpose)
+        _write_accuracy(
+            r,
+            refused,
+            unique_lineage([*reads, *labels[spec].lineage]),
+            out,
+            run_type,
+            code,
+            config,
+            started,
+            purpose,
+            limits,
+        )
         | {"model": spec, "months": [m.isoformat()[:7] for m in r.asked.months]}
         for spec, r in results.items()
         if r.accuracy
     ]
     return ScoreResult(as_of, targets_out, written, not_matured, purpose)
+
+
+def make_labels(
+    source: Source,
+    asked: ModelMonths,
+    market_history: Path | None,
+    batch_size: int = READ_BATCH_SIZE,
+) -> SL.OriginSlices:
+    """The slices of a model's origins (:func:`norn.slices.origin_slices`), its regimes
+    from the market history at ``market_history``."""
+    model = asked.runs[0].model
+    history = None if market_history is None else SL.MarketHistory.read(market_history, model)
+    return SL.origin_slices(source, model, asked.origins, history, batch_size=batch_size)
+
+
+def limitations(market_history: Path | None) -> list[Limitation]:
+    """What a score run or a report did not do."""
+    return [LIMIT_NOT_SCORED, *([LIMIT_NO_REGIMES] if market_history is None else [])]
 
 
 @dataclass
@@ -965,6 +1011,7 @@ def _write_accuracy(
     config: M.DiagnosticsConfig,
     started: datetime,
     purpose: str,
+    limits: Sequence[Limitation],
 ) -> dict[str, Any]:
     """One model's accuracy and judged evaluation statistics, as an artifact of it."""
     runs = score_.asked.runs
@@ -1006,7 +1053,7 @@ def _write_accuracy(
                 finished_at=max(started, datetime.now(UTC)),
                 host=socket.gethostname(),
                 inputs=inputs,
-                limitations=[LIMIT_NOT_SCORED],
+                limitations=list(limits),
                 purpose=purpose,
             ),
             tables,

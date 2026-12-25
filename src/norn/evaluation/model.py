@@ -33,7 +33,8 @@ transitions pooled over securities, each security's hits on consecutive sessions
 × slice × month of origin × measure × provenance. Provenance is the forecast's,
 ``live`` or ``backfilled``, and is never pooled (invariant 8). Slices: ``all``,
 ``input_clean`` and ``input_flagged`` (``input_dq``), ``fallback_without`` and
-``fallback_with``. Every row carries ``n`` (the pairs its value uses), ``n_pending``,
+``fallback_with``, and those of the labels given (:class:`Labels`: regime, size and
+liquidity, :mod:`norn.slices`). Every row carries ``n`` (the pairs its value uses), ``n_pending``,
 ``n_refused`` (the cell's forecasts whose target is pending or refused for the measure),
 ``n_flagged_input`` (of the ``n`` pairs) and ``complete_through`` (the latest maturity
 among the cell's forecasts). A value that does not exist for the cell (no pair, too few
@@ -77,7 +78,8 @@ SCORED, PENDING, REFUSED = "scored", "pending", "refused"
 LEVEL_SECURITY, LEVEL_AGGREGATE = "security", "aggregate"
 PROVENANCES = ("live", "backfilled")
 
-#: The slices of ADR 0007 decision 6, by the names fafnir's ``accuracy.slice`` takes.
+#: The slices every forecast row gives (ADR 0007 decision 6), by the names fafnir's
+#: ``accuracy.slice`` takes; the regime, size and liquidity ones are the labels'.
 SLICES = ("all", "input_clean", "input_flagged", "fallback_without", "fallback_with")
 
 #: The accuracy dataset's columns (``accuracy`` in :mod:`norn.artifacts.datasets`).
@@ -1171,6 +1173,99 @@ def comparisons(losses: PeriodLosses, *, cadence: Cadence, alpha: float) -> list
             }
         )
     return rows
+
+
+@dataclass(frozen=True)
+class PromotionConfig:
+    """The promotion rule's numbers (methodology §9.8): evaluation configuration, outside
+    every model hash. ``alpha`` is ``promote_alpha``."""
+
+    alpha: float = 0.05
+    slice_share: float = 0.70
+    slice_min_months: int = 24
+
+
+MEETS, DOES_NOT_MEET, NOT_EVALUATED = "meets", "does_not_meet", "not_evaluated"
+
+
+def promotion(
+    rows: Sequence[Mapping[str, Any]],
+    config: PromotionConfig,
+    dimensions: Mapping[str, tuple[str, ...]],
+) -> list[dict[str, Any]]:
+    """§9.8's four conditions for each challenger, horizon, level, entity and provenance,
+    as served (slice ``all``), from :func:`comparisons`' rows over the period.
+
+    (1) its mean QLIKE′ is lower; (2) the one-sided test rejects at ``alpha``; (3) its
+    mean is lower in at least ``slice_share`` of the cells with at least
+    ``slice_min_months`` months of origin; (4) in none of those cells is it worse with a
+    one-sided p below ``alpha``. The cells are crisis and calm by size bucket for
+    securities, crisis and calm for aggregates (``dimensions``, the labels'): an origin
+    unclassified or a security without a bucket is in no cell, and a cell with fewer
+    months does not vote. A condition is None where it cannot be judged: no test, no
+    regimes, no cell with the months. The ``result`` is ``does_not_meet`` when any
+    condition fails, else ``not_evaluated`` when any is None, else ``meets``."""
+    by_cell = {
+        (r["challenger"], r["horizon_sessions"], r["level"], r["entity_code"], r["provenance"],
+         r["slice"]): r
+        for r in rows
+    }  # fmt: skip
+    regimes = [r for r in dimensions.get("regime", ()) if not r.endswith("unclassified")]
+    sizes = [s for s in dimensions.get("size", ()) if s.startswith("size_")]
+    out = []
+    for r in rows:
+        if r["slice"] != "all":
+            continue
+        key = (r["challenger"], r["horizon_sessions"], r["level"], r["entity_code"],
+               r["provenance"])  # fmt: skip
+        names = (
+            list(regimes)
+            if r["level"] == LEVEL_AGGREGATE
+            else [f"{a}/{b}" for a in regimes for b in sizes]
+        )
+        cells = []
+        for name in names:
+            c = by_cell.get((*key, name))
+            months = 0 if c is None else int(c["n_months"])
+            votes = c is not None and months >= config.slice_min_months
+            cell: dict[str, Any] = {"cell": name, "n_months": months, "votes": votes}
+            if c is not None and votes:
+                p = c["dm_p_less"]
+                cell["lower"] = c["qlike_prime_challenger"] < c["qlike_prime_benchmark"]
+                cell["worse"] = p is not None and not cell["lower"] and 1.0 - p < config.alpha
+                cell["dm_p_less"] = p
+            cells.append(cell)
+        voting = [c for c in cells if c["votes"]]
+        lower = sum(1 for c in voting if c["lower"])
+        share = lower / len(voting) if voting else None
+        mine, theirs = r["qlike_prime_challenger"], r["qlike_prime_benchmark"]
+        p = r["dm_p_less"]
+        conditions = {
+            "lower_mean": None if mine is None or theirs is None else mine < theirs,
+            "test_rejects": None if p is None else p < config.alpha,
+            "lower_in_enough_cells": None if share is None else share >= config.slice_share,
+            "worse_in_no_cell": None if not voting else not any(c["worse"] for c in voting),
+        }
+        judged = list(conditions.values())
+        out.append(
+            {
+                "challenger": r["challenger"],
+                "benchmark": r["benchmark"],
+                "horizon_sessions": r["horizon_sessions"],
+                "level": r["level"],
+                "entity_code": r["entity_code"],
+                "provenance": r["provenance"],
+                "conditions": conditions,
+                "cells_voting": len(voting),
+                "cells_lower": lower,
+                "cells_share": share,
+                "cells": cells,
+                "result": DOES_NOT_MEET
+                if any(c is False for c in judged)
+                else (NOT_EVALUATED if any(c is None for c in judged) else MEETS),
+            }
+        )
+    return out
 
 
 # ---------------------------------------------------------------------------------------

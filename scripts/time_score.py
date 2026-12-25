@@ -83,7 +83,7 @@ def artifact(out: Path, n: int, origins: Sequence[date]) -> S.ScoredRun:
     rng = np.random.default_rng([T.SEED, 1])
     base = 10 ** rng.uniform(-4.5, -3.0, n)
     months = sorted({o.replace(day=1) for o in origins})
-    refit = {m: max((d for d in T.SESSIONS if d < m)) for m in months}
+    refit = {m: max(d for d in T.SESSIONS if d < m) for m in months}
     out.mkdir(parents=True, exist_ok=True)
     state = []
     for o in origins:
@@ -160,7 +160,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     months = sorted({d.replace(day=1) for d in T.SESSIONS[:last]})[-args.months :]
     origins = [d for d in T.SESSIONS if months[0] <= d < AS_OF]
     run = artifact(args.out / "run", args.securities, origins)
-    source = CachedSource(args.securities, T.SESSIONS[last - 21 * (args.months + 8)])
+    source = CachedSource(args.securities, T.SESSIONS[last - 21 * args.months - 360])
     base = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     read_run = S.read_run
     S.read_run = lambda *a, **k: run  # the artifact's own checks are not what is timed

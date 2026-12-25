@@ -24,6 +24,7 @@ ADR_0009_COMMANDS = {
     "score",
     "diagnose",
     "report",
+    "market-history",
     "run reproduce",
     "series add",
     "series retire",
@@ -66,6 +67,7 @@ BUILT_COMMANDS = {
     "score",
     "diagnose",
     "report",
+    "market-history",
 }
 
 

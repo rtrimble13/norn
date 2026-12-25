@@ -154,7 +154,8 @@ class Aggregates:
     ``status``. ``buckets``: one row per review and member. ``counts``: one row per
     session and :data:`EXCLUSION_REASONS` reason, zero included. ``delistings``: one
     row per member that left by delisting. ``rho`` is ln(1 + ``rf_return``) on each
-    session (NaN where NULL).
+    session (NaN where NULL). ``coverage``, when it was asked for, is who was covered
+    on every session read, ETFs and funds included.
     """
 
     sessions: list[date]
@@ -166,6 +167,7 @@ class Aggregates:
     delistings: pa.Table
     limitations: list[dict[str, str]]
     lineage: list[dict[str, Any]] = field(default_factory=list)
+    coverage: Coverage | None = None
 
     def total_returns(self, name: str) -> FloatArray:
         """Aggregate ``name``'s simple total return on each session, NaN where none."""
@@ -201,6 +203,7 @@ def aggregates(
     *,
     final_review: bool = False,
     batch_size: int = READ_BATCH_SIZE,
+    keep_coverage: bool = False,
 ) -> Aggregates:
     """The market and the size buckets on every session from ``start`` to ``end``.
 
@@ -213,7 +216,8 @@ def aggregates(
     session is a month-end, so that its buckets (those holding on the session after
     it, as known at its close) are in ``buckets``: V̄ at that month-end needs them
     (§6.10). The calendar is read ahead to the next session, which the published
-    XNYS schedule knows; nothing else is read past ``end``.
+    XNYS schedule knows; nothing else is read past ``end``. ``keep_coverage`` keeps the
+    coverage read for the members in the result (§9.7's liquidity ranks it).
     """
     refuse_sectors(config)
     if end < start:
@@ -283,6 +287,8 @@ def aggregates(
         following=following,
     )
     result.lineage = [*cov.lineage, calendar.lineage, meta.lineage, prices.lineage, rates.lineage]
+    if keep_coverage:
+        result.coverage = cov
     return result
 
 

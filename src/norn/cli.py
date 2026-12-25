@@ -9,7 +9,8 @@ follows ``norn.errors.ExitCode``.
 Built: ``norn --version`` (VM-A1), ``norn registry export`` (A6-6), ``norn
 compute`` (A6-3), ``norn backfill`` (A6-4), ``norn run reproduce`` (A6-5), the
 lifecycle commands ``norn series add|retire`` and ``norn model new|publish`` (A6-7),
-``norn score`` and ``norn diagnose`` (A8-4), and ``norn report`` (A8-5): every command
+``norn score`` and ``norn diagnose`` (A8-4), ``norn report`` (A8-5) and ``norn
+market-history`` (A8-6): every command
 of ADR 0009 and its A8-5 amendment. A command not built yet would be listed in
 :data:`PLANNED_COMMANDS` and report the milestone and issue that deliver it with exit
 status 1; none pretends to work. A command's flags are defined with the command, in its
@@ -556,6 +557,7 @@ def _score(args: argparse.Namespace) -> Result:
         config=_diagnostics(args.diagnostics),
         batch_size=args.batch_size,
         purpose="rescore_pending" if args.rescore_pending else "score",
+        market_history=args.market_history,
     )
     return result.summary()
 
@@ -581,8 +583,39 @@ def _report(args: argparse.Namespace) -> Result:
         alpha=args.alpha,
         batch_size=args.batch_size,
         dry_run=args.dry_run,
+        market_history=args.market_history,
     )
     return result.summary()
+
+
+def _market_history(args: argparse.Namespace) -> Result:
+    from norn import run, slices
+
+    model = _model(args)
+    code = slices.code_of(_sha() if args.allow_dirty else _clean_sha())
+
+    def progress(h: slices.MarketHistory) -> None:
+        sys.stderr.write(f"norn market-history: {h.sessions[0]} to {h.sessions[-1]} held\n")
+        sys.stderr.flush()
+
+    history, added = slices.make_history(
+        run.SourceSpec(dsn=args.dsn, fixture=args.fixture)(),
+        model,
+        args.file,
+        args.date_to,
+        code=code,
+        start=args.date_from,
+        batch_size=args.batch_size,
+        progress=progress,
+    )
+    return {
+        "file": str(args.file),
+        "from": history.sessions[0].isoformat() if history.sessions else None,
+        "to": history.sessions[-1].isoformat() if history.sessions else None,
+        "sessions": len(history.sessions),
+        "sessions_added": added,
+        "sha256": history.sha256(),
+    }
 
 
 def _clean_sha() -> str:
@@ -668,6 +701,7 @@ def _add_score(top: Any) -> None:
         "--allow-dirty", action="store_true", help="research only: an uncommitted checkout"
     )
     sub.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE, help="securities per batch")
+    _add_history_arg(sub)
     sub.set_defaults(handler=_score, name="score", planned=False)
 
     diag = top.add_parser(
@@ -685,6 +719,45 @@ def _add_score(top: Any) -> None:
         help="the model file of a version norn model new made; repeated",
     )  # fmt: skip
     diag.set_defaults(handler=_diagnose, name="diagnose", planned=False)
+
+
+def _add_market_history(top: Any) -> None:
+    from norn.data import READ_BATCH_SIZE
+
+    sub = top.add_parser(
+        "market-history",
+        help="Make or extend the file of the market's returns that regime slices rank an "
+        "origin against (norn score and norn report --market-history)",
+    )
+    _add_model_args(sub)
+    sub.add_argument(
+        "--to", dest="date_to", type=_date, required=True, metavar="D",
+        help="every month complete at this date is held",
+    )  # fmt: skip
+    sub.add_argument(
+        "--from", dest="date_from", type=_date, metavar="D",
+        help="a new file's first day (default the model's realized_start)",
+    )  # fmt: skip
+    reads = sub.add_mutually_exclusive_group(required=True)
+    reads.add_argument("--dsn", help="the warehouse, read through duk")
+    reads.add_argument("--fixture", type=Path, metavar="DIR", help="a fixture's Parquet reads")
+    sub.add_argument(
+        "--file", type=Path, required=True, metavar="F",
+        help="the history; a file that exists is extended, a year at a time",
+    )  # fmt: skip
+    sub.add_argument(
+        "--allow-dirty", action="store_true", help="research only: an uncommitted checkout"
+    )
+    sub.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE, help="securities per batch")
+    sub.set_defaults(handler=_market_history, name="market-history", planned=False)
+
+
+def _add_history_arg(sub: Any) -> None:
+    sub.add_argument(
+        "--market-history", type=Path, metavar="F",
+        help="the market's history (norn market-history), for the regime slices; without "
+        "it there are none",
+    )  # fmt: skip
 
 
 def _add_report(top: Any) -> None:
@@ -730,6 +803,7 @@ def _add_report(top: Any) -> None:
     )
     sub.add_argument("--dry-run", action="store_true", help="compute and print; write nothing")
     sub.add_argument("--batch-size", type=int, default=READ_BATCH_SIZE, help="securities per batch")
+    _add_history_arg(sub)
     sub.set_defaults(handler=_report, name="report", planned=False)
 
 
@@ -775,6 +849,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_backfill(top)
     _add_score(top)
     _add_report(top)
+    _add_market_history(top)
     _add_reproduce(group("run"))
     _add_lifecycle(group("series"), group("model"))
     export = group("registry").add_parser(

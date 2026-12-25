@@ -157,3 +157,14 @@ in a file; `compute` also takes `--provenance F`. `norn registry export` takes
 refuses `--state-dir`, and `norn backfill` refuses it as it does a CMA model: it keeps no
 state, so its backfill is `norn compute --run-type backfill` over a range. (ADR 0006's
 amendment of the same date.)
+
+## Amendment (2026-12-25): `norn market-history` (norn#88)
+
+`norn market-history --model M --to D --file F` makes, or extends by the months complete
+at D, the file of the market's returns that the regime slices rank an origin against (ADR
+0007's amendment of the same date). It writes the file after each calendar year, so a
+stopped run goes on where it ended, and running it again with nothing to add changes
+nothing. `--from D` sets a new file's first day (default the model's `realized_start`).
+`norn score` and `norn report` take `--market-history F` and never write it. The first
+file is a full-history read of prices, a year at a time: on the host it is made once,
+with the owner's authorization, as any full-history read is.

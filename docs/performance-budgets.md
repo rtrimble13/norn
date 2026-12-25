@@ -414,6 +414,24 @@ What is left, if the host is tighter:
 - **The realized estimators recompute their whole history window every night** (87 to
   92 s, the largest fixed step). The state a run leaves (A6-3) could carry them.
 
+### A8-6: a score run (2026-12-25)
+
+`scripts/time_score.py` scores a synthetic artifact of `us_vol_v1@1`'s series over
+`time_run.py`'s 5,300 securities: 103 origins in five months, as a night scores them, 2.23
+million targets and about 8 million variance forecasts. Same machine type as above (4
+vCPU, not the host); the synthetic source stands in for `duk`.
+
+| Score run | Wall | of it the source | Peak resident set |
+|---|---|---|---|
+| Without the size and liquidity slices | 73 s | 6 s | 1.09 GB |
+| With them (the aggregates and the dollar volumes of the months) | **127 s** | 17 s | **1.24 GB** |
+
+Of the peak, 0.36 GB is the script's own table of prices. Both are within the 2 GB cap
+and leave the night's 15 minutes. Before 0.34.0 a run held each forecast and target as
+Python objects: at the 4 KB a forecast measured on a small run, some 30 GB here. The
+market's history (`norn market-history`) is one year of aggregates at a time, 30 to 45 s
+each at A4-14: about 20 minutes, once, and seconds a month after.
+
 ## What the pilot measures
 
 The pilot (VM-A11, G3) reports each of these against the estimate it replaces, from
