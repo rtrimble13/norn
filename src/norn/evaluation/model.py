@@ -56,13 +56,15 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import date
-from typing import Any, Literal
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, fields
+from datetime import date, timedelta
+from typing import Any, Literal, Protocol
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
+from numpy.typing import NDArray
 
 from norn.aggregates import AggregateTargets
 from norn.errors import InputError
@@ -97,6 +99,8 @@ ACCURACY_COLUMNS = (
 )
 
 _TAIL_NAMES = {0.05: "95", 0.01: "99"}
+#: The VaR tail probabilities scored.
+TAILS = tuple(_TAIL_NAMES)
 
 
 def hac_lag_floor(horizon: int, cadence: Cadence) -> int:
@@ -113,7 +117,7 @@ def hac_lag_floor(horizon: int, cadence: Cadence) -> int:
 
 
 # ---------------------------------------------------------------------------------------
-# Pairs
+# Targets
 # ---------------------------------------------------------------------------------------
 
 #: A target's key: (level, entity_code, security_id, origin, horizon); entity_code is
@@ -147,105 +151,561 @@ class Target:
         return REFUSED if self.excess_return is None else SCORED
 
 
-def target_lookup(
-    security: Targets | None = None, aggregate: AggregateTargets | None = None
-) -> dict[Key, Target]:
-    """Every target of a score run by key: scored and pending rows, and the requests
-    whose two measures were refused (no row, but a status)."""
-    out: dict[Key, Target] = {}
-    if security is not None:
-        for r in security.table.to_pylist():
-            key: Key = (
-                LEVEL_SECURITY,
-                None,
-                int(r["security_id"]),
-                r["origin_date"],
-                int(r["horizon_sessions"]),
-            )
-            out[key] = Target(
-                r["matured_on"],
-                bool(r["pending"]),
-                r["realized_log_return"],
-                r["realized_variance"],
-                None if r["pending"] else security.covered[key[2:]],  # type: ignore[index]
-                r["realized_excess_log_return"],
-            )
-        for r in security.refusals.to_pylist():
-            key = (
-                LEVEL_SECURITY,
-                None,
-                int(r["security_id"]),
-                r["origin_date"],
-                int(r["horizon_sessions"]),
-            )
-            out.setdefault(key, Target(r["matured_on"], False, None, None, None))
-    if aggregate is not None:
-        for r in aggregate.table.to_pylist():
-            key = (
-                LEVEL_AGGREGATE,
-                r["entity_code"],
-                None,
-                r["origin_date"],
-                int(r["horizon_sessions"]),
-            )
-            out[key] = Target(
-                r["matured_on"],
-                bool(r["pending"]),
-                r["realized_log_return"],
-                r["realized_variance"],
-                None
-                if r["pending"]
-                else aggregate.covered[(r["aggregate"], r["origin_date"], key[4])],
-                r["realized_excess_log_return"],
-            )
-        for r in aggregate.refusals.to_pylist():
-            key = (
-                LEVEL_AGGREGATE,
-                r["entity_code"],
-                None,
-                r["origin_date"],
-                int(r["horizon_sessions"]),
-            )
-            out.setdefault(key, Target(r["matured_on"], False, None, None, None))
+# A key as one integer, so that forecasts and targets join by sorting: the entity (a
+# security_id, or an aggregate's place in the frame's names above _AGGREGATE_BASE), the
+# origin in days since 1970, the horizon.
+_ORIGIN_BITS, _HORIZON_BITS = 16, 12
+_AGGREGATE_BASE = 1 << 33
+
+IntArray = NDArray[np.int64]
+FloatArray = NDArray[np.float64]
+BoolArray = NDArray[np.bool_]
+
+
+_EPOCH = date(1970, 1, 1)
+
+
+def _day_number(day: date) -> int:
+    return (day - _EPOCH).days
+
+
+def _date_of(number: int) -> date:
+    return _EPOCH + timedelta(days=int(number))
+
+
+def _pack(entity: IntArray, origin: IntArray, horizon: IntArray) -> IntArray:
+    if entity.size and (
+        entity.min() < 0
+        or origin.min() < 0
+        or origin.max() >= 1 << _ORIGIN_BITS
+        or horizon.min() < 1
+        or horizon.max() >= 1 << _HORIZON_BITS
+    ):
+        raise InputError("a key's security_id, origin or horizon is outside the range scored")
+    out: IntArray = (((entity << _ORIGIN_BITS) | origin) << _HORIZON_BITS) | horizon
     return out
 
 
-def _key(row: Mapping[str, Any]) -> Key:
-    level = row["level"]
-    if level == LEVEL_SECURITY:
-        if row["security_id"] is None or row.get("entity_code") is not None:
-            raise InputError("a security forecast names its security_id and no entity_code")
-        return (
-            level,
-            None,
-            int(row["security_id"]),
-            row["origin_date"],
-            int(row["horizon_sessions"]),
+def _column(table: pa.Table, name: str, dtype: Any) -> NDArray[Any]:
+    """A column as an array of ``dtype``; a null is NaN in a float, refused elsewhere."""
+    c = table[name]
+    if pa.types.is_date32(c.type):
+        c = c.cast(pa.int32())
+    if c.null_count:
+        if not np.issubdtype(dtype, np.floating):
+            raise InputError(f"{name} is null in {c.null_count} row(s)")
+        c = pc.fill_null(c.cast(pa.float64()), math.nan)
+    if isinstance(c, pa.ChunkedArray):
+        c = c.combine_chunks()
+    out: NDArray[Any] = np.asarray(c.to_numpy(zero_copy_only=False)).astype(dtype)
+    return out
+
+
+@dataclass(frozen=True)
+class TargetFrame:
+    """The targets of a set of keys, as sorted columns. ``frame[key]`` is one of them as
+    a :class:`Target`. A value refused or pending is NaN; ``covered_at`` is where the
+    target's covered sessions start in ``covered`` (−1 while pending)."""
+
+    names: tuple[str, ...]  # the aggregates' codes
+    key: IntArray
+    matured_on: IntArray
+    pending: BoolArray
+    log_return: FloatArray
+    variance: FloatArray
+    excess_return: FloatArray
+    covered_at: IntArray
+    covered: BoolArray
+
+    @staticmethod
+    def build(rows: Sequence[tuple[Key, Target]]) -> TargetFrame:
+        """A frame from targets by key; of two for one key the first stands."""
+        names = tuple(sorted({k[1] for k, _ in rows if k[0] == LEVEL_AGGREGATE and k[1]}))
+        place = {n: _AGGREGATE_BASE + i for i, n in enumerate(names)}
+        n = len(rows)
+        entity = np.empty(n, dtype=np.int64)
+        at = np.full(n, -1, dtype=np.int64)
+        flat: list[NDArray[Any]] = []
+        size = 0
+        for i, (k, t) in enumerate(rows):
+            entity[i] = place[str(k[1])] if k[0] == LEVEL_AGGREGATE else int(k[2] or 0)
+            if t.covered is not None:
+                if t.covered.size != k[4]:
+                    raise InputError(f"the target of {k} covers {t.covered.size} sessions")
+                at[i] = size
+                size += t.covered.size
+                flat.append(t.covered)
+        origin = np.array([_day_number(k[3]) for k, _ in rows], dtype=np.int64)
+        horizon = np.array([k[4] for k, _ in rows], dtype=np.int64)
+
+        def values(name: str) -> FloatArray:
+            got = (getattr(t, name) for _, t in rows)
+            return np.array([math.nan if v is None else v for v in got], dtype=np.float64)
+
+        return TargetFrame._sorted(
+            names,
+            _pack(entity, origin, horizon),
+            np.array([_day_number(t.matured_on) for _, t in rows], dtype=np.int64),
+            np.array([t.pending for _, t in rows], dtype=np.bool_),
+            values("log_return"),
+            values("variance"),
+            values("excess_return"),
+            at,
+            np.concatenate(flat).astype(np.bool_) if flat else np.zeros(0, dtype=np.bool_),
         )
-    if level == LEVEL_AGGREGATE:
-        if row["entity_code"] is None or row.get("security_id") is not None:
-            raise InputError("an aggregate forecast names its entity_code and no security_id")
-        return (level, row["entity_code"], None, row["origin_date"], int(row["horizon_sessions"]))
-    raise InputError(f"a forecast's level is security or aggregate, got {level!r}")
+
+    @staticmethod
+    def _sorted(
+        names: tuple[str, ...],
+        key: IntArray,
+        matured_on: IntArray,
+        pending: BoolArray,
+        log_return: FloatArray,
+        variance: FloatArray,
+        excess_return: FloatArray,
+        covered_at: IntArray,
+        covered: BoolArray,
+    ) -> TargetFrame:
+        unique, first = np.unique(key, return_index=True)
+        return TargetFrame(
+            names,
+            unique,
+            matured_on[first],
+            pending[first],
+            log_return[first],
+            variance[first],
+            excess_return[first],
+            covered_at[first],
+            covered,
+        )
+
+    @staticmethod
+    def of_securities(targets: Targets) -> TargetFrame:
+        """The frame of a score run's security targets: scored and pending rows, and the
+        requests whose two measures were refused (no row, but a status)."""
+        t, r = targets.table, targets.refusals
+        n, m = t.num_rows, r.num_rows
+        key = [
+            _pack(
+                _column(x, "security_id", np.int64),
+                _column(x, "origin_date", np.int64),
+                _column(x, "horizon_sessions", np.int64),
+            )
+            for x in (t, r)
+        ]
+        pending = _column(t, "pending", np.bool_)
+        at = np.full(n + m, -1, dtype=np.int64)
+        flat: list[NDArray[Any]] = []
+        size = 0
+        for i, row in enumerate(
+            zip(
+                t["security_id"].to_pylist(),
+                t["origin_date"].to_pylist(),
+                t["horizon_sessions"].to_pylist(),
+                strict=True,
+            )
+        ):
+            if pending[i]:
+                continue
+            covered = targets.covered[row]
+            at[i] = size
+            size += covered.size
+            flat.append(covered)
+        none = np.full(m, math.nan)
+        return TargetFrame._sorted(
+            (),
+            np.concatenate(key),
+            np.concatenate([_column(x, "matured_on", np.int64) for x in (t, r)]),
+            np.concatenate([pending, np.zeros(m, dtype=np.bool_)]),
+            np.concatenate([_column(t, "realized_log_return", np.float64), none]),
+            np.concatenate([_column(t, "realized_variance", np.float64), none]),
+            np.concatenate([_column(t, "realized_excess_log_return", np.float64), none]),
+            at,
+            np.concatenate(flat) if flat else np.zeros(0, dtype=np.bool_),
+        )
+
+    def __getitem__(self, key: Key) -> Target:
+        entity = int(key[2] or 0)
+        if key[0] == LEVEL_AGGREGATE:
+            if key[1] not in self.names:
+                raise KeyError(key)
+            entity = _AGGREGATE_BASE + self.names.index(str(key[1]))
+        packed = _pack(
+            np.array([entity], dtype=np.int64),
+            np.array([_day_number(key[3])], dtype=np.int64),
+            np.array([key[4]], dtype=np.int64),
+        )
+        i = int(np.searchsorted(self.key, packed[0]))
+        if i >= self.key.size or self.key[i] != packed[0]:
+            raise KeyError(key)
+
+        def value(v: FloatArray) -> float | None:
+            return None if math.isnan(v[i]) else float(v[i])
+
+        at = int(self.covered_at[i])
+        return Target(
+            _date_of(self.matured_on[i]),
+            bool(self.pending[i]),
+            value(self.log_return),
+            value(self.variance),
+            None if at < 0 else self.covered[at : at + key[4]],
+            value(self.excess_return),
+        )
 
 
-def _target(lookup: Mapping[Key, Target], key: Key) -> Target:
-    t = lookup.get(key)
-    if t is None:
-        raise InputError(f"no target for the forecast {key}: the score run must ask for it")
-    return t
-
-
-def _month(day: date) -> date:
-    return day.replace(day=1)
-
-
-def _slices(input_dq: bool, fallback: bool) -> tuple[str, ...]:
-    return (
-        "all",
-        "input_flagged" if input_dq else "input_clean",
-        "fallback_with" if fallback else "fallback_without",
+def target_lookup(
+    security: Targets | None = None, aggregate: AggregateTargets | None = None
+) -> TargetFrame:
+    """Every target of a score run by key: scored and pending rows, and the requests
+    whose two measures were refused (no row, but a status)."""
+    if aggregate is None:
+        return TargetFrame.build([]) if security is None else TargetFrame.of_securities(security)
+    rows: list[tuple[Key, Target]] = []
+    for r in aggregate.table.to_pylist():
+        h = int(r["horizon_sessions"])
+        rows.append(
+            (
+                (LEVEL_AGGREGATE, r["entity_code"], None, r["origin_date"], h),
+                Target(
+                    r["matured_on"],
+                    bool(r["pending"]),
+                    r["realized_log_return"],
+                    r["realized_variance"],
+                    None
+                    if r["pending"]
+                    else aggregate.covered[(r["aggregate"], r["origin_date"], h)],
+                    r["realized_excess_log_return"],
+                ),
+            )
+        )
+    for r in aggregate.refusals.to_pylist():
+        rows.append(
+            (
+                (
+                    LEVEL_AGGREGATE,
+                    r["entity_code"],
+                    None,
+                    r["origin_date"],
+                    int(r["horizon_sessions"]),
+                ),
+                Target(r["matured_on"], False, None, None, None),
+            )
+        )
+    built = TargetFrame.build(rows)
+    if security is None:
+        return built
+    s = TargetFrame.of_securities(security)
+    shifted = np.where(built.covered_at < 0, -1, built.covered_at + s.covered.size)
+    return TargetFrame._sorted(
+        built.names,
+        np.concatenate([s.key, built.key]),
+        np.concatenate([s.matured_on, built.matured_on]),
+        np.concatenate([s.pending, built.pending]),
+        np.concatenate([s.log_return, built.log_return]),
+        np.concatenate([s.variance, built.variance]),
+        np.concatenate([s.excess_return, built.excess_return]),
+        np.concatenate([s.covered_at, shifted]),
+        np.concatenate([s.covered, built.covered]),
     )
+
+
+#: What the functions below take for targets: a frame, or a plain mapping by key.
+Lookup = TargetFrame | Mapping[Key, Target]
+
+
+def _frame(lookup: Lookup) -> TargetFrame:
+    return lookup if isinstance(lookup, TargetFrame) else TargetFrame.build(list(lookup.items()))
+
+
+# ---------------------------------------------------------------------------------------
+# Pairs
+# ---------------------------------------------------------------------------------------
+
+_IS_SCORED, _IS_PENDING, _IS_REFUSED = 0, 1, 2
+
+
+class Labels(Protocol):
+    """The slices of an origin and an entity that no forecast row carries
+    (:class:`norn.slices.OriginSlices`). ``dimensions``: each dimension's name and its
+    slices'; :meth:`codes`: per dimension, each row's place among its slices, −1 where
+    the dimension has none for the row."""
+
+    @property
+    def dimensions(self) -> Mapping[str, tuple[str, ...]]: ...
+
+    def codes(
+        self, security: BoolArray, entity: IntArray, origin: IntArray
+    ) -> dict[str, NDArray[np.int8]]: ...
+
+
+@dataclass(frozen=True)
+class _Rows:
+    """What a variance forecast and a VaR forecast have in common, one row each, joined
+    to its target: columns, so that a month of every security fits the memory cap."""
+
+    series: tuple[str, ...]
+    names: tuple[str, ...]
+    dimensions: Mapping[str, tuple[str, ...]]
+    s: IntArray  # the series' place in ``series``
+    horizon: IntArray
+    entity: IntArray  # as in a packed key
+    origin: IntArray
+    provenance: NDArray[np.int8]
+    status: NDArray[np.int8]
+    matured_on: IntArray
+    input_dq: BoolArray
+    fallback: BoolArray
+    codes: Mapping[str, NDArray[np.int8]]
+
+    @property
+    def size(self) -> int:
+        return int(self.s.size)
+
+    def key(self) -> IntArray:
+        return _pack(self.entity, self.origin, self.horizon)
+
+    def entities_by_origin(self) -> dict[date, int]:
+        """How many entities have a forecast at each origin."""
+        both = np.unique((self.entity << _ORIGIN_BITS) | self.origin)
+        origin, n = np.unique(both & ((1 << _ORIGIN_BITS) - 1), return_counts=True)
+        return {_date_of(o): int(c) for o, c in zip(origin.tolist(), n.tolist(), strict=True)}
+
+    def describe(self, i: int) -> str:
+        """Row ``i``'s series and key, for a refusal."""
+        e = int(self.entity[i])
+        who = self.names[e - _AGGREGATE_BASE] if e >= _AGGREGATE_BASE else f"security {e}"
+        return (
+            f"{self.series[int(self.s[i])]} for {who} at {_date_of(self.origin[i])} over "
+            f"{int(self.horizon[i])} session(s)"
+        )
+
+
+@dataclass(frozen=True)
+class VariancePairs(_Rows):
+    """Variance forecasts joined to their targets: V^c, RV and L_Q′ (NaN unless scored)."""
+
+    forecast: FloatArray
+    realized: FloatArray
+    loss: FloatArray
+
+
+@dataclass(frozen=True)
+class Hits(_Rows):
+    """VaR forecasts joined to their targets: the tail's place in :data:`TAILS`, the
+    origin's place among the sessions and the hit (False unless scored)."""
+
+    tail: NDArray[np.int8]
+    position: IntArray
+    hit: BoolArray
+
+
+def concat[R: (VariancePairs, Hits)](parts: Sequence[R]) -> R:
+    """Batches of pairs as one. The aggregates are renumbered over their union."""
+    if not parts:
+        raise InputError("no pairs")
+    if len(parts) == 1:
+        return parts[0]
+    series = tuple(dict.fromkeys(c for p in parts for c in p.series))
+    names = tuple(sorted({n for p in parts for n in p.names}))
+    dimensions = parts[0].dimensions
+    if any(dict(p.dimensions) != dict(dimensions) for p in parts):
+        raise InputError("batches of pairs carry different slices")
+    columns: dict[str, Any] = {}
+    for f in fields(parts[0]):
+        if f.name in ("series", "names", "dimensions"):
+            continue
+        if f.name == "codes":
+            columns[f.name] = {
+                d: np.concatenate([p.codes[d] for p in parts]) for d in parts[0].codes
+            }
+            continue
+        columns[f.name] = np.concatenate([getattr(p, f.name) for p in parts])
+    columns["s"] = np.concatenate(
+        [np.array([series.index(c) for c in p.series], dtype=np.int64)[p.s] for p in parts]
+    )
+    if names:
+        moved = []
+        for p in parts:
+            place = np.array([names.index(n) for n in p.names], dtype=np.int64)
+            e = p.entity.copy()
+            agg = e >= _AGGREGATE_BASE
+            e[agg] = _AGGREGATE_BASE + place[e[agg] - _AGGREGATE_BASE]
+            moved.append(e)
+        columns["entity"] = np.concatenate(moved)
+    out = type(parts[0])(series=series, names=names, dimensions=dimensions, **columns)
+    return out
+
+
+def _join(
+    forecasts: pa.Table, horizon: IntArray, targets: TargetFrame, labels: Labels | None
+) -> tuple[dict[str, Any], IntArray]:
+    """The columns :class:`_Rows` holds but ``status``, and each row's target."""
+    n = forecasts.num_rows
+    level = pc.dictionary_encode(forecasts["level"].combine_chunks())
+    levels = level.dictionary.to_pylist()
+    for lv in levels:
+        if lv not in (LEVEL_SECURITY, LEVEL_AGGREGATE):
+            raise InputError(f"a forecast's level is security or aggregate, got {lv!r}")
+    is_security = np.array([lv == LEVEL_SECURITY for lv in levels], dtype=np.bool_)[
+        level.indices.to_numpy(zero_copy_only=False)
+    ]
+    sid = forecasts["security_id"].combine_chunks()
+    code = forecasts["entity_code"].combine_chunks()
+    has_sid = np.asarray(pc.is_valid(sid).to_numpy(zero_copy_only=False), dtype=np.bool_)
+    has_code = np.asarray(pc.is_valid(code).to_numpy(zero_copy_only=False), dtype=np.bool_)
+    if np.any(is_security & (~has_sid | has_code)):
+        raise InputError("a security forecast names its security_id and no entity_code")
+    if np.any(~is_security & (has_sid | ~has_code)):
+        raise InputError("an aggregate forecast names its entity_code and no security_id")
+    entity = np.zeros(n, dtype=np.int64)
+    if is_security.any():
+        entity[is_security] = pc.fill_null(sid.cast(pa.int64()), 0).to_numpy()[is_security]
+    names = targets.names
+    if not is_security.all():
+        place = {c: _AGGREGATE_BASE + i for i, c in enumerate(names)}
+        for i in np.flatnonzero(~is_security).tolist():
+            c = code[i].as_py()
+            if c not in place:
+                raise InputError(f"no target for a forecast of {c}: the score run must ask for it")
+            entity[i] = place[c]
+    origin = _column(forecasts, "origin_date", np.int64)
+    given = pc.dictionary_encode(forecasts["provenance"].combine_chunks())
+    provenance = np.array(
+        [PROVENANCES.index(_check_provenance(p)) for p in given.dictionary.to_pylist()],
+        dtype=np.int8,
+    )[given.indices.to_numpy(zero_copy_only=False)]
+    series = pc.dictionary_encode(forecasts["series_code"].combine_chunks())
+    rows: dict[str, Any] = {
+        "series": tuple(series.dictionary.to_pylist()),
+        "names": names,
+        "dimensions": {} if labels is None else dict(labels.dimensions),
+        "s": series.indices.to_numpy(zero_copy_only=False).astype(np.int64),
+        "horizon": horizon,
+        "entity": entity,
+        "origin": origin,
+        "provenance": provenance,
+        "input_dq": _column(forecasts, "input_dq", np.bool_),
+        "fallback": _column(forecasts, "fallback", np.bool_),
+        "codes": {} if labels is None else labels.codes(is_security, entity, origin),
+    }
+    key = _pack(entity, origin, horizon)
+    at = np.searchsorted(targets.key, key)
+    found = np.zeros(n, dtype=np.bool_)
+    inside = at < targets.key.size
+    found[inside] = targets.key[at[inside]] == key[inside]
+    if not found.all():
+        i = int(np.flatnonzero(~found)[0])
+        e = int(entity[i])
+        who = f"security {e}" if e < _AGGREGATE_BASE else names[e - _AGGREGATE_BASE]
+        raise InputError(
+            f"no target for the forecast of {who} at {_date_of(origin[i])} over "
+            f"{int(horizon[i])} session(s): the score run must ask for it"
+        )
+    rows["matured_on"] = targets.matured_on[at]
+    return rows, at
+
+
+def _status(pending: BoolArray, value: FloatArray) -> NDArray[np.int8]:
+    return np.where(
+        pending, _IS_PENDING, np.where(np.isnan(value), _IS_REFUSED, _IS_SCORED)
+    ).astype(np.int8)
+
+
+def requests(tables: Sequence[pa.Table]) -> list[tuple[int, date, int]]:
+    """The security targets the forecast tables need, once each, in order; a table
+    without ``horizon_sessions`` (VaR's) is of one session."""
+    keys = []
+    for t in tables:
+        n = t.num_rows
+        one = "horizon_sessions" not in t.schema.names
+        h = np.ones(n, dtype=np.int64) if one else _column(t, "horizon_sessions", np.int64)
+        keys.append(
+            _pack(_column(t, "security_id", np.int64), _column(t, "origin_date", np.int64), h)
+        )
+    packed = np.unique(np.concatenate(keys)) if keys else np.zeros(0, dtype=np.int64)
+    sid = packed >> (_ORIGIN_BITS + _HORIZON_BITS)
+    origin = (packed >> _HORIZON_BITS) & ((1 << _ORIGIN_BITS) - 1)
+    days = {o: _date_of(o) for o in np.unique(origin).tolist()}
+    h = packed & ((1 << _HORIZON_BITS) - 1)
+    return [
+        (s, days[o], k) for s, o, k in zip(sid.tolist(), origin.tolist(), h.tolist(), strict=True)
+    ]
+
+
+def pair_variance(
+    forecasts: pa.Table, lookup: Lookup, labels: Labels | None = None
+) -> VariancePairs:
+    """Variance forecasts (:func:`variance_accuracy`'s table) joined to their targets."""
+    targets = _frame(lookup)
+    horizon = _column(forecasts, "horizon_sessions", np.int64)
+    rows, at = _join(forecasts, horizon, targets, labels)
+    status = _status(targets.pending[at], targets.variance[at])
+    lists = forecasts["session_variance"].combine_chunks()
+    offsets = lists.offsets.to_numpy().astype(np.int64)
+    values = lists.values.to_numpy(zero_copy_only=False).astype(np.float64)
+    ends = np.arange(offsets[0], offsets[-1]) if offsets.size else np.zeros(0, dtype=np.int64)
+    good = values[ends]
+    if (
+        lists.null_count
+        or np.any(np.diff(offsets) != horizon)
+        or not np.all(np.isfinite(good))
+        or np.any(good <= 0.0)
+    ):
+        raise InputError(
+            "a forecast's session variances must be as many positive finite values as its horizon"
+        )
+    n = forecasts.num_rows
+    forecast = np.full(n, math.nan)
+    scored = status == _IS_SCORED
+    for h in np.unique(horizon[scored]).tolist():
+        i = np.flatnonzero(scored & (horizon == h))
+        step = np.arange(h)
+        sv = values[offsets[i][:, None] + step]
+        covered = targets.covered[targets.covered_at[at[i]][:, None] + step]
+        forecast[i] = np.where(covered, sv, 0.0).sum(axis=1)
+    realized = np.where(scored, targets.variance[at], math.nan)
+    loss = np.full(n, math.nan)
+    if scored.any():
+        loss[scored] = G.qlike_comparison(realized[scored], forecast[scored])
+    return VariancePairs(**rows, status=status, forecast=forecast, realized=realized, loss=loss)
+
+
+def pair_var(
+    forecasts: pa.Table, lookup: Lookup, *, sessions: Sequence[date], labels: Labels | None = None
+) -> Hits:
+    """One-session VaR forecasts (:func:`var_accuracy`'s table) joined to their targets."""
+    targets = _frame(lookup)
+    n = forecasts.num_rows
+    tail = _column(forecasts, "tail", np.float64)
+    place = np.full(n, -1, dtype=np.int8)
+    for i, a in enumerate(TAILS):
+        place[tail == a] = i
+    if np.any(place < 0):
+        raise InputError(f"a VaR tail probability is 0.05 or 0.01, got {tail[place < 0][0]}")
+    var = _column(forecasts, "var", np.float64)
+    if not np.all(np.isfinite(var) & (var > 0.0)):
+        raise InputError("VaR must be a positive finite loss")
+    rows, at = _join(forecasts, np.ones(n, dtype=np.int64), targets, labels)
+    excess = targets.excess_return[at]
+    status = _status(targets.pending[at], excess)
+    days = np.array([_day_number(d) for d in sessions], dtype=np.int64)
+    position = np.searchsorted(days, rows["origin"])
+    if np.any(position >= days.size) or np.any(days[position] != rows["origin"]):
+        raise InputError("an origin of a VaR forecast is not an XNYS session given")
+    hit = (status == _IS_SCORED) & (np.nan_to_num(excess) < -var)
+    return Hits(**rows, status=status, tail=place, position=position, hit=hit)
+
+
+def _ordered(rows: _Rows, *extra: NDArray[Any]) -> IntArray:
+    """The rows in one order (series, then key), refusing two forecasts of one key."""
+    key = rows.key()
+    order = np.lexsort((*extra, key, rows.s))
+    same = (np.diff(key[order]) == 0) & (np.diff(rows.s[order]) == 0)
+    for x in extra:
+        same &= np.diff(x[order]) == 0
+    if same.any():
+        raise InputError(f"two forecasts of {rows.describe(int(order[int(np.argmax(same))]))}")
+    return order
 
 
 def _check_provenance(value: str) -> str:
@@ -260,6 +720,77 @@ def _check_provenance(value: str) -> str:
 
 #: A cell: (series_code, horizon, level, entity_code, slice, origin_month, provenance).
 Cell = tuple[str, int, str, str | None, str, date, str]
+#: A group: a cell without its slice (and month, where the caller pools the months).
+_Group = tuple[str, int, str, str | None, date, str]
+
+
+def _groups(rows: _Rows, order: IntArray, months: bool = True) -> Iterator[tuple[_Group, IntArray]]:
+    """The rows of each series × horizon × level × aggregate × month of origin ×
+    provenance, securities pooled; every month together without ``months``."""
+    if order.size == 0:
+        return
+    entity = rows.entity[order]
+    aggregate = np.where(entity >= _AGGREGATE_BASE, entity - _AGGREGATE_BASE + 1, 0)
+    month = rows.origin[order].astype("datetime64[D]").astype("datetime64[M]").astype(np.int64)
+    if not months:
+        month = np.zeros_like(month)
+    g = rows.s[order]
+    for part, bits in (
+        (rows.horizon[order], _HORIZON_BITS),
+        (aggregate, 12),
+        (month, 12),
+        (rows.provenance[order].astype(np.int64), 1),
+    ):
+        g = (g << bits) | part
+    by = np.argsort(g, kind="stable")
+    for part in np.split(order[by], np.flatnonzero(np.diff(g[by])) + 1):
+        i = int(part[0])
+        e = int(rows.entity[i])
+        aggregated = e >= _AGGREGATE_BASE
+        first = _date_of(rows.origin[i]).replace(day=1)
+        yield (
+            (
+                rows.series[int(rows.s[i])],
+                int(rows.horizon[i]),
+                LEVEL_AGGREGATE if aggregated else LEVEL_SECURITY,
+                rows.names[e - _AGGREGATE_BASE] if aggregated else None,
+                first,
+                PROVENANCES[int(rows.provenance[i])],
+            ),
+            part,
+        )
+
+
+def _in_slices(
+    rows: _Rows, group: IntArray, crossed: tuple[str, str] | None = None
+) -> Iterator[tuple[str, IntArray]]:
+    """A group's rows in each slice that holds any: ``all``, the input and fallback
+    slices, then each of the labels' dimensions; with ``crossed``, the cells of two of
+    the dimensions too, named ``<slice>/<slice>``."""
+    yield "all", group
+    dq, fb = rows.input_dq[group], rows.fallback[group]
+    for name, mask in (
+        ("input_clean", ~dq),
+        ("input_flagged", dq),
+        ("fallback_without", ~fb),
+        ("fallback_with", fb),
+    ):
+        if mask.any():
+            yield name, group[mask]
+    for dimension, names in rows.dimensions.items():
+        codes = rows.codes[dimension][group]
+        for i, name in enumerate(names):
+            mask = codes == i
+            if mask.any():
+                yield name, group[mask]
+    if crossed is None or any(d not in rows.dimensions for d in crossed):
+        return
+    one, two = (rows.codes[d][group] for d in crossed)
+    for i, a in enumerate(rows.dimensions[crossed[0]]):
+        for j, b in enumerate(rows.dimensions[crossed[1]]):
+            mask = (one == i) & (two == j)
+            if mask.any():
+                yield f"{a}/{b}", group[mask]
 
 
 @dataclass
@@ -270,17 +801,18 @@ class _Tally:
     n_refused: int = 0
     complete_through: date | None = None
 
-    def saw(self, status: str, matured_on: date) -> None:
-        if status == PENDING:
-            self.n_pending += 1
-        elif status == REFUSED:
-            self.n_refused += 1
-        if self.complete_through is None or matured_on > self.complete_through:
-            self.complete_through = matured_on
+    @staticmethod
+    def of(rows: _Rows, members: IntArray) -> _Tally:
+        status = rows.status[members]
+        return _Tally(
+            int(np.count_nonzero(status == _IS_PENDING)),
+            int(np.count_nonzero(status == _IS_REFUSED)),
+            _date_of(int(rows.matured_on[members].max())),
+        )
 
 
 @dataclass
-class _Rows:
+class _Table:
     rows: list[dict[str, Any]] = field(default_factory=list)
 
     def add(
@@ -347,8 +879,8 @@ class _Rows:
         )
 
 
-def _mean(values: Sequence[float]) -> float | None:
-    return float(np.mean(values)) if values else None
+def _mean(values: NDArray[Any]) -> float | None:
+    return float(np.mean(values)) if values.size else None
 
 
 # ---------------------------------------------------------------------------------------
@@ -356,59 +888,13 @@ def _mean(values: Sequence[float]) -> float | None:
 # ---------------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class _VarPair:
-    entity_or_security: tuple[str | None, int | None]
-    origin: date
-    forecast: float
-    realized: float
-    input_dq: bool
-
-
-def _variance_pairs(
-    forecasts: pa.Table, lookup: Mapping[Key, Target]
-) -> tuple[dict[Cell, _Tally], dict[Cell, list[_VarPair]], dict[tuple[Any, ...], float]]:
-    tallies: dict[Cell, _Tally] = defaultdict(_Tally)
-    pairs: dict[Cell, list[_VarPair]] = defaultdict(list)
-    loss_prime: dict[tuple[Any, ...], float] = {}  # (series, key, provenance) → L_Q′
-    seen: set[tuple[str, Key]] = set()
-    for row in forecasts.to_pylist():
-        key = _key(row)
-        series = str(row["series_code"])
-        if (series, key) in seen:
-            raise InputError(f"two forecasts of {series} for {key}")
-        seen.add((series, key))
-        provenance = _check_provenance(row["provenance"])
-        t = _target(lookup, key)
-        status = t.status(VARIANCE_MEASURE)
-        sv = np.asarray(row["session_variance"], dtype=np.float64)
-        if sv.size != key[4] or not np.all(np.isfinite(sv)) or np.any(sv <= 0.0):
-            raise InputError(
-                f"{series} {key}: the forecast's session variances must be {key[4]} "
-                "positive finite values"
-            )
-        pair: _VarPair | None = None
-        if status == SCORED:
-            assert t.covered is not None and t.variance is not None
-            vc = float(np.sum(sv[t.covered]))
-            pair = _VarPair((key[1], key[2]), key[3], vc, float(t.variance), bool(row["input_dq"]))
-            loss_prime[(series, key, provenance)] = float(
-                G.qlike_comparison([pair.realized], [pair.forecast])[0]
-            )
-        for s in _slices(bool(row["input_dq"]), bool(row["fallback"])):
-            cell: Cell = (series, key[4], key[0], key[1], s, _month(key[3]), provenance)
-            tallies[cell].saw(status, t.matured_on)
-            if pair is not None:
-                pairs[cell].append(pair)
-    return tallies, pairs, loss_prime
-
-
 def variance_accuracy(
     forecasts: pa.Table,
-    lookup: Mapping[Key, Target],
+    lookup: Lookup,
     *,
     benchmark_of: Mapping[str, str],
     cadence: Cadence,
+    labels: Labels | None = None,
 ) -> pa.Table:
     """Accuracy aggregates of variance forecasts (module docstring; §9.1, §9.3).
 
@@ -417,63 +903,51 @@ def variance_accuracy(
     ``horizon_sessions``, ``provenance``, ``input_dq``, ``fallback`` and
     ``session_variance``, the list σ²_{t+k|t}, k = 1 … h. ``benchmark_of`` maps each
     challenger's code to its benchmark's; a benchmark is not in it. ``cadence`` is the
-    origins' (daily or month-end), which sets the HAC lag floor.
+    origins' (daily or month-end), which sets the HAC lag floor. ``labels`` give the
+    regime, size and liquidity slices.
     """
-    tallies, pairs, loss_prime = _variance_pairs(forecasts, lookup)
-    out = _Rows()
-    by_key_series: dict[tuple[str, Key, str], dict[str, Any]] = {}
-    for row in forecasts.to_pylist():
-        by_key_series[(str(row["series_code"]), _key(row), row["provenance"])] = row
-    for cell in sorted(tallies, key=_cell_order):
-        tally = tallies[cell]
-        ps = pairs.get(cell, [])
-        f = np.array([p.forecast for p in ps])
-        rv = np.array([p.realized for p in ps])
-        flagged = sum(p.input_dq for p in ps)
-        pos = rv > 0
-        lq = G.qlike(rv[pos], f[pos]).tolist() if pos.any() else []
-        out.add(
-            cell,
-            tally,
-            "qlike",
-            _mean(lq),
-            len(lq),
-            sum(p.input_dq for p, ok in zip(ps, pos, strict=True) if ok),
-        )
-        out.add(
-            cell,
-            tally,
-            "qlike_prime",
-            _mean(G.qlike_comparison(rv, f).tolist() if ps else []),
-            len(ps),
-            flagged,
-        )
-        out.add(
-            cell, tally, "mse_var", _mean(G.mse(rv, f).tolist() if ps else []), len(ps), flagged
-        )
-        mz = _mz(rv, f)
-        for name, value in zip(("mz_alpha", "mz_beta", "mz_r2"), mz, strict=True):
+    return variance_rows(
+        pair_variance(forecasts, lookup, labels), benchmark_of=benchmark_of, cadence=cadence
+    )
+
+
+def variance_rows(
+    pairs: VariancePairs, *, benchmark_of: Mapping[str, str], cadence: Cadence
+) -> pa.Table:
+    """:func:`variance_accuracy` over pairs already made: a month's, whole."""
+    p = pairs
+    order = _ordered(p)
+    theirs = _benchmark_losses(p, order, benchmark_of)
+    out = _Table()
+    for (series, h, level, entity, month, provenance), group in _groups(p, order):
+        for slice_, members in _in_slices(p, group):
+            cell: Cell = (series, h, level, entity, slice_, month, provenance)
+            tally = _Tally.of(p, members)
+            i = members[p.status[members] == _IS_SCORED]
+            f, rv, dq = p.forecast[i], p.realized[i], p.input_dq[i]
+            n, flagged = int(i.size), int(np.count_nonzero(dq))
+            pos = rv > 0
             out.add(
                 cell,
                 tally,
-                name,
-                value,
-                len(ps) if value is not None else 0,
-                flagged if value is not None else 0,
+                "qlike",
+                _mean(G.qlike(rv[pos], f[pos])) if pos.any() else None,
+                int(np.count_nonzero(pos)),
+                int(np.count_nonzero(dq & pos)),
             )
-        series = cell[0]
-        if series in benchmark_of:
-            stat, p, n_origins, n_pairs, n_fl = _dm_cell(
-                cell, ps, by_key_series, benchmark_of[series], loss_prime, cadence
-            )
-            out.add(cell, tally, "dm_stat_vs_benchmark", stat, n_pairs, n_fl)
-            out.add(cell, tally, "dm_p_vs_benchmark", p, n_pairs, n_fl)
+            out.add(cell, tally, "qlike_prime", _mean(p.loss[i]), n, flagged)
+            out.add(cell, tally, "mse_var", _mean(G.mse(rv, f)) if n else None, n, flagged)
+            for name, value in zip(("mz_alpha", "mz_beta", "mz_r2"), _mz(rv, f), strict=True):
+                exists = value is not None
+                out.add(cell, tally, name, value, n if exists else 0, flagged if exists else 0)
+            if series in benchmark_of:
+                i = i[~np.isnan(theirs[i])]
+                _, d, _, _ = _by_origin(p, i, theirs)
+                stat, p_less, _lags = _dm(d, h, cadence)
+                n, flagged = int(i.size), int(np.count_nonzero(p.input_dq[i]))
+                out.add(cell, tally, "dm_stat_vs_benchmark", stat, n, flagged)
+                out.add(cell, tally, "dm_p_vs_benchmark", p_less, n, flagged)
     return out.table()
-
-
-def _cell_order(cell: Cell) -> tuple[Any, ...]:
-    series, h, level, entity, slice_, month, provenance = cell
-    return (series, h, level, entity or "", slice_, month, provenance)
 
 
 def _mz(rv: np.ndarray, f: np.ndarray) -> tuple[float | None, float | None, float | None]:
@@ -485,32 +959,39 @@ def _mz(rv: np.ndarray, f: np.ndarray) -> tuple[float | None, float | None, floa
     return mz.intercept, mz.slope, mz.r_squared
 
 
-def _dm_cell(
-    cell: Cell,
-    pairs: Sequence[_VarPair],
-    rows: Mapping[tuple[str, Key, str], Mapping[str, Any]],
-    benchmark: str,
-    loss_prime: Mapping[tuple[Any, ...], float],
-    cadence: Cadence,
-) -> tuple[float | None, float | None, int, int, int]:
-    """DM of the challenger against its benchmark over a cell's origins: d̄_t over the
-    pairs both scored at t; None where the test does not exist."""
-    series, h, level, entity, _slice, _month_, provenance = cell
-    by_origin: dict[date, list[float]] = defaultdict(list)
-    n_pairs = n_flagged = 0
-    for p in pairs:
-        key: Key = (level, p.entity_or_security[0], p.entity_or_security[1], p.origin, h)
-        mine = loss_prime[(series, key, provenance)]
-        theirs = loss_prime.get((benchmark, key, provenance))
-        if theirs is None:
+def _benchmark_losses(
+    pairs: VariancePairs, order: IntArray, benchmark_of: Mapping[str, str]
+) -> FloatArray:
+    """For each scored forecast of a challenger, its benchmark's L_Q′ for the same key
+    and provenance; NaN where the benchmark has none scored."""
+    out = np.full(pairs.size, math.nan)
+    scored = order[pairs.status[order] == _IS_SCORED]
+    key = pairs.key() * 2 + pairs.provenance
+    place = {c: i for i, c in enumerate(pairs.series)}
+    for challenger, bench in benchmark_of.items():
+        if challenger not in place or bench not in place:
             continue
-        by_origin[p.origin].append(mine - theirs)
-        n_pairs += 1
-        n_flagged += int(p.input_dq)
-    origins = sorted(by_origin)
-    d = np.array([float(np.mean(by_origin[o])) for o in origins])
-    stat, p_less, _lags = _dm(d, h, cadence)
-    return stat, p_less, len(origins), n_pairs, n_flagged
+        mine = scored[pairs.s[scored] == place[challenger]]
+        theirs = scored[pairs.s[scored] == place[bench]]  # sorted by key: ``order`` is
+        if not (mine.size and theirs.size):
+            continue
+        at = np.minimum(np.searchsorted(key[theirs], key[mine]), theirs.size - 1)
+        both = key[theirs[at]] == key[mine]
+        out[mine[both]] = pairs.loss[theirs[at[both]]]
+    return out
+
+
+def _by_origin(
+    pairs: VariancePairs, members: IntArray, theirs: FloatArray
+) -> tuple[IntArray, FloatArray, FloatArray, FloatArray]:
+    """Over the ``members`` both forecasts scored: the origins, d̄_t at each (the mean
+    over the cross-section of L_Q′(challenger) − L_Q′(benchmark)), and the sums of the
+    two losses there."""
+    origins, at, count = np.unique(pairs.origin[members], return_inverse=True, return_counts=True)
+    ours = np.bincount(at, weights=pairs.loss[members], minlength=origins.size)
+    bench = np.bincount(at, weights=theirs[members], minlength=origins.size)
+    d = np.bincount(at, weights=pairs.loss[members] - theirs[members], minlength=origins.size)
+    return origins, d / count, ours, bench
 
 
 def _dm(d: np.ndarray, h: int, cadence: Cadence) -> tuple[float | None, float | None, int | None]:
@@ -544,13 +1025,13 @@ PeriodCell = tuple[str, int, str, str | None, str, str]
 class PeriodLosses:
     """What a period's comparisons rest on, accumulated month by month so that a long
     period is never held whole (performance budgets): per series cell, the forecasts
-    scored, pending and refused; per challenger cell, for each origin, the sums of the
-    challenger's and the benchmark's QLIKE′ over the pairs both scored, and their
+    scored, pending and refused; per challenger cell, for each origin, d̄_t, the sums of
+    the challenger's and the benchmark's QLIKE′ over the pairs both scored, and their
     count."""
 
     benchmark_of: dict[str, str]
     counts: dict[PeriodCell, list[int]] = field(default_factory=dict)
-    paired: dict[PeriodCell, dict[date, list[float]]] = field(default_factory=dict)
+    paired: dict[PeriodCell, list[_Origins]] = field(default_factory=dict)
 
     def merge(self, other: PeriodLosses) -> None:
         if other.benchmark_of != self.benchmark_of:
@@ -559,43 +1040,76 @@ class PeriodLosses:
             mine = self.counts.setdefault(cell, [0, 0, 0])
             for i, v in enumerate(c):
                 mine[i] += v
-        for cell, by_origin in other.paired.items():
-            into = self.paired.setdefault(cell, {})
-            for origin, sums in by_origin.items():
-                if origin in into:
-                    raise InputError(f"{cell}: origin {origin} is in two months")
-                into[origin] = list(sums)
+        for cell, parts in other.paired.items():
+            into = self.paired.setdefault(cell, [])
+            for new in parts:
+                for old in into:
+                    twice = np.intersect1d(old.origin, new.origin)
+                    if twice.size:
+                        raise InputError(f"{cell}: origin {_date_of(twice[0])} is in two months")
+                into.append(new)
+
+
+@dataclass(frozen=True)
+class _Origins:
+    """A cell's origins of one month: d̄_t, the two sums of L_Q′ and the pairs."""
+
+    origin: IntArray
+    difference: FloatArray
+    challenger: FloatArray
+    benchmark: FloatArray
+    pairs: int
+
+    @staticmethod
+    def join(parts: Sequence[_Origins]) -> _Origins:
+        origin = np.concatenate([p.origin for p in parts] or [np.zeros(0, dtype=np.int64)])
+        by = np.argsort(origin)
+
+        def column(name: str) -> FloatArray:
+            return np.concatenate([getattr(p, name) for p in parts] or [np.zeros(0)])[by]
+
+        return _Origins(
+            origin[by],
+            column("difference"),
+            column("challenger"),
+            column("benchmark"),
+            sum(p.pairs for p in parts),
+        )
 
 
 def period_losses(
-    forecasts: pa.Table, lookup: Mapping[Key, Target], *, benchmark_of: Mapping[str, str]
+    forecasts: pa.Table,
+    lookup: Lookup,
+    *,
+    benchmark_of: Mapping[str, str],
+    labels: Labels | None = None,
 ) -> PeriodLosses:
     """The losses of one batch of origins (a month) for :func:`comparisons`, from the
     forecasts and targets :func:`variance_accuracy` takes. A challenger's pair is the
     forecast of each key both it and its benchmark scored, in the challenger's slice."""
-    tallies, pairs, loss_prime = _variance_pairs(forecasts, lookup)
+    return period_of(pair_variance(forecasts, lookup, labels), benchmark_of=benchmark_of)
+
+
+#: The two dimensions whose cells the promotion rule's conditions (3) and (4) read.
+PROMOTION_CELLS = ("regime", "size")
+
+
+def period_of(pairs: VariancePairs, *, benchmark_of: Mapping[str, str]) -> PeriodLosses:
+    """:func:`period_losses` over pairs already made: a month's, whole."""
+    p = pairs
+    order = _ordered(p)
+    theirs = _benchmark_losses(p, order, benchmark_of)
     out = PeriodLosses(dict(benchmark_of))
-    for cell, tally in tallies.items():
-        series, h, level, entity, slice_, _month_, provenance = cell
-        pc_: PeriodCell = (series, h, level, entity, slice_, provenance)
-        ps = pairs.get(cell, [])
-        counts = out.counts.setdefault(pc_, [0, 0, 0])
-        counts[0] += len(ps)
-        counts[1] += tally.n_pending
-        counts[2] += tally.n_refused
-        bench = benchmark_of.get(series)
-        for p in ps:
-            key: Key = (level, p.entity_or_security[0], p.entity_or_security[1], p.origin, h)
-            if bench is None:
-                continue
-            mine = loss_prime[(series, key, provenance)]
-            theirs = loss_prime.get((bench, key, provenance))
-            if theirs is None:
-                continue
-            sums = out.paired.setdefault(pc_, {}).setdefault(p.origin, [0.0, 0.0, 0])
-            sums[0] += mine
-            sums[1] += theirs
-            sums[2] += 1
+    for (series, h, level, entity, _month, provenance), group in _groups(p, order, months=False):
+        for slice_, members in _in_slices(p, group, PROMOTION_CELLS):
+            cell: PeriodCell = (series, h, level, entity, slice_, provenance)
+            tally = _Tally.of(p, members)
+            i = members[p.status[members] == _IS_SCORED]
+            out.counts[cell] = [int(i.size), tally.n_pending, tally.n_refused]
+            i = i[~np.isnan(theirs[i])]
+            if series in benchmark_of and i.size:
+                origins, d, ours, bench = _by_origin(p, i, theirs)
+                out.paired[cell] = [_Origins(origins, d, ours, bench, int(i.size))]
     return out
 
 
@@ -613,7 +1127,8 @@ def comparisons(losses: PeriodLosses, *, cadence: Cadence, alpha: float) -> list
     ``alpha``: ``beats`` when the challenger's mean is lower and p < ``alpha``
     (methodology §9.8, conditions 1 and 2). Live and backfilled are never pooled;
     ``fallback_with`` and ``fallback_without`` are the rows with and without a fallback.
-    Counts are the challenger's: forecasts scored, pending and refused."""
+    Counts are the challenger's: forecasts scored, pending and refused; ``n_months``,
+    the calendar months of the origins compared."""
     if not 0.0 < alpha < 0.5:
         raise InputError(f"a report's significance level is in (0, 0.5), got {alpha}")
     rows = []
@@ -623,17 +1138,14 @@ def comparisons(losses: PeriodLosses, *, cadence: Cadence, alpha: float) -> list
         if bench is None:
             continue
         scored, pending, refused = losses.counts[cell]
-        by_origin = losses.paired.get(cell, {})
-        origins = sorted(by_origin)
-        n_pairs = int(sum(by_origin[o][2] for o in origins))
-        mine = sum(by_origin[o][0] for o in origins)
-        theirs = sum(by_origin[o][1] for o in origins)
-        d = np.array([(by_origin[o][0] - by_origin[o][1]) / by_origin[o][2] for o in origins])
+        o = _Origins.join(losses.paired.get(cell, []))
+        mine, theirs, d = float(o.challenger.sum()), float(o.benchmark.sum()), o.difference
         stat, p, lags = _dm(d, h, cadence)
         if stat is None or p is None:
             verdict = "not_testable"
         else:
             verdict = "beats" if p < alpha and mine < theirs else "does_not_beat"
+        months = np.unique(o.origin.astype("datetime64[D]").astype("datetime64[M]"))
         rows.append(
             {
                 "challenger": series,
@@ -643,13 +1155,14 @@ def comparisons(losses: PeriodLosses, *, cadence: Cadence, alpha: float) -> list
                 "entity_code": entity,
                 "slice": slice_,
                 "provenance": provenance,
-                "n_origins": len(origins),
-                "n_pairs": n_pairs,
+                "n_origins": int(o.origin.size),
+                "n_months": int(months.size),
+                "n_pairs": o.pairs,
                 "n_scored": int(scored),
                 "n_pending": int(pending),
                 "n_refused": int(refused),
-                "qlike_prime_challenger": mine / n_pairs if n_pairs else None,
-                "qlike_prime_benchmark": theirs / n_pairs if n_pairs else None,
+                "qlike_prime_challenger": mine / o.pairs if o.pairs else None,
+                "qlike_prime_benchmark": theirs / o.pairs if o.pairs else None,
                 "mean_difference": float(np.mean(d)) if d.size else None,
                 "hac_lags": lags,
                 "dm_stat": stat,
@@ -666,7 +1179,7 @@ def comparisons(losses: PeriodLosses, *, cadence: Cadence, alpha: float) -> list
 
 
 def var_accuracy(
-    forecasts: pa.Table, lookup: Mapping[Key, Target], *, sessions: Sequence[date]
+    forecasts: pa.Table, lookup: Lookup, *, sessions: Sequence[date], labels: Labels | None = None
 ) -> pa.Table:
     """Accuracy aggregates of one-session VaR on daily origins (module docstring; §9.4).
 
@@ -678,82 +1191,55 @@ def var_accuracy(
     ``sessions`` are the XNYS sessions, so that only hits on consecutive sessions make a
     transition.
     """
-    position = {d: i for i, d in enumerate(sessions)}
-    tallies: dict[tuple[Cell, float], _Tally] = defaultdict(_Tally)
-    hits: dict[tuple[Cell, float], list[tuple[tuple[str | None, int | None], int, int, bool]]]
-    hits = defaultdict(list)
-    seen: set[tuple[str, Key, float]] = set()
-    for row in forecasts.to_pylist():
-        key = _key({**row, "horizon_sessions": 1})
-        series = str(row["series_code"])
-        tail = float(row["tail"])
-        if tail not in _TAIL_NAMES:
-            raise InputError(f"a VaR tail probability is 0.05 or 0.01, got {tail}")
-        if (series, key, tail) in seen:
-            raise InputError(f"two VaR forecasts of {series} at {tail} for {key}")
-        seen.add((series, key, tail))
-        var = float(row["var"])
-        if not (math.isfinite(var) and var > 0.0):
-            raise InputError(f"{series} {key}: VaR must be a positive finite loss, got {var}")
-        provenance = _check_provenance(row["provenance"])
-        t = _target(lookup, key)
-        status = t.excess_status()
-        if key[3] not in position:
-            raise InputError(f"origin {key[3]} is not an XNYS session given")
-        for s in _slices(bool(row["input_dq"]), bool(row["fallback"])):
-            cell: Cell = (series, 1, key[0], key[1], s, _month(key[3]), provenance)
-            tallies[(cell, tail)].saw(status, t.matured_on)
-            if status == SCORED:
-                assert t.excess_return is not None
-                hits[(cell, tail)].append(
-                    (
-                        (key[1], key[2]),
-                        position[key[3]],
-                        int(t.excess_return < -var),
-                        bool(row["input_dq"]),
-                    )
-                )
-    out = _Rows()
-    for cell, tail in sorted(tallies, key=lambda ct: (*_cell_order(ct[0]), ct[1])):
-        tally = tallies[(cell, tail)]
-        hs = hits.get((cell, tail), [])
-        name = _TAIL_NAMES[tail]
-        n = len(hs)
-        flagged = sum(h[3] for h in hs)
-        total = sum(h[2] for h in hs)
-        out.add(cell, tally, f"var_hit_rate_{name}", total / n if n else None, n, flagged)
-        out.add(
-            cell,
-            tally,
-            f"kupiec_p_{name}",
-            G.kupiec([h[2] for h in hs], alpha=tail).p_value if n else None,
-            n,
-            flagged,
-        )
-        counts = _transitions(hs)
-        value = None
-        if n and sum(counts) >= 1:
-            value = G.christoffersen_counts(
-                *counts, n=n, hits=total, alpha=tail
-            ).conditional_coverage_p
-        out.add(cell, tally, f"christoffersen_p_{name}", value, n, flagged)
+    return var_rows(pair_var(forecasts, lookup, sessions=sessions, labels=labels))
+
+
+def var_rows(hits: Hits) -> pa.Table:
+    """:func:`var_accuracy` over hits already made: a month's, whole."""
+    v = hits
+    order = _ordered(v, v.tail.astype(np.int64))
+    out = _Table()
+    for (series, h, level, entity, month, provenance), group in _groups(v, order):
+        for slice_, both in _in_slices(v, group):
+            cell: Cell = (series, h, level, entity, slice_, month, provenance)
+            for k, tail in enumerate(TAILS):
+                members = both[v.tail[both] == k]
+                if not members.size:
+                    continue
+                tally = _Tally.of(v, members)
+                i = members[v.status[members] == _IS_SCORED]
+                flagged = int(np.count_nonzero(v.input_dq[i]))
+                tests = _var_tests(v.entity[i], v.position[i], v.hit[i], tail)
+                for name, value in tests.items():
+                    out.add(cell, tally, name, value, int(i.size), flagged)
     return out.table()
 
 
-def _transitions(
-    hits: Iterable[tuple[tuple[str | None, int | None], int, int, bool]],
-) -> tuple[int, int, int, int]:
+def _var_tests(
+    entity: IntArray, position: IntArray, hit: BoolArray, tail: float
+) -> dict[str, float | None]:
+    """The hit rate, Kupiec's p and Christoffersen's conditional coverage p of hits, by
+    their measures' names; None where they do not exist."""
+    name, n, total = _TAIL_NAMES[tail], int(hit.size), int(np.count_nonzero(hit))
+    counts = _transitions(entity, position, hit)
+    return {
+        f"var_hit_rate_{name}": total / n if n else None,
+        f"kupiec_p_{name}": G.kupiec(hit.astype(np.int64), alpha=tail).p_value if n else None,
+        f"christoffersen_p_{name}": G.christoffersen_counts(
+            *counts, n=n, hits=total, alpha=tail
+        ).conditional_coverage_p
+        if sum(counts) >= 1
+        else None,
+    }
+
+
+def _transitions(entity: IntArray, position: IntArray, hit: BoolArray) -> tuple[int, int, int, int]:
     """n₀₀, n₀₁, n₁₀, n₁₁ pooled over entities, a pair only on consecutive sessions."""
-    by_entity: dict[tuple[str | None, int | None], dict[int, int]] = defaultdict(dict)
-    for entity, k, hit, _ in hits:
-        by_entity[entity][k] = hit
-    n = [0, 0, 0, 0]
-    for series in by_entity.values():
-        for k, hit in series.items():
-            nxt = series.get(k + 1)
-            if nxt is not None:
-                n[2 * hit + nxt] += 1
-    return n[0], n[1], n[2], n[3]
+    by = np.lexsort((position, entity))
+    e, k, x = entity[by], position[by], hit[by].astype(np.int64)
+    follows = (np.diff(e) == 0) & (np.diff(k) == 1)
+    n = np.bincount((2 * x[:-1] + x[1:])[follows], minlength=4)
+    return int(n[0]), int(n[1]), int(n[2]), int(n[3])
 
 
 # ---------------------------------------------------------------------------------------
@@ -1058,10 +1544,20 @@ def base_name(scope: str, name: str) -> str:
 def evaluation_diagnostics(
     variance: pa.Table,
     var: pa.Table | None,
-    lookup: Mapping[Key, Target],
+    lookup: Lookup,
     *,
     sessions: Sequence[date],
 ) -> pa.Table:
+    """:class:`RunStatistics` over one batch: ``variance`` and ``var`` are
+    :func:`variance_accuracy`'s and :func:`var_accuracy`'s forecast tables."""
+    out = RunStatistics()
+    out.add(pair_variance(variance, lookup), None if var is None else pair_var(
+        var, lookup, sessions=sessions))  # fmt: skip
+    return out.table()
+
+
+@dataclass
+class RunStatistics:
     """A score run's whole-run statistics (ADR 0007 decision 8's first thresholds), rows
     of the ``diagnostic`` dataset with scope ``evaluation`` and no date, per series ×
     level × horizon × provenance, pooled over every forecast of the run (slice ``all``):
@@ -1069,111 +1565,67 @@ def evaluation_diagnostics(
     - ``n_forecasts``; ``pending_share`` and ``refused_share``, of the forecasts, for the
       variance measure; ``qlike`` (mean L_Q over the scored pairs with RV > 0);
       ``mz_beta`` and ``mz_beta_gap`` = |β − 1| (levels, pooled);
-    - at one session, per tail (``95``, ``99``), from ``var``: ``var_hit_rate``,
+    - at one session, per tail (``95``, ``99``), from the hits: ``var_hit_rate``,
       ``kupiec_p`` and ``christoffersen_p`` over every scored hit, transitions on
       consecutive sessions of one entity.
 
-    ``variance`` and ``var`` are :func:`variance_accuracy`'s and :func:`var_accuracy`'s
-    forecast tables. A statistic that does not exist is null."""
-    rows: list[dict[str, Any]] = []
-    groups: dict[tuple[str, str, int, str], list[dict[str, Any]]] = defaultdict(list)
-    for row in variance.to_pylist():
-        key = _key(row)
-        groups[
-            (str(row["series_code"]), key[0], key[4], _check_provenance(row["provenance"]))
-        ].append(row)
-    for (series, level, h, provenance), members in sorted(groups.items()):
-        f: list[float] = []
-        rv: list[float] = []
-        n_pending = n_refused = 0
-        for row in members:
-            key = _key(row)
-            t = _target(lookup, key)
-            status = t.status(VARIANCE_MEASURE)
-            if status == PENDING:
-                n_pending += 1
-            elif status == REFUSED:
-                n_refused += 1
-            else:
-                assert t.covered is not None and t.variance is not None
-                sv = np.asarray(row["session_variance"], dtype=np.float64)
-                f.append(float(np.sum(sv[t.covered])))
-                rv.append(float(t.variance))
-        n = len(members)
-        fa, ra = np.array(f), np.array(rv)
-        pos = ra > 0
-        _, beta, _ = _mz(ra, fa)
+    Accumulated month by month (:meth:`add`), keeping of each scored forecast only what
+    the pooled statistics need. A statistic that does not exist is null."""
 
-        def add(
-            base: str,
-            value: float | None,
-            key: tuple[str, str, int, str] = (series, level, h, provenance),
-        ) -> None:
-            rows.append(
-                _evaluation_row(key[0], key[1], evaluation_name(base, key[2], key[3]), value)
-            )
+    counts: dict[tuple[str, str, int, str], list[int]] = field(default_factory=dict)
+    pairs: dict[tuple[str, str, int, str], list[tuple[FloatArray, FloatArray]]] = field(
+        default_factory=dict
+    )
+    hits: dict[tuple[str, str, str, int], list[tuple[NDArray[Any], ...]]] = field(
+        default_factory=dict
+    )
 
-        add("n_forecasts", float(n))
-        add("pending_share", n_pending / n)
-        add("refused_share", n_refused / n)
-        add("qlike", float(np.mean(G.qlike(ra[pos], fa[pos]))) if pos.any() else None)
-        add("mz_beta", beta)
-        add("mz_beta_gap", None if beta is None else abs(beta - 1.0))
-    if var is not None:
-        position = {d: i for i, d in enumerate(sessions)}
-        hits: dict[
-            tuple[str, str, str, float], list[tuple[tuple[str | None, int | None], int, int, bool]]
-        ]
-        hits = defaultdict(list)
-        seen: set[tuple[str, str, str, float]] = set()
-        for row in var.to_pylist():
-            key = _key({**row, "horizon_sessions": 1})
-            series, provenance, tail = (
-                str(row["series_code"]),
-                _check_provenance(row["provenance"]),
-                float(row["tail"]),
-            )
-            if tail not in _TAIL_NAMES:
-                raise InputError(f"a VaR tail probability is 0.05 or 0.01, got {tail}")
-            group = (series, key[0], provenance, tail)
-            seen.add(group)
-            t = _target(lookup, key)
-            if t.excess_status() == SCORED:
-                assert t.excess_return is not None
-                if key[3] not in position:
-                    raise InputError(f"origin {key[3]} is not an XNYS session given")
-                hits[group].append(
-                    (
-                        (key[1], key[2]),
-                        position[key[3]],
-                        int(t.excess_return < -float(row["var"])),
-                        False,
+    def add(self, pairs: VariancePairs, hits: Hits | None) -> None:
+        for (series, h, level, _entity, _, prov), group in _groups(pairs, _ordered(pairs), False):
+            key = (series, level, h, prov)
+            status = pairs.status[group]
+            counts = self.counts.setdefault(key, [0, 0, 0])
+            counts[0] += int(group.size)
+            counts[1] += int(np.count_nonzero(status == _IS_PENDING))
+            counts[2] += int(np.count_nonzero(status == _IS_REFUSED))
+            i = group[status == _IS_SCORED]
+            self.pairs.setdefault(key, []).append((pairs.forecast[i], pairs.realized[i]))
+        if hits is None:
+            return
+        order = _ordered(hits, hits.tail.astype(np.int64))
+        for (series, _h, level, _entity, _, prov), group in _groups(hits, order, False):
+            for k in range(len(TAILS)):
+                i = group[hits.tail[group] == k]
+                if i.size:
+                    i = i[hits.status[i] == _IS_SCORED]
+                    self.hits.setdefault((series, level, prov, k), []).append(
+                        (hits.entity[i], hits.position[i].astype(np.int32), hits.hit[i])
                     )
-                )
-        for group in sorted(seen):
-            series, level, provenance, tail = group
-            hs = hits.get(group, [])
-            name = _TAIL_NAMES[tail]
-            n = len(hs)
-            total = sum(x[2] for x in hs)
-            counts = _transitions(hs)
-            cc = None
-            if n and sum(counts) >= 1:
-                cc = G.christoffersen_counts(
-                    *counts, n=n, hits=total, alpha=tail
-                ).conditional_coverage_p
+
+    def table(self) -> pa.Table:
+        rows: list[dict[str, Any]] = []
+        for (series, level, h, prov), (n, n_pending, n_refused) in sorted(self.counts.items()):
+            parts = self.pairs[(series, level, h, prov)]
+            f = np.concatenate([p[0] for p in parts])
+            rv = np.concatenate([p[1] for p in parts])
+            pos = rv > 0
+            _, beta, _ = _mz(rv, f)
             for base, value in (
-                (f"var_hit_rate_{name}", total / n if n else None),
-                (
-                    f"kupiec_p_{name}",
-                    G.kupiec([x[2] for x in hs], alpha=tail).p_value if n else None,
-                ),
-                (f"christoffersen_p_{name}", cc),
+                ("n_forecasts", float(n)),
+                ("pending_share", n_pending / n),
+                ("refused_share", n_refused / n),
+                ("qlike", float(np.mean(G.qlike(rv[pos], f[pos]))) if pos.any() else None),
+                ("mz_beta", beta),
+                ("mz_beta_gap", None if beta is None else abs(beta - 1.0)),
             ):
-                rows.append(
-                    _evaluation_row(series, level, evaluation_name(base, 1, provenance), value)
-                )
-    return _diagnostic_table(rows)
+                rows.append(_evaluation_row(series, level, evaluation_name(base, h, prov), value))
+        for series, level, prov, k in sorted(self.hits):
+            kept = self.hits[(series, level, prov, k)]
+            entity, position, hit = (np.concatenate([p[j] for p in kept]) for j in range(3))
+            tests = _var_tests(entity, position.astype(np.int64), hit, TAILS[k])
+            for base, value in tests.items():
+                rows.append(_evaluation_row(series, level, evaluation_name(base, 1, prov), value))
+        return _diagnostic_table(rows)
 
 
 def _evaluation_row(series: str, level: str, name: str, value: float | None) -> dict[str, Any]:

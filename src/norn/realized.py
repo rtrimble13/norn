@@ -1384,6 +1384,137 @@ def compute_targets(
     )
 
 
+class TargetReader:
+    """The reads realized targets are made from, for the origins from ``first`` on: the
+    calendar, the universe, the rates and the delistings once, for every security in
+    ``ids``, then the prices of the securities each :meth:`targets` asks for.
+
+    ``last`` is the last session a target may mature on, never after ``as_of``. Reads
+    the calendar to ``as_of``; the universe; the prices and rates from the session before
+    ``first`` (so that a print on the origin is recognised by its reversal in the window,
+    §3.2) to ``last``; the attribute snapshots and fu's imputed delisting returns for the
+    securities with a recorded delisting. Every read's lineage block is in
+    ``lineage``."""
+
+    def __init__(
+        self,
+        source: Source,
+        first: date,
+        last: date,
+        ids: Sequence[int],
+        as_of: date,
+        config: TargetConfig = TARGETS_V1,
+        realized: RealizedConfig = REALIZED_V1,
+        universe: UniverseConfig = UNIVERSE_V1,
+    ) -> None:
+        if last > as_of:
+            raise OutputInvariantError(
+                f"a target maturing on {last} is read only as of then or later, not {as_of}"
+            )
+        self._source, self._as_of = source, as_of
+        self._config, self._realized = config, realized
+        calendar = source.calendar(first - timedelta(days=14), as_of)
+        self.sessions = _open_sessions(calendar.table)
+        lo = bisect.bisect_left(self.sessions, first)
+        if lo == 0:
+            raise InputError(f"realized targets: the calendar read has no session before {first}")
+        self._read = self.sessions[lo - 1 : bisect.bisect_right(self.sessions, last)]
+        start, end = self._read[0], self._read[-1]
+        wanted = sorted({int(s) for s in ids})
+        meta = source.universe(start, end, wanted)
+        rates = source.rates(start, end)
+        self.lineage = [calendar.lineage, meta.lineage, rates.lineage]
+        self._position = {d: i for i, d in enumerate(self._read)}
+        self._rho = np.full(len(self._read), np.nan)
+        for d, rf in zip(
+            rates.table["date"].to_pylist(), rates.table["rf_return"].to_pylist(), strict=True
+        ):
+            k = self._position.get(d)
+            if k is not None and rf is not None:
+                self._rho[k] = math.log1p(rf)
+        delisted = sorted(
+            int(s)
+            for s, d in zip(
+                meta.table["security_id"].to_pylist(),
+                meta.table["delisted_date"].to_pylist(),
+                strict=True,
+            )
+            if d is not None
+        )
+        self._delistings: dict[int, Delisting] = {}
+        if delisted:
+            snaps = source.attribute_snapshots(start, end, delisted)
+            fu = source.delisting_returns(delisted, start, as_of)
+            self.lineage += [snaps.lineage, fu.lineage]
+            self._delistings = pending_inputs(
+                meta.table.filter(
+                    pc.is_in(meta.table["security_id"], value_set=pa.array(delisted, pa.int64()))
+                ),
+                snaps.table,
+                fu.table,
+                universe,
+            )
+        self._firsts = {
+            int(s): d
+            for s, d in zip(
+                meta.table["security_id"].to_pylist(),
+                meta.table["first_trade_date"].to_pylist(),
+                strict=True,
+            )
+        }
+
+    def targets(
+        self,
+        requests: Sequence[tuple[int, date, int]],
+        *,
+        batch_size: int = READ_BATCH_SIZE,
+    ) -> Targets:
+        """The targets of ``requests``, whose prices are read ``batch_size`` securities
+        at a time and added to :attr:`lineage`. The result's own lineage is every read
+        made so far."""
+        start, end = self._read[0], self._read[-1]
+        inputs: dict[int, TargetInputs] = {}
+        for batch in batches(sorted({int(s) for s, _, _ in requests}), batch_size):
+            prices = self._source.prices(start, end, batch)
+            self.lineage.append(prices.lineage)
+            rows = per_security(
+                prices.table,
+                ("total_return", "sessions_spanned", "close_adj"),
+                self._position,
+                "prices",
+            )
+            for sid in batch:
+                first_day = self._firsts.get(sid)
+                first_index = -1 if first_day is None else self._position.get(first_day, -1)
+                si = session_inputs(sid, len(self._read), rows.get(sid), None, first_index)
+                inputs[sid] = TargetInputs(
+                    security_id=sid,
+                    returns=classify(si, self._rho, self._realized),
+                    has_bar=si.has_bar,
+                    delisting=self._delistings.get(sid),
+                )
+        result = compute_targets(
+            sessions=self._read,
+            rho=self._rho,
+            inputs=inputs,
+            requests=requests,
+            as_of=self._as_of,
+            config=self._config,
+        )
+        result.lineage = list(self.lineage)
+        return result
+
+
+def _open_sessions(calendar: pa.Table) -> list[date]:
+    return sorted(
+        d
+        for d, is_open in zip(
+            calendar["date"].to_pylist(), calendar["is_open"].to_pylist(), strict=True
+        )
+        if is_open
+    )
+
+
 def realized_targets(
     source: Source,
     requests: Sequence[tuple[int, date, int]],
@@ -1395,93 +1526,19 @@ def realized_targets(
     batch_size: int = READ_BATCH_SIZE,
 ) -> Targets:
     """The realized targets of ``requests``, (security, origin, horizon), as of
-    ``as_of`` (methodology §9.1, §9.2; ADR 0003 decisions 10 and 11).
+    ``as_of`` (methodology §9.1, §9.2; ADR 0003 decisions 10 and 11), from one
+    :class:`TargetReader`.
 
     Refuses (exit 4) before reading any price if a requested target has not matured
-    as of ``as_of``. Reads the calendar to ``as_of``; the universe; the prices and
-    rates from the session before the earliest origin to the latest maturity (the
-    session before, so that a print on the origin is recognised by its reversal in
-    the window, §3.2), ``batch_size`` securities at a time; the attribute snapshots
-    and fu's imputed delisting returns for the securities with a recorded delisting.
-    Every read's lineage block is kept.
+    as of ``as_of``. Every read's lineage block is kept.
     """
     if not requests:
         raise InputError("realized targets: nothing is requested")
     first = min(o for _, o, _ in requests)
     calendar = source.calendar(first - timedelta(days=14), as_of)
-    sessions = sorted(
-        d
-        for d, is_open in zip(
-            calendar.table["date"].to_pylist(), calendar.table["is_open"].to_pylist(), strict=True
-        )
-        if is_open
+    sessions = _open_sessions(calendar.table)
+    last = sessions[max(maturity(sessions, o, h, as_of) for _, o, h in requests)]
+    reader = TargetReader(
+        source, first, last, [s for s, _, _ in requests], as_of, config, realized, universe
     )
-    last_index = max(maturity(sessions, o, h, as_of) for _, o, h in requests)
-    lo = bisect.bisect_left(sessions, first)
-    if lo == 0:
-        raise InputError(f"realized targets: the calendar read has no session before {first}")
-    read = sessions[lo - 1 : last_index + 1]
-    start, end = read[0], read[-1]
-    ids = sorted({int(s) for s, _, _ in requests})
-    meta = source.universe(start, end, ids)
-    rates = source.rates(start, end)
-    lineage = [calendar.lineage, meta.lineage, rates.lineage]
-    position = {d: i for i, d in enumerate(read)}
-    rho = np.full(len(read), np.nan)
-    for d, rf in zip(
-        rates.table["date"].to_pylist(), rates.table["rf_return"].to_pylist(), strict=True
-    ):
-        k = position.get(d)
-        if k is not None and rf is not None:
-            rho[k] = math.log1p(rf)
-    delisted = sorted(
-        int(s)
-        for s, d in zip(
-            meta.table["security_id"].to_pylist(),
-            meta.table["delisted_date"].to_pylist(),
-            strict=True,
-        )
-        if d is not None
-    )
-    delistings: dict[int, Delisting] = {}
-    if delisted:
-        wanted = pa.array(delisted, pa.int64())
-        snaps = source.attribute_snapshots(start, end, delisted)
-        fu = source.delisting_returns(delisted, start, as_of)
-        lineage += [snaps.lineage, fu.lineage]
-        delistings = pending_inputs(
-            meta.table.filter(pc.is_in(meta.table["security_id"], value_set=wanted)),
-            snaps.table,
-            fu.table,
-            universe,
-        )
-    firsts = {
-        int(s): d
-        for s, d in zip(
-            meta.table["security_id"].to_pylist(),
-            meta.table["first_trade_date"].to_pylist(),
-            strict=True,
-        )
-    }
-    inputs: dict[int, TargetInputs] = {}
-    for batch in batches(ids, batch_size):
-        prices = source.prices(start, end, batch)
-        lineage.append(prices.lineage)
-        rows = per_security(
-            prices.table, ("total_return", "sessions_spanned", "close_adj"), position, "prices"
-        )
-        for sid in batch:
-            first_day = firsts.get(sid)
-            first_index = -1 if first_day is None else position.get(first_day, -1)
-            si = session_inputs(sid, len(read), rows.get(sid), None, first_index)
-            inputs[sid] = TargetInputs(
-                security_id=sid,
-                returns=classify(si, rho, realized),
-                has_bar=si.has_bar,
-                delisting=delistings.get(sid),
-            )
-    result = compute_targets(
-        sessions=read, rho=rho, inputs=inputs, requests=requests, as_of=as_of, config=config
-    )
-    result.lineage = lineage
-    return result
+    return reader.targets(requests, batch_size=batch_size)

@@ -57,7 +57,6 @@ from norn.data import READ_BATCH_SIZE
 from norn.errors import InputError, UsageError
 from norn.evaluation import model as M
 from norn.model import ModelVersion, WalkForwardConfig
-from norn.realized import realized_targets
 from norn.run import SourceFactory, fingerprint, release, unique_lineage
 
 #: The report's layout; a change to what it states or how is a new version.
@@ -159,36 +158,19 @@ def report(
         period = [m for m in period if months[0] <= m <= months[1]]
     if not period:
         raise InputError(f"{model.spec}: no origin of the runs given is before {as_of}")
-    by_origin = S.check_whole_months(
-        runs, period, sessions, as_of, model.config.forecast_origin_start
-    )
-    benchmark_of = _benchmarks(model)
-    params = S.fits(runs)
+    S.check_whole_months(runs, period, sessions, as_of, model.config.forecast_origin_start)
+    benchmark_of = S.benchmarks(model)
     losses = M.PeriodLosses(benchmark_of)
     lineage = [calendar.lineage]
-    origins: list[date] = []
+    origins = [o for o in given if o.replace(day=1) in set(period)]
     not_matured = targets_pending = 0
-    for month in period:
-        wanted = {o for o in given if o.replace(day=1) == month}
-        origins.extend(sorted(wanted))
-        group = [r for r in runs if any(r in by_origin[o] for o in wanted)]
-        f = S.vol_forecasts(group, wanted, sessions, as_of, params=params)
-        not_matured += f.not_matured
-        variance, _var = f.tables()
-        if variance.num_rows == 0:
-            continue
-        requests = sorted(
-            {
-                (int(r["security_id"]), r["origin_date"], int(r["horizon_sessions"]))
-                for r in f.variance
-            }
-        )
-        del f
-        targets = realized_targets(src, requests, as_of, batch_size=batch_size)
-        lineage.extend(targets.lineage)
-        targets_pending += targets.pending.num_rows
-        losses.merge(M.period_losses(variance, M.target_lookup(targets), benchmark_of=benchmark_of))
-        del targets, variance
+    asked = {model.spec: S.ModelMonths(runs, period, origins)}
+    for month in S.scored_months(src, asked, sessions, as_of, batch_size):
+        not_matured += month.not_matured
+        targets_pending += sum(t.num_rows for t in month.pending)
+        lineage.extend(month.lineage)
+        for pairs in month.variance.values():
+            losses.merge(M.period_of(pairs, benchmark_of=benchmark_of))
         release()
     if not losses.counts:
         raise InputError(f"nothing has matured as of {as_of} in the runs given")
@@ -208,16 +190,6 @@ def report(
         unique_lineage(lineage),
     )
     return _write(doc, out, dry_run)
-
-
-def _benchmarks(model: ModelVersion) -> dict[str, str]:
-    codes = {s.code for s in model.series}
-    out = {}
-    for s in model.series:
-        bench = L.definition_of(model, s.code).benchmark
-        if bench is not None and bench in codes:
-            out[s.code] = bench
-    return out
 
 
 def _counts(losses: M.PeriodLosses) -> dict[str, dict[str, int]]:

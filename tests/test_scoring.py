@@ -266,31 +266,38 @@ def test_forecasts_from_the_state_and_the_refit_each_row_names(
     phi = fit["alpha"] + fit["beta"]
     v1 = row["sec_vol_garch_t__var_h1"]
     # 63 sessions from 2024-12-02 is past the as-of: not matured, so not read.
-    assert not [r for r in f.variance if r["horizon_sessions"] == 63]
+    assert not [r for r in f.variance.to_pylist() if r["horizon_sessions"] == 63]
     for h in (1, 5, 10, 21):
-        sv = _find(f.variance, series_code="sec_vol_garch_t", security_id=sid, horizon_sessions=h)[
-            "session_variance"
-        ]
+        sv = _find(
+            f.variance.to_pylist(),
+            series_code="sec_vol_garch_t",
+            security_id=sid,
+            horizon_sessions=h,
+        )["session_variance"]
         assert len(sv) == h
         assert sum(sv) == pytest.approx(
             fitted_horizon_variance(v1, phi, fit["omega"], h), rel=1e-12
         )
     # VaR: the fit's quantile; −q σ, a positive loss.
-    var95 = _find(f.var, series_code="sec_vol_garch_t", security_id=sid, tail=0.05)
+    var95 = _find(f.var.to_pylist(), series_code="sec_vol_garch_t", security_id=sid, tail=0.05)
     assert var95["var"] == pytest.approx(-fit["z_q95"] * math.sqrt(v1))
     # EWMA: flat at σ²_{t+1|t}, Normal VaR.
-    ewma = _find(f.variance, series_code="sec_vol_ewma", security_id=sid, horizon_sessions=5)
+    ewma = _find(
+        f.variance.to_pylist(), series_code="sec_vol_ewma", security_id=sid, horizon_sessions=5
+    )
     e1 = row["sec_vol_ewma__var_h1"]
     assert ewma["session_variance"] == [e1] * 5
-    ev = _find(f.var, series_code="sec_vol_ewma", security_id=sid, tail=0.01)
+    ev = _find(f.var.to_pylist(), series_code="sec_vol_ewma", security_id=sid, tail=0.01)
     assert ev["var"] == pytest.approx(2.3263478740408408 * math.sqrt(e1))
     # HAR: its stored V(5) spread evenly; no VaR.
-    har = _find(f.variance, series_code="sec_vol_har_rv", security_id=sid, horizon_sessions=5)
+    har = _find(
+        f.variance.to_pylist(), series_code="sec_vol_har_rv", security_id=sid, horizon_sessions=5
+    )
     assert har["session_variance"] == pytest.approx([row["sec_vol_har_rv__var_h5"] / 5] * 5)
-    assert not [r for r in f.var if r["series_code"] == "sec_vol_har_rv"]
+    assert not [r for r in f.var.to_pylist() if r["series_code"] == "sec_vol_har_rv"]
     assert not [
         r
-        for r in f.variance
+        for r in f.variance.to_pylist()
         if r["series_code"] == "sec_vol_har_rv" and r["horizon_sessions"] == 10
     ]
     # A row served from the EWMA state (no refit): flat, Normal VaR, flagged fallback.
@@ -302,13 +309,18 @@ def test_forecasts_from_the_state_and_the_refit_each_row_names(
     if served:
         s0 = served[0]
         fb = _find(
-            f.variance,
+            f.variance.to_pylist(),
             series_code="sec_vol_garch_t",
             security_id=s0["security_id"],
             horizon_sessions=21,
         )
         assert fb["fallback"] and fb["session_variance"] == [s0["sec_vol_garch_t__var_h1"]] * 21
-        fv = _find(f.var, series_code="sec_vol_garch_t", security_id=s0["security_id"], tail=0.05)
+        fv = _find(
+            f.var.to_pylist(),
+            series_code="sec_vol_garch_t",
+            security_id=s0["security_id"],
+            tail=0.05,
+        )
         assert fv["var"] == pytest.approx(
             1.6448536269514722 * math.sqrt(s0["sec_vol_garch_t__var_h1"])
         )
@@ -317,7 +329,7 @@ def test_forecasts_from_the_state_and_the_refit_each_row_names(
 def test_a_target_not_matured_is_left_and_counted(run: S.ScoredRun, sessions: list[date]) -> None:
     # Origin 2025-01-27: four sessions to the as-of, so 1 matures and 5 does not.
     f = S.vol_forecasts([run], {D(2025, 1, 27)}, sessions, AS_OF)
-    assert {r["horizon_sessions"] for r in f.variance} == {1}
+    assert {r["horizon_sessions"] for r in f.variance.to_pylist()} == {1}
     assert f.not_matured > 0
 
 
