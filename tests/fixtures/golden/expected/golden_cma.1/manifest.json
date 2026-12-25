@@ -1,13 +1,13 @@
 {
   "contract_version": 1,
-  "run_id": "cf7ed541-ea72-5cb8-a727-4319c19e6536",
+  "run_id": "d845af7e-7028-5c9e-a291-73425cce7447",
   "run_type": "backfill",
   "provenance": "backfilled",
   "model": {
     "name": "golden_cma",
     "version": "1",
     "model_family": "cma",
-    "config_hash": "5c87bca70b8a3d60922302568a6e835eb5945374b943ecf73d21c35b2c036f87"
+    "config_hash": "88fa11f3e7fe71586b5f8c7e952ef75d005ce26c82da2651cd1f9910c72f6139"
   },
   "origins": {
     "date_from": "2024-01-31",
@@ -29,8 +29,8 @@
     ]
   },
   "code": {
-    "norn_version": "0.33.0",
-    "norn_git_sha": "efff0648d2a847182981ceeb84b7614426110bd0",
+    "norn_version": "0.39.0",
+    "norn_git_sha": "aff91bfc57f0389c73a049b91cecf61130ac9c20",
     "arch_version": "9.0.0",
     "numpy_version": "2.5.5",
     "scipy_version": "1.18.1"
@@ -39,8 +39,8 @@
     "config": {},
     "config_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
   },
-  "started_at": "2026-12-25T15:40:55Z",
-  "finished_at": "2026-12-25T15:41:13Z",
+  "started_at": "2026-12-25T18:06:07Z",
+  "finished_at": "2026-12-25T18:06:25Z",
   "host": "vm",
   "inputs": [
     {
@@ -593,8 +593,11 @@
         "start_date": "2022-01-01",
         "end_date": "2025-01-31",
         "security_ids": [
+          1041,
           1042,
           1043,
+          1044,
+          1045,
           1046
         ]
       },
@@ -611,8 +614,11 @@
         "start_date": "2022-01-01",
         "end_date": "2025-01-31",
         "security_ids": [
+          1041,
           1042,
           1043,
+          1044,
+          1045,
           1046
         ]
       },
@@ -1055,8 +1061,11 @@
         "start_date": "2024-01-31",
         "end_date": "2025-01-31",
         "security_ids": [
+          1041,
           1042,
           1043,
+          1044,
+          1045,
           1046
         ]
       },
@@ -1087,8 +1096,11 @@
         "start_date": "2021-11-01",
         "end_date": "2025-01-31",
         "security_ids": [
+          1041,
           1042,
           1043,
+          1044,
+          1045,
           1046
         ]
       },
@@ -1105,8 +1117,11 @@
         "start_date": "2021-11-01",
         "end_date": "2025-01-31",
         "security_ids": [
+          1041,
           1042,
           1043,
+          1044,
+          1045,
           1046
         ]
       },
@@ -1123,8 +1138,11 @@
         "start_date": "2021-11-01",
         "end_date": "2025-01-31",
         "security_ids": [
+          1041,
           1042,
           1043,
+          1044,
+          1045,
           1046
         ]
       },
@@ -1133,6 +1151,452 @@
       "read_at": "2025-01-31T23:00:00+00:00",
       "relations": [
         "fixture:attribute_snapshots.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2022-01-01",
+        "end_date": "2025-01-31",
+        "security_ids": [
+          1041,
+          1046
+        ]
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_prices",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:prices.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-01-31",
+        "start_date": "2023-09-02",
+        "end_date": "2024-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2023-12-01",
+        "end_date": "2023-12-31",
+        "as_of": "2024-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-02-29",
+        "start_date": "2023-10-01",
+        "end_date": "2024-02-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-01-01",
+        "end_date": "2024-01-31",
+        "as_of": "2024-02-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-03-28",
+        "start_date": "2023-10-29",
+        "end_date": "2024-03-28"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-02-01",
+        "end_date": "2024-02-29",
+        "as_of": "2024-03-28"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-04-30",
+        "start_date": "2023-12-01",
+        "end_date": "2024-04-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-03-01",
+        "end_date": "2024-03-31",
+        "as_of": "2024-04-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-05-31",
+        "start_date": "2024-01-01",
+        "end_date": "2024-05-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-04-01",
+        "end_date": "2024-04-30",
+        "as_of": "2024-05-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-06-28",
+        "start_date": "2024-01-29",
+        "end_date": "2024-06-28"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-05-01",
+        "end_date": "2024-05-31",
+        "as_of": "2024-06-28"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-07-31",
+        "start_date": "2024-03-02",
+        "end_date": "2024-07-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-06-01",
+        "end_date": "2024-06-30",
+        "as_of": "2024-07-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-08-30",
+        "start_date": "2024-04-01",
+        "end_date": "2024-08-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-07-01",
+        "end_date": "2024-07-31",
+        "as_of": "2024-08-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-09-30",
+        "start_date": "2024-05-02",
+        "end_date": "2024-09-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-07-01",
+        "end_date": "2024-07-31",
+        "as_of": "2024-09-30"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-10-31",
+        "start_date": "2024-06-02",
+        "end_date": "2024-10-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-09-01",
+        "end_date": "2024-09-30",
+        "as_of": "2024-10-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-11-29",
+        "start_date": "2024-07-01",
+        "end_date": "2024-11-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-10-01",
+        "end_date": "2024-10-31",
+        "as_of": "2024-11-29"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2024-12-31",
+        "start_date": "2024-08-02",
+        "end_date": "2024-12-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-11-01",
+        "end_date": "2024-11-30",
+        "as_of": "2024-12-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "codes": [
+          "DFII5",
+          "DFII7",
+          "HQMCB7YR"
+        ],
+        "as_of": "2025-01-31",
+        "start_date": "2024-09-02",
+        "end_date": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_indicator_vintages",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:yield_vintages.parquet"
+      ],
+      "sources": []
+    },
+    {
+      "args": {
+        "start_date": "2024-12-01",
+        "end_date": "2024-12-31",
+        "as_of": "2025-01-31"
+      },
+      "fafnir_version": "fixture",
+      "read": "panel_treasury_rates",
+      "read_at": "2025-01-31T23:00:00+00:00",
+      "relations": [
+        "fixture:treasury_vintages.parquet"
       ],
       "sources": []
     },
@@ -1156,8 +1620,8 @@
     {
       "path": "aggregate_forecast.parquet",
       "dataset": "aggregate_forecast",
-      "sha256": "57558f3c637b56d40bf5914af96db7acef1f0e3ae711fb668acaf12adb0a8622",
-      "row_count": 534,
+      "sha256": "6ba9dc5dd95bf24523cb27ac18d85f234475c854d4d3dc384d7b21e5c67ac4cb",
+      "row_count": 651,
       "year": null,
       "date_from": "2024-01-31",
       "date_to": "2025-01-31",
@@ -1222,8 +1686,8 @@
     {
       "path": "asset_class_covariance.parquet",
       "dataset": "asset_class_covariance",
-      "sha256": "a64cd06fa8e55501a111d04a7bb5e5352dbea4089d154b147ac15c42ce321460",
-      "row_count": 672,
+      "sha256": "7568c1aebb09574f042fb0ea0452ef4bed32be5a1b89a92ed26e4922d2b48b28",
+      "row_count": 1350,
       "year": null,
       "date_from": "2024-01-31",
       "date_to": "2025-01-31",
@@ -1288,8 +1752,8 @@
     {
       "path": "cma.parquet",
       "dataset": "cma",
-      "sha256": "27ab06747820b7473829a6ffaf2fc855e70b058aba81576b178488e92736f4ba",
-      "row_count": 1443,
+      "sha256": "88f889986611d26dfec0b97db3a9120e8cab44ffa1ea1e078c60427be4fb6bdb",
+      "row_count": 2964,
       "year": null,
       "date_from": "2024-01-31",
       "date_to": "2025-01-31",
@@ -1339,8 +1803,8 @@
     {
       "path": "cma_implied.parquet",
       "dataset": "cma_implied",
-      "sha256": "a58c019bd6ae67a47266b7a74b5f6c1296c4bd63d85f744c699a90b15dd8814a",
-      "row_count": 91,
+      "sha256": "1e13df4613774ae55c45e0db793ebb9595a10995086270a17e5c96eb16745b87",
+      "row_count": 130,
       "year": null,
       "date_from": "2024-01-31",
       "date_to": "2025-01-31",
@@ -1395,12 +1859,12 @@
   ],
   "counts": {
     "universe": {
-      "min": 7,
-      "max": 8
+      "min": 10,
+      "max": 11
     },
     "refused": {
       "delisted": 4,
-      "short_history": 300,
+      "short_history": 417,
       "valuation_history_short": 39
     },
     "fallback": {},
@@ -1429,6 +1893,10 @@
     {
       "code": "cma_assumptions",
       "text": "Inflation, real growth and cash's long-run level are the owner's fixed assumptions, not data, until Phase C; every CMA row states them. A Treasury figure is an approximation (static curve); the long horizons and the trailing history are a track record, with no claim of significance."
+    },
+    {
+      "code": "etf_class_cmas",
+      "text": "Foreign equity has no valuation term. US core bonds add a stated share of the high-quality corporate spread to the Treasury curve and take off no default loss. Municipal bonds are a stated ratio of the Treasury curve, before any tax: their income is exempt from federal income tax and is not grossed up. Commodities are cash plus a stated excess. A class with no CMA series has no forward-looking return."
     },
     {
       "code": "aggregate_input_dq",

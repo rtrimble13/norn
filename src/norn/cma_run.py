@@ -21,8 +21,9 @@ that month.
    them yet; the ETFs are read as ``us_vol_v1``'s run reads them. Nothing of the walk is
    written: its rows are the source model's series, not this model's.
 3. **At each origin**: the covariance (§8.7), the long horizons (§8.5), the CMAs
-   (§8.2-§8.4) in their geometric and arithmetic forms with their bands (§8.6), the
-   trailing-history benchmark (§8.9) and the cross-check (§8.8).
+   (§8.2-§8.4, and the ETF classes' of §8.11) in their geometric and arithmetic forms
+   with their bands (§8.6), the trailing-history benchmark (§8.9) and the cross-check
+   (§8.8).
 
 **The datasets** (``norn.artifacts.datasets``): ``cma`` one row per series, class,
 origin, horizon and statistic; ``cma_implied`` one row per class the reference weights
@@ -66,7 +67,7 @@ from norn.artifacts.manifest import (
     provenance,
 )
 from norn.data import Source
-from norn.errors import InputError, OutputInvariantError, UsageError
+from norn.errors import CmaRefusal, InputError, OutputInvariantError, UsageError
 from norn.model import ModelVersion, UsCmaConfig, WalkForwardConfig, resolve_model
 from norn.realized import Returns
 from norn.volatility import longrun as LR
@@ -82,6 +83,11 @@ BUILDING_BLOCK = "ac_cma_building_block"
 BUILDING_BLOCK_EXVAL = "ac_cma_building_block_exval"
 YIELD_ROLLDOWN = "ac_cma_yield_rolldown"
 CASH = "ac_cma_cash"
+PAYOUT_GROWTH = "ac_cma_payout_growth"
+REAL_YIELD = "ac_cma_real_yield"
+CREDIT_SPREAD = "ac_cma_credit_spread"
+YIELD_RATIO = "ac_cma_yield_ratio"
+CASH_EXCESS = "ac_cma_cash_excess"
 VOL_LONG_GJR = "ac_vol_long_gjr_skewt"
 VOL_LONG_SAMPLE = "ac_vol_long_sample"
 AGG_VOL_LONG_GJR = "agg_vol_long_gjr_skewt"
@@ -93,6 +99,11 @@ _CMA_SERIES = {
     ("building_block", "ex_valuation"): BUILDING_BLOCK_EXVAL,
     ("yield_rolldown", "total"): YIELD_ROLLDOWN,
     ("cash", "total"): CASH,
+    ("payout_growth", "ex_valuation"): PAYOUT_GROWTH,
+    ("real_yield", "total"): REAL_YIELD,
+    ("credit_spread", "total"): CREDIT_SPREAD,
+    ("yield_ratio", "total"): YIELD_RATIO,
+    ("cash_excess", "total"): CASH_EXCESS,
 }
 
 LIMIT_ASSUMPTIONS = Limitation(
@@ -101,6 +112,14 @@ LIMIT_ASSUMPTIONS = Limitation(
     "not data, until Phase C; every CMA row states them. A Treasury figure is an "
     "approximation (static curve); the long horizons and the trailing history are a "
     "track record, with no claim of significance.",
+)
+LIMIT_FUND_CMAS = Limitation(
+    "etf_class_cmas",
+    "Foreign equity has no valuation term. US core bonds add a stated share of the "
+    "high-quality corporate spread to the Treasury curve and take off no default loss. "
+    "Municipal bonds are a stated ratio of the Treasury curve, before any tax: their "
+    "income is exempt from federal income tax and is not grossed up. Commodities are cash "
+    "plus a stated excess. A class with no CMA series has no forward-looking return.",
 )
 LIMIT_AGGREGATE_DQ = Limitation(
     "aggregate_input_dq",
@@ -442,6 +461,69 @@ class CmaTables:
     lineage: list[dict[str, Any]]
 
 
+def _fund_figures(
+    t: date,
+    present: Sequence[str],
+    funds: C.FundInputs,
+    curve: C.Curve | None,
+    cash: Mapping[int, C.CmaFigure],
+    s2: Mapping[tuple[str, int], C.LongVolatility],
+    config: UsCmaConfig,
+    out: _Tables,
+) -> list[tuple[C.CmaFigure, C.AssumptionBand | None]]:
+    """The ETF classes' CMAs at ``t`` (§8.11), each present class by the one method the
+    configuration gives it. A figure whose input is missing is refused and counted, one
+    per horizon."""
+    f, base = config.fund_cma, config.cma
+    ny = len(base.cma_horizons)
+    figures: list[tuple[C.CmaFigure, C.AssumptionBand | None]] = []
+    for p in f.payout_growth:
+        if p.class_code not in present:
+            continue
+        payout = funds.payout[(p.class_code, t)]
+        if isinstance(payout, CmaRefusal):
+            out.refuse(payout.value, ny)
+            continue
+        figures += [
+            (x, C.payout_band(p, payout, x.years, base)) for x in C.payout_cma(p, payout, base)
+        ]
+    if f.real_yield is not None and f.real_yield.class_code in present:
+        real = funds.real.get(t)
+        if real is None:
+            out.refuse(CmaRefusal.REAL_YIELD_MISSING.value, ny)
+        else:
+            figures += [(x, None) for x in C.real_yield_cma(f.real_yield, real, base)]
+    if f.credit_spread is not None and f.credit_spread.class_code in present:
+        corporate = funds.corporate.get(t)
+        if corporate is None:
+            out.refuse(CmaRefusal.CORPORATE_YIELD_MISSING.value, ny)
+        else:
+            got = None if curve is None else C.credit_spread_cma(f.credit_spread, curve,
+                                                                 *corporate, base)  # fmt: skip
+            if got is None:
+                out.refuse(CmaRefusal.CURVE_SHORT.value, ny)
+            figures += [(x, None) for x in got or ()]
+    if f.yield_ratio is not None and f.yield_ratio.class_code in present:
+        got = None if curve is None else C.yield_ratio_cma(f.yield_ratio, curve, base)
+        if got is None:
+            out.refuse(CmaRefusal.CURVE_SHORT.value, ny)
+        figures += [(x, None) for x in got or ()]
+    if f.cash_excess is not None and f.cash_excess.class_code in present:
+        code = f.cash_excess.class_code
+        for y in base.cma_horizons:
+            at = cash.get(y)
+            own = s2.get((code, y))
+            of_cash = None if at is None else s2.get((at.class_code, y))
+            if at is None:
+                out.refuse(CmaRefusal.CASH_MISSING.value)
+            elif own is None or of_cash is None:
+                out.refuse(CmaRefusal.NO_VOLATILITY.value)
+            else:
+                x = C.cash_excess_cma(f.cash_excess, at, of_cash.variance, own.variance)
+                figures.append((x, None))
+    return figures
+
+
 def cma_tables(
     source: Source,
     config: UsCmaConfig,
@@ -458,6 +540,7 @@ def cma_tables(
     assert calendar is not None
     sessions = calendar.sessions
     served = walk_proxies(source, classes, origins, config)
+    funds = C.fund_inputs(source, origins, config)
     out = _Tables()
     years_all = config.cma.cma_horizons
     ny = len(years_all)
@@ -535,7 +618,7 @@ def cma_tables(
             for v in vols:
                 s2[(code, v.years)] = v
 
-        # The CMAs (§8.2-§8.4) and their forms and bands (§8.6).
+        # The CMAs (§8.2-§8.4, §8.11) and their forms and bands (§8.6).
         figures: list[tuple[C.CmaFigure, C.AssumptionBand | None]] = []
         for code in present:
             c = by_code[code]
@@ -567,6 +650,8 @@ def cma_tables(
                 figures += [(f, bands[f.years]) for f in eq.full]
                 if eq.refused is not None:
                     out.refuse(eq.refused.value, ny)
+        cash = {f.years: f for f, _ in figures if f.method == "cash"}
+        figures += _fund_figures(t, present, funds, classes.curves.get(t), cash, s2, config, out)
         for f, band in figures:
             vol = s2.get((f.class_code, f.years))
             series = _CMA_SERIES[(f.method, f.variant)]
@@ -600,7 +685,7 @@ def cma_tables(
         for r in rows:
             r["run_id"] = ""
         tables[name] = pa.Table.from_pylist(rows, schema=schema)
-    lineage = [*classes.lineage, *equity.lineage, *served.lineage]
+    lineage = [*classes.lineage, *equity.lineage, *served.lineage, *funds.lineage]
     return CmaTables(tables, out.refused, (min(counts), max(counts)), lineage)
 
 
@@ -735,7 +820,7 @@ def compute(
         fits=counts["fits"],
     )
     limitations = R._limitations(
-        [R.LIMIT_DIAGNOSTICS, LIMIT_ASSUMPTIONS, LIMIT_AGGREGATE_DQ],
+        [R.LIMIT_DIAGNOSTICS, LIMIT_ASSUMPTIONS, LIMIT_FUND_CMAS, LIMIT_AGGREGATE_DQ],
         [] if live else [R.LIMIT_DQ_QUEUE],
     )
     before = R._made_before(out, run_id)

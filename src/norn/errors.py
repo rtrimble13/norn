@@ -259,6 +259,14 @@ class CmaRefusal(StrEnum):
     EARNINGS_NOT_POSITIVE = "earnings_not_positive"  # EY10 at t not positive: no full total
     CAP_COVERAGE = "cap_coverage"  # a block's members with a value hold too little of the cap
     NO_MEMBERS = "no_members"  # the market has no member at the month-end
+    # The ETF classes' CMAs (§8.11):
+    PAYOUT_HISTORY_SHORT = "payout_history_short"  # a fund's payout window is not whole
+    PAYOUT_NEGATIVE = "payout_negative"  # its total returns fall short of its prices
+    REAL_YIELD_MISSING = "real_yield_missing"  # no real curve known at t, or too old
+    CORPORATE_YIELD_MISSING = "corporate_yield_missing"  # no corporate yield, or too old
+    CURVE_SHORT = "curve_short"  # the Treasury curve lacks the figure's maturities
+    NO_VOLATILITY = "no_volatility"  # an arithmetic assumption without its class's s²_Y
+    CASH_MISSING = "cash_missing"  # no cash CMA, or no variance of cash's, to add to
 
 
 class TrailingRefusal(StrEnum):

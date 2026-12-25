@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from datetime import date
+from typing import Any
 
 import pytest
 
@@ -33,8 +34,11 @@ from norn.cma import (
 from norn.errors import CmaRefusal, InputError
 from norn.model import (
     CMA_V1,
+    FUND_CMA_V1,
     US_CMA_CONFIG_V1,
+    PayoutGrowthCma,
     UsCmaConfig,
+    YieldRatioCma,
     cma_config_to_dict,
 )
 
@@ -263,11 +267,27 @@ def test_changing_an_assumption_changes_the_model_hash(field: str, value: object
     assert config_hash(document(changed)) != config_hash(document(US_CMA_CONFIG_V1))
 
 
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"payout_growth": (PayoutGrowthCma("intl_developed", 0.02),)},
+        {"payout_window_months": 60},
+        {"yield_ratio": YieldRatioCma("municipal", 7, 0.80)},
+        {"cash_excess": None},
+    ],
+)
+def test_changing_an_etf_class_assumption_changes_the_model_hash(changed: dict[str, Any]) -> None:
+    fund = dataclasses.replace(FUND_CMA_V1, **changed)
+    config = dataclasses.replace(US_CMA_CONFIG_V1, fund_cma=fund)
+    assert config_hash(document(config)) != config_hash(document(US_CMA_CONFIG_V1))
+
+
 def test_the_same_configuration_hashes_the_same_and_holds_every_section() -> None:
     copy = UsCmaConfig(
         forecast_origin_start=US_CMA_CONFIG_V1.forecast_origin_start,
         history_start=US_CMA_CONFIG_V1.history_start,
         cma=dataclasses.replace(CMA_V1),
+        fund_cma=dataclasses.replace(FUND_CMA_V1),
         asset_classes=US_CMA_CONFIG_V1.asset_classes,
         covariance=US_CMA_CONFIG_V1.covariance,
         long_volatility=US_CMA_CONFIG_V1.long_volatility,
@@ -276,8 +296,8 @@ def test_the_same_configuration_hashes_the_same_and_holds_every_section() -> Non
     assert config_hash(document(copy)) == config_hash(document(US_CMA_CONFIG_V1))
     plain = cma_config_to_dict(US_CMA_CONFIG_V1)
     assert set(plain) == {
-        "forecast_origin_start", "history_start", "cma", "asset_classes", "covariance",
-        "long_volatility", "reverse_optimization",
+        "forecast_origin_start", "history_start", "cma", "fund_cma", "asset_classes",
+        "covariance", "long_volatility", "reverse_optimization",
     }  # fmt: skip
     assert plain["cma"]["cma_inflation"] == 0.025
 

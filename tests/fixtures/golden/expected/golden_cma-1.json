@@ -52,9 +52,17 @@
           "ticker": "INTL"
         },
         {
-          "code": "ig_credit",
+          "code": "emerging",
           "maturity_years": null,
-          "name": "US investment-grade credit",
+          "name": "Emerging equity",
+          "proxy": "etf",
+          "security_id": 1041,
+          "ticker": "PAYS"
+        },
+        {
+          "code": "us_core_bonds",
+          "maturity_years": null,
+          "name": "US core bonds",
           "proxy": "etf",
           "security_id": 1042,
           "ticker": "BOND"
@@ -66,6 +74,22 @@
           "proxy": "etf",
           "security_id": 1043,
           "ticker": "SHUT"
+        },
+        {
+          "code": "tips",
+          "maturity_years": null,
+          "name": "US TIPS",
+          "proxy": "etf",
+          "security_id": 1045,
+          "ticker": "CONV"
+        },
+        {
+          "code": "commodities",
+          "maturity_years": null,
+          "name": "Commodities",
+          "proxy": "etf",
+          "security_id": 1044,
+          "ticker": "NAVF"
         }
       ],
       "curve_max_age_days": 7
@@ -101,6 +125,46 @@
       "psd_tol": 1e-12
     },
     "forecast_origin_start": "2024-01-02",
+    "fund_cma": {
+      "cash_excess": {
+        "class_code": "commodities",
+        "excess_return": 0.0
+      },
+      "credit_spread": {
+        "class_code": "us_core_bonds",
+        "corporate_series": "HQMCB7YR",
+        "maturity_years": 7,
+        "max_age_days": 120,
+        "spread_share": 0.5
+      },
+      "payout_growth": [
+        {
+          "class_code": "intl_developed",
+          "real_growth": 0.015
+        },
+        {
+          "class_code": "emerging",
+          "real_growth": 0.02
+        }
+      ],
+      "payout_window_months": 24,
+      "real_yield": {
+        "class_code": "tips",
+        "maturity_years": 7,
+        "max_age_days": 14,
+        "series": [
+          [
+            "DFII5",
+            60
+          ],
+          [
+            "DFII7",
+            84
+          ]
+        ]
+      },
+      "yield_ratio": null
+    },
     "history_start": "2022-03-01",
     "long_volatility": {
       "source_model": "us_vol_v1@1",
@@ -127,20 +191,32 @@
         ],
         [
           "intl_developed",
-          0.2
+          0.15
         ],
         [
-          "ig_credit",
-          0.1
+          "emerging",
+          0.05
+        ],
+        [
+          "us_core_bonds",
+          0.0
         ],
         [
           "reits",
+          0.05
+        ],
+        [
+          "tips",
+          0.05
+        ],
+        [
+          "commodities",
           0.05
         ]
       ]
     }
   },
-  "config_hash": "5c87bca70b8a3d60922302568a6e835eb5945374b943ecf73d21c35b2c036f87",
+  "config_hash": "88fa11f3e7fe71586b5f8c7e952ef75d005ce26c82da2651cd1f9910c72f6139",
   "model_family": "cma",
   "model_file_version": 1,
   "name": "golden_cma",
@@ -209,6 +285,36 @@
       "code": "ac_ro_implied",
       "definition_version": "1",
       "position": 10,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_cma_payout_growth",
+      "definition_version": "1",
+      "position": 11,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_cma_real_yield",
+      "definition_version": "1",
+      "position": 12,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_cma_credit_spread",
+      "definition_version": "1",
+      "position": 13,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_cma_yield_ratio",
+      "definition_version": "1",
+      "position": 14,
+      "role": "challenger"
+    },
+    {
+      "code": "ac_cma_cash_excess",
+      "definition_version": "1",
+      "position": 15,
       "role": "challenger"
     }
   ],

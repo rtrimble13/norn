@@ -7,8 +7,8 @@ block (which the run manifest records) and any supporting tables.
 
 Two sources implement :class:`Source`:
 
-- :class:`DukSource` calls fafnir's reads (``duk.datasource.panels``, ``.db`` and
-  ``.factors``) over a database connection on the host. duk ships inside the
+- :class:`DukSource` calls fafnir's reads (``duk.datasource.panels``, ``.db``,
+  ``.factors`` and ``.macro``) over a database connection on the host. duk ships inside the
   ``fafnir`` distribution, which norn does not declare as a dependency: it is
   installed beside norn on the host. :data:`MIN_FAFNIR` is the oldest release with
   every read norn makes; an older one is refused (exit 3).
@@ -25,7 +25,9 @@ What duk does not serve is refused, never imitated (CLAUDE.md, invariant 4). Eve
 read norn makes is now a duk read with its own lineage block: the bulk read of DQ
 flags on bars (``panel_dq_flags``, fafnir ADR 0042 §1, fafnir#395, 3.46.0), the
 curve as known at a date (``panel_treasury_rates``) and the calendar
-(``panel_calendar``, both fafnir#396, 3.41.0).
+(``panel_calendar``, both fafnir#396, 3.41.0). The yields the ETF classes' CMAs take
+(methodology §8.11) are series of fafnir's indicator registry, read by vintage
+(``panel_indicator_vintages``, fafnir ADR 0032).
 """
 
 from __future__ import annotations
@@ -79,6 +81,7 @@ CONTRACT: dict[str, dict[str, pa.DataType]] = {
         "close_raw": pa.float64(),
         "close_adj": pa.float64(),
         "volume": pa.int64(),
+        "volume_factor": pa.float64(),
         "total_return": pa.float64(),
         "prev_trade_date": pa.date32(),
         "sessions_spanned": pa.int32(),
@@ -141,6 +144,14 @@ CONTRACT: dict[str, dict[str, pa.DataType]] = {
         "series_code": pa.string(),
         "value": pa.float64(),
         "vintage_date": pa.date32(),
+    },
+    "yields": {
+        "code": pa.string(),
+        "obs_date": pa.date32(),
+        "period_end": pa.date32(),
+        "realtime_start": pa.date32(),
+        "value": pa.float64(),
+        "available_on": pa.date32(),
     },
     "statements": {
         "security_id": pa.int64(),
@@ -256,6 +267,7 @@ READS: tuple[ReadSpec, ...] = (
     ReadSpec("rates", "panel_rates", ("date", "vintage_date")),
     ReadSpec("calendar", "panel_calendar", ("date",)),
     ReadSpec("treasury_curve", "panel_treasury_rates", ("date", "vintage_date")),
+    ReadSpec("yields", "panel_indicator_vintages", ("available_on",)),
     ReadSpec("statements", "panel_statements", ("known_from",)),
     ReadSpec("dq_flags", "panel_dq_flags", ("trade_date", "detected_at", "resolved_at")),
     ReadSpec("delisting_returns", "factor_specific", ("date",)),
@@ -301,6 +313,8 @@ class Source(Protocol):
     def calendar(self, start: date, end: date) -> Read: ...
 
     def treasury_curve(self, start: date, end: date, as_of: date) -> Read: ...
+
+    def yields(self, codes: Sequence[str], start: date, end: date, as_of: date) -> Read: ...
 
     def statements(
         self,
@@ -390,7 +404,7 @@ class DukSource:
     def __init__(self, dsn: str) -> None:
         try:
             import fafnir
-            from duk.datasource import factors, panels
+            from duk.datasource import factors, macro, panels
         except ImportError as exc:
             raise InputError(
                 "duk is not installed: install the fafnir distribution "
@@ -405,6 +419,7 @@ class DukSource:
         self._fafnir_version = str(fafnir.__version__)
         self._panels = panels
         self._factors = factors
+        self._macro = macro
         self._dsn = dsn
 
     def _call(self, read: str, fn: Callable[..., Any], **kwargs: Any) -> Any:
@@ -489,6 +504,20 @@ class DukSource:
             start_date=start,
             end_date=end,
             as_of=as_of,
+        )
+
+    def yields(self, codes: Sequence[str], start: date, end: date, as_of: date) -> Read:
+        """Every vintage of the yield series ``codes`` (FRED's codes, in fafnir's
+        indicator registry) observed from ``start`` to ``end`` and available **before**
+        ``as_of`` (fafnir ADR 0032). A code the registry does not hold is refused."""
+        _range(start, end, "yields")
+        return self._panel(
+            "yields",
+            self._macro.panel_indicator_vintages,
+            codes=sorted(set(codes)),
+            as_of=as_of,
+            start_date=start,
+            end_date=end,
         )
 
     def statements(
@@ -619,6 +648,7 @@ FIXTURE_FILES: dict[str, str] = {
     "rates": "rates",
     "calendar": "calendar",
     "treasury_curve": "treasury_vintages",
+    "yields": "yield_vintages",
     "statements": "statements",
     "splits": "splits",
     "dq_flags": "dq_flags",
@@ -796,6 +826,22 @@ class FixtureSource:
         args = {"start_date": start.isoformat(), "end_date": end.isoformat()}
         args["as_of"] = as_of.isoformat()
         return Read(table, self._lineage("treasury_curve", "panel_treasury_rates", args))
+
+    def yields(self, codes: Sequence[str], start: date, end: date, as_of: date) -> Read:
+        """The vintages of ``codes`` in the observation range available before ``as_of``,
+        as fafnir's ``panel_indicator_vintages`` serves them; a code the file does not
+        hold is refused, as an unregistered one is."""
+        _range(start, end, "yields")
+        t = self.table("yields")
+        wanted = sorted(set(codes))
+        unknown = sorted(set(wanted) - set(t["code"].to_pylist()))
+        if unknown:
+            raise InputError(f"fixture read yields has no series {unknown}", read="yields")
+        mask = pc.and_(_between(t["obs_date"], start, end), pc.less(t["available_on"], _day(as_of)))
+        table = t.filter(pc.and_(mask, pc.is_in(t["code"], value_set=pa.array(wanted))))
+        args: dict[str, Any] = {"codes": wanted, "as_of": as_of.isoformat()}
+        args |= {"start_date": start.isoformat(), "end_date": end.isoformat()}
+        return Read(table, self._lineage("yields", "panel_indicator_vintages", args))
 
     def statements(
         self,

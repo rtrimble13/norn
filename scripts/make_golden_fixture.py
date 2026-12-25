@@ -91,6 +91,13 @@ of the factor returns' products at 126. 1010's specific risk is flagged structur
 (a short history), 1021 leaves fu's coverage on 2024-12-16, a row with ``covered`` false
 and no risk, and 1006's rows end with its last bar.
 
+**The real and corporate yields** (methodology §8.11), as fafnir's indicator registry
+serves them: ``DFII5`` and ``DFII7`` every weekday, published the next day, and
+``HQMCB7YR`` once a month, published on the 10th of the next. Drawn from a stream of
+their own (``[SEED, YIELD_STREAM]``). ``DFII7`` of 2024-05-28 is revised on 2024-05-30,
+and the corporate yield of 2024-08 is late: published on 2024-12-20. They are not in the
+seed: fafnir's own tests hold the indicator reads.
+
 What the seed does not hold: a factor run artifact made by fu itself (the test strategy
 asks for one). The four ``factor_*`` files are in the columns of ``duk``'s reads, enough
 for norn; the artifact needs fu run on the fixture and is open.
@@ -131,6 +138,8 @@ READ_AT = "2025-01-31T23:00:00+00:00"
 #: The fu run the factor files name (synthetic).
 FU_RUN_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, "norn:golden-fixture:fu-run"))
 FU_STREAM = 2026
+#: The yields' stream: beside the others, so nothing drawn before them moves.
+YIELD_STREAM = 811
 FU_FIRST, FU_LAST = date(2024, 5, 1), date(2025, 1, 30)
 FU_COVARIANCE_FIRST = date(2024, 6, 3)
 FU_EXIT = (1021, date(2024, 12, 16))
@@ -705,6 +714,14 @@ SCHEMAS: dict[str, list[tuple[str, pa.DataType]]] = {
         ("rf_return", pa.float64()),
     ],
     "calendar": [("date", pa.date32()), ("is_open", pa.bool_()), ("session_note", pa.string())],
+    "yield_vintages": [
+        ("code", pa.string()),
+        ("obs_date", pa.date32()),
+        ("period_end", pa.date32()),
+        ("realtime_start", pa.date32()),
+        ("value", pa.float64()),
+        ("available_on", pa.date32()),
+    ],
     "treasury_vintages": [
         ("date", pa.date32()),
         ("tenor", pa.string()),
@@ -850,6 +867,7 @@ DUK_READS = {
     "rates": "panel_rates",
     "calendar": "panel_calendar",
     "treasury_vintages": "panel_treasury_rates",
+    "yield_vintages": "panel_indicator_vintages",
     "statements": "panel_statements",
     "splits": "panel_statements",
     "dq_flags": "panel_dq_flags",
@@ -888,6 +906,39 @@ def write_read(out: Path, name: str, rows: list[dict[str, Any]]) -> None:
 
 def at(day: date, hour: int = 23) -> datetime:
     return datetime(day.year, day.month, day.day, hour, 0, tzinfo=UTC)
+
+
+def yield_vintages(days: list[date]) -> list[dict[str, Any]]:
+    """DFII5 and DFII7 on ``days`` and HQMCB7YR of every month they span, by vintage."""
+    rng = np.random.default_rng([SEED, YIELD_STREAM])
+
+    def row(code: str, day: date, end: date, value: float, published: date) -> dict[str, Any]:
+        return {
+            "code": code,
+            "obs_date": day,
+            "period_end": end,
+            "realtime_start": published,
+            "value": round(value, 2),
+            "available_on": published,
+        }
+
+    rows = []
+    level = 1.6
+    for d in days:
+        level += float(rng.normal(0.0, 0.03)) + 0.01 * (1.9 - level)
+        for code, spread in (("DFII5", 0.0), ("DFII7", 0.08)):
+            value = level + spread + float(rng.normal(0.0, 0.01))
+            rows.append(row(code, d, d, value, d + timedelta(days=1)))
+            if code == "DFII7" and d == date(2024, 5, 28):  # a revised vintage
+                rows.append(row(code, d, d, value + 0.05, date(2024, 5, 30)))
+    for first in sorted({d.replace(day=1) for d in days}):
+        after = (first + timedelta(days=31)).replace(day=1)
+        published = after + timedelta(days=9)
+        if first == date(2024, 8, 1):  # a late month
+            published = date(2024, 12, 20)
+        value = 4.9 + float(rng.normal(0.0, 0.15))
+        rows.append(row("HQMCB7YR", first, after - timedelta(days=1), value, published))
+    return sorted(rows, key=lambda r: (r["code"], r["obs_date"], r["realtime_start"]))
 
 
 def fu_run(
@@ -1290,6 +1341,7 @@ def generate(out: Path) -> None:
     write_read(out, "rates", rate_rows)
     write_read(out, "calendar", calendar_rows)
     write_read(out, "treasury_vintages", curve_rows)
+    write_read(out, "yield_vintages", yield_vintages([d for d in obs_days if d >= FIRST]))
     write_read(out, "statements", statement_rows)
     write_read(out, "splits", split_rows)
     write_read(out, "dq_flags", flags)
@@ -1383,6 +1435,7 @@ them, filtering as duk's read filters the warehouse.
 | `rates.parquet` | `panel_rates` | DTB3, every session {FIRST} to {LAST} |
 | `calendar.parquet` | `panel_calendar` (exchange `NYSE`) | open sessions only, as fafnir's seed writes them |
 | `treasury_vintages.parquet` | `panel_treasury_rates` | every vintage of six DGS tenors; a read as of a date is taken from it |
+| `yield_vintages.parquet` | `panel_indicator_vintages` | every vintage of `DFII5`, `DFII7` and `HQMCB7YR`; a read as of a date keeps those available before it |
 | `statements.parquet`, `splits.parquet` | `panel_statements` and its `splits` extra | |
 | `dq_flags.parquet` | `panel_dq_flags` | every flag, any severity; the read keeps error level |
 | `factor_specific.parquet` | `factor_specific` | the synthetic fu run's specific returns and risk, and 1005's last five rows with fu's imputed return |

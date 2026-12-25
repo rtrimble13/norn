@@ -86,6 +86,7 @@ CONSUMED = frozenset(
         "calendar",
         "dq_flags",
         "treasury_curve",
+        "yields",
         "statements",
         "factor_models",
         "factor_risk",
@@ -157,6 +158,12 @@ HELD: dict[str, dict[str, str]] = {
         "tenor": "identity",
         "tenor_months": "identity",
         "series_code": "identity",
+    },
+    "yields": {
+        "code": "identity",
+        "obs_date": "the day the value describes, before the day it is available",
+        "period_end": "the end of the period the value describes, which the publisher fixes",
+        "realtime_start": "the vintage's own date, on or before the day it is available",
     },
     "statements": {
         "security_id": "identity",

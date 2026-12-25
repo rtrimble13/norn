@@ -7,6 +7,26 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-25
+
+- Expected returns for the classes held through an ETF, on the class list the owner agreed
+  on 2026-12-25 (norn#95; methodology §8.11; ADR 0004's amendment of 2026-12-25). All in
+  `us_cma_v1@1`, a draft, whose hash moves.
+  - Two classes join: `us_core_bonds` (AGG) and `municipal` (MUB), with no reference
+    weight, so the confirmed weights stand.
+  - Five series, each a challenger to the trailing history: `ac_cma_payout_growth`
+    (international developed and emerging equity), `ac_cma_real_yield` (TIPS),
+    `ac_cma_credit_spread` (US core bonds), `ac_cma_yield_ratio` (municipal bonds, before
+    tax) and `ac_cma_cash_excess` (commodities).
+  - Four stated numbers are proposed, for the owner to confirm before publication: real
+    growth per share, the core spread share, the municipal ratio, the commodity excess.
+  - Investment-grade credit, high yield and REITs still have no expected return.
+- The data layer reads `panel_indicator_vintages` through `duk`, and `volume_factor` from
+  `panel_prices`. **A CMA run now needs `DFII5`, `DFII7` and `HQMCB7YR` in fafnir's indicator
+  registry, loaded with their vintages**; without them it refuses (exit 3).
+- The golden fixture holds a synthetic real curve and corporate yield, and its CMA model
+  the new classes.
+
 ## [0.38.0] - 2026-12-25
 
 - fu's one-day risk forecasts scored (roadmap milestone VM-A8, issue A8-6, norn#88, last

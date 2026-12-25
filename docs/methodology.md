@@ -124,10 +124,11 @@ lineage block, copied into the manifest.
 
 | Read | What norn takes | Notes |
 |---|---|---|
-| `panel_prices` | `total_return`, `prev_trade_date`, `sessions_spanned`, `close_raw`, `close_adj`, `volume`, `market_cap`, `mcap_known_from` | the one definition of return; market cap point in time |
+| `panel_prices` | `total_return`, `prev_trade_date`, `sessions_spanned`, `close_raw`, `close_adj`, `volume`, `volume_factor`, `market_cap`, `mcap_known_from` | the one definition of return; market cap point in time |
 | `panel_bars` (new, VM-A3, fafnir ADR 0041) | adjusted O, H, L, C on today's factors, `ohlc_degenerate` | for the range estimators and HAR's realized measure |
 | `panel_rates` | `rf_return`, `rate_pct`, `vintage_date`, `days` | DTB3 per session, published before the session |
 | `panel_treasury_rates` (`duk yc --as-of`) | DGS1MO–DGS30, each at its latest vintage on or before the origin | its lineage block added in fafnir 3.41.0 (fafnir#396); read since norn 0.23.0 |
+| `panel_indicator_vintages` | DFII5, DFII7 and HQMCB7YR, every vintage available before the origin | the ETF classes' CMAs (§8.11); the series must be in fafnir's indicator registry and loaded, else the read is refused |
 | `panel_universe` | first and last trade dates, delisting date, reason and event date, share-class role, the `*_current` attributes | lifecycle events carry their dates |
 | `panel_attribute_snapshots` | instrument attributes point in time, from fafnir ADR 0030's first snapshot (2026) | before it, `*_current` (§11.4) |
 | `panel_statements` | the SF1 items of §8.2, every version with `known_from`, `known_to` | joined as of each origin in memory |
@@ -870,20 +871,25 @@ assumptions, the classes absent at the origin, and each figure's components.
 | US equity | the input market aggregate (§4.3) | building blocks (§8.2) |
 | US Treasuries, short / intermediate / long | constant-maturity buckets at `treasury_key_maturities` 2, 5 and 20 years, from the curve | yield and roll-down (§8.3) |
 | Cash | DTB3 | path to a long-run level (§8.4) |
-| International developed, emerging, investment-grade credit, high yield, TIPS, REITs, commodities | one ETF each (candidates: EFA, EEM, LQD, HYG, TIP, IYR, DBC), `security_id` and first bar confirmed through `duk` at VM-A5 | **none**: fafnir holds no yields, spreads or foreign fundamentals for them |
+| International developed, emerging | one ETF each: EFA, EEM | the fund's payout yield, a stated growth per share and inflation (§8.11) |
+| US core bonds, TIPS, US municipal bonds | one ETF each: AGG, TIP, MUB | the Treasury curve with a corporate spread; the real curve; a ratio of the Treasury curve, before tax (§8.11) |
+| Commodities | one ETF: DBC | cash plus a stated excess (§8.11) |
+| Investment-grade credit, high yield, REITs | one ETF each: LQD, HYG, IYR | **none**: outside the class list the owner agreed on 2026-12-25 |
 
 The long bucket uses DGS20, not DGS30, because FRED's 30-year series has no values from
 February 2002 to February 2006; VM-A5 confirms DGS20 is continuous from 1999 through `duk
 yc`. Nothing is spliced: a class enters on its proxy's first bar plus warm-up and is
-absent before. The ETF-proxied classes carry volatility, covariance and the
-reverse-optimization implied return (§8.8), labelled as implied, never as a CMA.
+absent before. Every ETF class carries volatility, covariance and, where the reference
+weights give it one, the reverse-optimization implied return (§8.8), labelled as implied,
+never as a CMA. Investment-grade credit, high yield and REITs carry nothing else.
 
 *Made exact at A5-2 (norn#20):*
 
 - **The ETFs** are §8.1's candidates, confirmed through `duk` on 2026-12-13, by
   `security_id` and first bar: EFA 15973 (2001-08-17), EEM 16016 (2003-04-14), LQD 16013
   (2002-07-30), HYG 16052 (2007-04-11), TIP 16068 (2003-12-05), IYR 16231 (2000-06-19),
-  DBC 16418 (2006-02-03). An ETF class is **present** from `class_warmup_sessions` (504)
+  DBC 16418 (2006-02-03); and, with the class list of 2026-12-25, AGG 15941 (2003-09-29)
+  and MUB 15994 (2007-09-10). An ETF class is **present** from `class_warmup_sessions` (504)
   sessions after its proxy's first bar, the model's two years of warm-up (ADR 0004
   decision 10) and the history its GARCH volatility needs (§8.5), until its delisting is
   known (§4.3); before, it is absent (`not_listed`, `warm_up`), after it `delisted`.
@@ -1194,6 +1200,69 @@ class present at t has one, the ETF classes included, which have no other CMA in
   blocks counts both totals), a class absent at t once per origin, a covariance or
   cross-check refusal once per origin, an excluded class once per origin. `universe`
   is the classes present per origin.
+
+### 8.11 The classes held through an ETF
+
+*Added on 2026-12-25 (norn#95), when the owner agreed the class list and asked that the
+CMAs reflect it. The classes are the owner's; the four stated numbers marked "proposed" in
+Appendix A are not confirmed yet, and `us_cma_v1@1` is not published before they are.*
+
+Each class takes one method, its own series, so a reader sees what a figure rests on. All
+are annualized log returns μ_Y (§2.7), the same at every horizon but commodities', with
+the class's own s²_Y (§8.5) for A_Y, s_Y and the outcome bands (§8.6). A fund's
+distribution yield is **not** used for a bond class: it lags the market's by years, since
+it pays the coupons of bonds bought before (on 2026-12-24 IEI's was about a point under
+the 5-year Treasury's yield).
+
+- **International developed and emerging equity** (`ac_cma_payout_growth`): μ_Y = ln(1 +
+  PY_t) + ln(1 + g) + ln(1 + π).
+  - PY_t is the proxy's payouts over the `payout_window_months` (36) calendar months to t,
+    per year, over its raw close at t. Three years, because these funds pay twice a year
+    or less, unevenly. A session's payout is read from the total return: P_{s−1} − P_s/(1 +
+    R_s), in the terms of one of t's shares, which inverts fafnir's R_s = P_s/(P_{s−1} −
+    D_s) − 1 exactly. The window must be led by a bar and hold every return, else
+    `payout_history_short`; a negative total is refused (`payout_negative`): the returns and
+    the prices disagree.
+  - g is real growth **per share**, `cma_payout_real_growth`: 0.015 developed, 0.020
+    emerging, the figures AQR uses for payout-based equity assumptions. It is not
+    `cma_real_growth`, aggregate growth, which §8.2 pairs with a net buyback yield.
+  - There is **no valuation term**: fafnir holds no foreign earnings. The figure's
+    variant is `ex_valuation`, and it compares with US equity's ex-valuation total, not its
+    full one. PY is after the fund's costs and withholding tax. Currency is not forecast:
+    the figure is a US-dollar one only if exchange rates offset inflation differences.
+  - Its band (§8.6) is the corners of π ± b and g ± b, valuation `none`.
+- **TIPS** (`ac_cma_real_yield`): §8.3's y_cc + RD_M at M = 7 on the real par curve, plus
+  ln(1 + π). The curve is DFII5 and DFII7, y_6 linear between them, on the latest day known
+  at t with both, at most `real_yield_max_age_days` (14) old, else `real_yield_missing`.
+- **US core bonds** (`ac_cma_credit_spread`): §8.3 at M = 7 on the Treasury par curve as
+  known at t, y_7 and y_6 each raised by w · (y^corp − ȳ_7). y^corp is HQMCB7YR, the US
+  Treasury's 7-year high-quality corporate yield, of its latest month known at t; ȳ_7 the
+  mean 7-year Treasury yield **over that same month**, because the corporate figure is a
+  monthly average; w = `core_spread_share` = 0.50, for a class about half in Treasuries
+  and half in corporate and agency mortgage bonds, whose spreads are of the same order. An
+  approximation, more than §8.3's: the corporate figure is a spot rate, agency spreads are
+  not observed, prepayment and default losses are not taken off. The month must end at
+  most `corporate_yield_max_age_days` (120) before t, else `corporate_yield_missing`.
+- **US municipal bonds** (`ac_cma_yield_ratio`): §8.3 at M = 7 on the Treasury par curve
+  times `municipal_yield_ratio` = 0.75. **The figure is before any tax and is the
+  tax-exempt yield itself**: it is not grossed up to a taxable equivalent, so for a
+  taxable account it compares with core bonds' return *after* tax. The ratio is stated
+  because no free point-in-time municipal yield exists; it was about 0.68 at five years
+  and 0.71 at ten in December 2026, 0.72 to 0.79 on average over ten years, and 0.80 to
+  0.85 over the longer run.
+- **Commodities** (`ac_cma_cash_excess`): 1 + A_Y = (1 + A_cash,Y)(1 + x), x =
+  `commodity_excess_return` = 0. The assumption is on the **arithmetic** return: collateral
+  earns the bill rate and the futures nothing expected beyond it. So μ_Y = μ_cash,Y +
+  s²_cash,Y/2 + ln(1 + x) − s²_Y/2, and G_Y is under cash's by about half the variance.
+  Without s²_Y or s²_cash,Y it is refused (`no_volatility`), without a cash CMA
+  `cash_missing`. The proxy's fee is not taken off.
+
+*What is known at t.* DFII5, DFII7 and HQMCB7YR are series of fafnir's indicator registry,
+read by vintage as of t (`panel_indicator_vintages`): an observation is taken at its latest
+vintage available **before** t, a day stricter than the Treasury curve's rule (§8.1). A core
+or municipal figure whose Treasury curve lacks y_7 or y_6 is refused (`curve_short`). Every
+refusal is counted per horizon. `ro_reference_weights` gives core and municipal bonds zero:
+the Treasuries and credit in it are what core bonds hold.
 
 ## 9. Scoring and evaluation
 
@@ -1683,13 +1752,18 @@ condition on survival through their window (§7.2); in the building blocks,
 misses stock-financed dilution and may include preferred (confirmed at VM-A5), non-USD
 reporters are excluded, and the valuation term starts about 2014 with a long-run level
 from a short post-1999, nominal history (§8.2); Treasuries assume a static curve, no
-convexity and constant-maturity par yields, with a 20-year long bucket (§8.3); variance
+convexity and constant-maturity par yields, with a 20-year long bucket (§8.3); foreign
+equity has no valuation term and no currency forecast, core bonds' spread is a stated
+share of a corporate one with no loss taken off, municipal bonds are a stated ratio of
+Treasuries before tax, commodities a stated excess over cash, and investment-grade
+credit, high yield and REITs have no CMA (§8.11); variance
 targets with gaps below 90% coverage are refused, slightly under-representing halted
 securities, counted (§9.1).
 
 ## 15. References
 
 - Acerbi, C. and Székely, B. (2014). Backtesting expected shortfall. *Risk*, December.
+- AQR Capital Management. Capital market assumptions for major asset classes (annual). *Alternative Thinking*.
 - Berkowitz, J. (2001). Testing density forecasts, with applications to risk management. *Journal of Business & Economic Statistics* 19(4), 465–474.
 - Black, F. and Litterman, R. (1992). Global portfolio optimization. *Financial Analysts Journal* 48(5), 28–43.
 - Bollerslev, T. (1986). Generalized autoregressive conditional heteroskedasticity. *Journal of Econometrics* 31(3), 307–327.
@@ -1834,8 +1908,17 @@ at VM-A5, were confirmed by 2026-12-15.
 | `cov_min_months` | 60 | cma | §8.7 | the brief's minimum; fewer is excluded and disclosed |
 | `cov_ewma_lambda` | 0.97 monthly | cma | §8.7 | RiskMetrics monthly; half-life about 23 months |
 | `psd_tol` | 10⁻¹² relative | cma | §8.7 | float64 noise, not a repair |
+| `cma_payout_real_growth` | developed 0.015, emerging 0.020 | cma | §8.11 | **proposed**: AQR's payout-based assumptions, per share; for the owner to confirm |
+| `payout_window_months` | 36 | cma | §8.11 | funds pay twice a year or less, unevenly |
+| `real_yield_series` | DFII5 (60 months), DFII7 (84), M = 7 | cma | §8.11 | the constant-maturity real yields around the proxy's maturity |
+| `real_yield_max_age_days` | 14 calendar days | cma | §8.11 | a real curve older than two weeks is stale |
+| `corporate_yield_series` | HQMCB7YR, M = 7 | cma | §8.11 | the US Treasury's corporate yield, public domain, by vintage |
+| `core_spread_share` | 0.50 | cma | §8.11 | **proposed**: about half the class is not Treasuries; for the owner to confirm |
+| `corporate_yield_max_age_days` | 120 calendar days | cma | §8.11 | its longest publication lag was 80 days from the month's start |
+| `municipal_yield_ratio` | 0.75, M = 7 | cma | §8.11 | **proposed**: near the ten-year average; for the owner to confirm |
+| `commodity_excess_return` | 0 | cma | §8.11 | **proposed**: collateral earns the bill rate, futures nothing more; for the owner to confirm |
 | `ro_delta` | 2.5 | cma | §8.8 | He and Litterman's value; confirmed by the owner, 2026-12-15 |
-| `ro_reference_weights` | US equity 0.40, intl developed 0.15, emerging 0.05, Treasuries 0.05 / 0.10 / 0.05 (short / intermediate / long), IG credit 0.10, high yield 0.03, TIPS 0.03, REITs 0.02, commodities 0.02 | cma | §8.8 | fafnir has no class market caps; confirmed by the owner, 2026-12-15 |
+| `ro_reference_weights` | US equity 0.40, intl developed 0.15, emerging 0.05, Treasuries 0.05 / 0.10 / 0.05 (short / intermediate / long), IG credit 0.10, high yield 0.03, TIPS 0.03, REITs 0.02, commodities 0.02; US core and municipal bonds 0 (added 2026-12-25) | cma | §8.8 | fafnir has no class market caps; confirmed by the owner, 2026-12-15 |
 | `target_min_coverage` | 0.90 | def | §9.1 | a variance target mostly missing is refused |
 | `es_sim_draws` | 10,000, seed recorded | eval | §9.4 | Z2 p-values |
 | `lb_lags` | 10, 22 | eval | §10 | two weeks and a month |

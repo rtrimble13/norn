@@ -53,8 +53,9 @@ def _curve(*tenors: tuple[int, float], observed: date = ME - timedelta(days=1)) 
 
 
 def test_the_classes_are_adr_0004s_with_the_etfs_confirmed_through_duk() -> None:
-    """§8.1: equity, three Treasury buckets at 2, 5 and 20 years, cash, and seven ETF
-    classes by security_id, confirmed on 2026-12-13. Warm-up 504 sessions (two years)."""
+    """§8.1: equity, three Treasury buckets at 2, 5 and 20 years, cash, and nine ETF
+    classes by security_id, confirmed on 2026-12-13 (AGG and MUB on
+    2026-12-25). Warm-up 504 sessions (two years)."""
     by_code = {c.code: c for c in CFG.classes}
     assert by_code["us_equity"].proxy == "market_aggregate"
     assert by_code["cash"].proxy == "dtb3"
@@ -68,6 +69,8 @@ def test_the_classes_are_adr_0004s_with_the_etfs_confirmed_through_duk() -> None
         "TIP": 16068,
         "IYR": 16231,
         "DBC": 16418,
+        "AGG": 15941,
+        "MUB": 15994,
     }
     assert (CFG.class_warmup_sessions, CFG.curve_max_age_days) == (504, 7)
 

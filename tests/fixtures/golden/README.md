@@ -20,6 +20,7 @@ them, filtering as duk's read filters the warehouse.
 | `rates.parquet` | `panel_rates` | DTB3, every session 2022-01-03 to 2025-01-31 |
 | `calendar.parquet` | `panel_calendar` (exchange `NYSE`) | open sessions only, as fafnir's seed writes them |
 | `treasury_vintages.parquet` | `panel_treasury_rates` | every vintage of six DGS tenors; a read as of a date is taken from it |
+| `yield_vintages.parquet` | `panel_indicator_vintages` | every vintage of `DFII5`, `DFII7` and `HQMCB7YR`; a read as of a date keeps those available before it |
 | `statements.parquet`, `splits.parquet` | `panel_statements` and its `splits` extra | |
 | `dq_flags.parquet` | `panel_dq_flags` | every flag, any severity; the read keeps error level |
 | `factor_specific.parquet` | `factor_specific` | the synthetic fu run's specific returns and risk, and 1005's last five rows with fu's imputed return |
@@ -144,6 +145,13 @@ specific risk is an EWMA of its squares with an 84-session half-life, the covari
 of the factor returns' products at 126. 1010's specific risk is flagged structural
 (a short history), 1021 leaves fu's coverage on 2024-12-16, a row with ``covered`` false
 and no risk, and 1006's rows end with its last bar.
+
+**The real and corporate yields** (methodology §8.11), as fafnir's indicator registry
+serves them: ``DFII5`` and ``DFII7`` every weekday, published the next day, and
+``HQMCB7YR`` once a month, published on the 10th of the next. Drawn from a stream of
+their own (``[SEED, YIELD_STREAM]``). ``DFII7`` of 2024-05-28 is revised on 2024-05-30,
+and the corporate yield of 2024-08 is late: published on 2024-12-20. They are not in the
+seed: fafnir's own tests hold the indicator reads.
 
 What the seed does not hold: a factor run artifact made by fu itself (the test strategy
 asks for one). The four ``factor_*`` files are in the columns of ``duk``'s reads, enough
