@@ -17,11 +17,20 @@ its benchmark over the forecasts both scored, the one-sided Diebold–Mariano st
 and p on the per-origin mean differences with HAC lags of at least h − 1, and a
 verdict at ``alpha`` (``promote_alpha``, 0.05 by default and recorded). ``beats`` is
 conditions (1) and (2) of §9.8: the challenger's mean loss is lower and the test
-rejects. Conditions (3) and (4), the regime × size cells, are not evaluated yet, and
-the report says so: it never states that a challenger meets the promotion rule. The
-slices are ``all`` (as served, fallback rows included) and ``fallback_without`` and
-``fallback_with``, with ``input_clean`` and ``input_flagged`` beside them; live and
-backfilled are never pooled. The report names the model version and its hash, every
+rejects. The slices are ``all`` (as served, fallback rows included), ``fallback_without``
+and ``fallback_with``, ``input_clean`` and ``input_flagged``, the regimes, the size
+buckets and the liquidity quintiles of the origin (:mod:`norn.slices`), and the regime ×
+size cells, ``<regime>/<size>``; live and backfilled are never pooled.
+
+**The promotion rule** (:func:`norn.evaluation.model.promotion`). For each challenger,
+horizon and level, as served, the report states §9.8's four conditions, each cell that
+conditions (3) and (4) read, and whether the challenger meets the rule. The cells need
+the regimes, and those the market's history (``market_history``, the file ``norn
+market-history`` makes): without it (3) and (4) are not evaluated, and the result is
+``not_evaluated`` unless (1) or (2) already fails. It is evidence, not a switch: the
+owner decides (ADR 0003 decision 6).
+
+The report names the model version and its hash, every
 run it rests on (run id, manifest sha256, provenance), the origins and months, the
 forecasts scored, pending and refused, the targets pending, the forecasts whose target
 had not matured, the code, and the lineage of every read.
@@ -51,37 +60,36 @@ from typing import Any
 
 from norn import library as L
 from norn import scoring as S
-from norn.artifacts.manifest import code_block
+from norn.artifacts.manifest import Limitation, code_block
 from norn.artifacts.registry import canonical_json
 from norn.data import READ_BATCH_SIZE
 from norn.errors import InputError, UsageError
 from norn.evaluation import model as M
 from norn.model import ModelVersion, WalkForwardConfig
-from norn.realized import realized_targets
 from norn.run import SourceFactory, fingerprint, release, unique_lineage
 
 #: The report's layout; a change to what it states or how is a new version.
-REPORT_VERSION = 1
+REPORT_VERSION = 2  # 2: the slices of A8-6 and the whole promotion rule
 #: ``promote_alpha`` (methodology §9.8): evaluation configuration, outside the model hash.
 DEFAULT_ALPHA = 0.05
 #: The cadence of the origins a report compares (daily origins only, as scored).
 CADENCE: M.Cadence = "daily"
 
 PROMOTION_RULE = {
-    "evaluated": [
-        "(1) the challenger's mean QLIKE is lower than its benchmark's (over the forecasts "
-        "both scored; QLIKE' differs from QLIKE by a term of the target alone, so the "
-        "difference of the means is the same)",
-        "(2) the one-sided Diebold-Mariano test rejects at alpha, HAC lags at least h - 1",
-    ],
-    "not_evaluated": [
-        "(3) a lower mean QLIKE in at least promote_slice_share (0.70) of the regime x size "
-        "cells with at least promote_slice_min_origins (24) origin months",
-        "(4) no regime x size cell where it is worse with one-sided p < 0.05",
-    ],
-    "statement": "beats is conditions (1) and (2) of methodology 9.8 only. The regime and "
-    "size slices are not built yet, so this report does not state that any challenger "
-    "meets the promotion rule; the owner decides at G3 and G6 (ADR 0003 decision 6).",
+    "conditions": {
+        "lower_mean": "(1) the challenger's mean QLIKE is lower than its benchmark's (over "
+        "the forecasts both scored; QLIKE' differs from QLIKE by a term of the target alone, "
+        "so the difference of the means is the same)",
+        "test_rejects": "(2) the one-sided Diebold-Mariano test rejects at alpha, HAC lags "
+        "at least h - 1",
+        "lower_in_enough_cells": "(3) a lower mean QLIKE in at least slice_share of the "
+        "regime x size cells with at least slice_min_months months of origin",
+        "worse_in_no_cell": "(4) none of those cells where it is worse with one-sided p "
+        "below alpha",
+    },
+    "statement": "beats is conditions (1) and (2) of methodology 9.8; meets is all four, "
+    "as served. The rule is evidence, not a switch: the owner decides at G3 and G6 (ADR "
+    "0003 decision 6).",
 }
 
 WITHOUT_SIGNIFICANCE = (
@@ -122,11 +130,14 @@ def report(
     alpha: float = DEFAULT_ALPHA,
     batch_size: int = READ_BATCH_SIZE,
     dry_run: bool = False,
+    market_history: Path | None = None,
 ) -> ReportResult:
     """The evaluation report of one model version's runs ``artifacts`` as of ``as_of``,
     into ``out`` (module docstring). ``months`` (first, last; first days) limits the
     months of origin; by default every month of the runs' origins before the as-of.
     Every month is whole, as a score run's (:func:`norn.scoring.check_whole_months`).
+    ``market_history`` is the file the regimes rank an origin against
+    (:mod:`norn.slices`), without which conditions (3) and (4) are not evaluated.
     ``dry_run`` computes the report and writes nothing."""
     if not artifacts:
         raise UsageError("a report is given at least one run (--artifact)")
@@ -159,65 +170,45 @@ def report(
         period = [m for m in period if months[0] <= m <= months[1]]
     if not period:
         raise InputError(f"{model.spec}: no origin of the runs given is before {as_of}")
-    by_origin = S.check_whole_months(
-        runs, period, sessions, as_of, model.config.forecast_origin_start
-    )
-    benchmark_of = _benchmarks(model)
-    params = S.fits(runs)
+    S.check_whole_months(runs, period, sessions, as_of, model.config.forecast_origin_start)
+    benchmark_of = S.benchmarks(model)
     losses = M.PeriodLosses(benchmark_of)
     lineage = [calendar.lineage]
-    origins: list[date] = []
+    origins = [o for o in given if o.replace(day=1) in set(period)]
     not_matured = targets_pending = 0
-    for month in period:
-        wanted = {o for o in given if o.replace(day=1) == month}
-        origins.extend(sorted(wanted))
-        group = [r for r in runs if any(r in by_origin[o] for o in wanted)]
-        f = S.vol_forecasts(group, wanted, sessions, as_of, params=params)
-        not_matured += f.not_matured
-        variance, _var = f.tables()
-        if variance.num_rows == 0:
-            continue
-        requests = sorted(
-            {
-                (int(r["security_id"]), r["origin_date"], int(r["horizon_sessions"]))
-                for r in f.variance
-            }
-        )
-        del f
-        targets = realized_targets(src, requests, as_of, batch_size=batch_size)
-        lineage.extend(targets.lineage)
-        targets_pending += targets.pending.num_rows
-        losses.merge(M.period_losses(variance, M.target_lookup(targets), benchmark_of=benchmark_of))
-        del targets, variance
+    asked = {model.spec: S.ModelMonths(runs, period, origins)}
+    slices = S.make_labels(src, asked[model.spec], market_history, batch_size)
+    lineage.extend(dict(b) for b in slices.lineage)
+    release()
+    labels = {model.spec: slices}
+    for month in S.scored_months(src, asked, sessions, as_of, batch_size, labels):
+        not_matured += month.not_matured
+        targets_pending += sum(t.num_rows for t in month.pending)
+        lineage.extend(month.lineage)
+        for pairs in month.variance.values():
+            losses.merge(M.period_of(pairs, benchmark_of=benchmark_of))
         release()
     if not losses.counts:
         raise InputError(f"nothing has matured as of {as_of} in the runs given")
     rows = M.comparisons(losses, cadence=CADENCE, alpha=alpha)
+    rule = M.PromotionConfig(alpha=alpha)
     doc = _document(
         model,
         runs,
         as_of,
         period,
         origins,
-        alpha,
+        rule,
         losses,
         rows,
+        M.promotion(rows, rule, slices.dimensions),
+        S.limitations(market_history),
         targets_pending,
         not_matured,
         code_block(git_sha),
         unique_lineage(lineage),
     )
     return _write(doc, out, dry_run)
-
-
-def _benchmarks(model: ModelVersion) -> dict[str, str]:
-    codes = {s.code for s in model.series}
-    out = {}
-    for s in model.series:
-        bench = L.definition_of(model, s.code).benchmark
-        if bench is not None and bench in codes:
-            out[s.code] = bench
-    return out
 
 
 def _counts(losses: M.PeriodLosses) -> dict[str, dict[str, int]]:
@@ -237,9 +228,12 @@ def _counts(losses: M.PeriodLosses) -> dict[str, dict[str, int]]:
     return out
 
 
-def _verdicts(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _verdicts(
+    rows: Sequence[Mapping[str, Any]], promoted: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
     """Per challenger, horizon, level and provenance (pooled over securities), the
-    verdict as served (``all``) and without fallback rows."""
+    verdict as served (``all``) and without fallback rows, and whether the challenger
+    meets the promotion rule."""
     by: dict[tuple[Any, ...], dict[str, Any]] = {}
     for r in rows:
         if r["entity_code"] is not None or r["slice"] not in ("all", "fallback_without"):
@@ -258,6 +252,10 @@ def _verdicts(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
             },
         )
         v[r["slice"]] = r["verdict"]
+    for p in promoted:
+        if p["entity_code"] is None:
+            key = (p["challenger"], p["horizon_sessions"], p["level"], p["provenance"])
+            by[key]["promotion_rule"] = p["result"]
     return [by[k] for k in sorted(by)]
 
 
@@ -288,9 +286,11 @@ def _document(
     as_of: date,
     period: Sequence[date],
     origins: Sequence[date],
-    alpha: float,
+    rule: M.PromotionConfig,
     losses: M.PeriodLosses,
     rows: Sequence[Mapping[str, Any]],
+    promoted: Sequence[Mapping[str, Any]],
+    limits: Sequence[Limitation],
     targets_pending: int,
     not_matured: int,
     code: Mapping[str, str],
@@ -329,7 +329,9 @@ def _document(
             "test": "diebold_mariano_one_sided_less",
             "hac_lags": "max(h - 1, floor(4 (T/100)^(2/9))), T the origins",
             "cadence": CADENCE,
-            "alpha": alpha,
+            "alpha": rule.alpha,
+            "slice_share": rule.slice_share,
+            "slice_min_months": rule.slice_min_months,
             "benchmarks": dict(sorted(losses.benchmark_of.items())),
         },
         "counts": {
@@ -337,7 +339,8 @@ def _document(
             "targets_pending": targets_pending,
             "forecasts_not_matured": not_matured,
         },
-        "verdicts": _verdicts(rows),
+        "verdicts": _verdicts(rows, promoted),
+        "promotion": [dict(p) for p in promoted],
         "promotion_rule": PROMOTION_RULE,
         "comparisons": [dict(r) for r in rows],
         "without_significance": {
@@ -351,9 +354,7 @@ def _document(
                 "review of that record and of the reverse-optimization cross-check",
             },
         },
-        "limitations": [
-            {"code": S.LIMIT_NOT_SCORED.code, "text": S.LIMIT_NOT_SCORED.text},
-        ],
+        "limitations": [{"code": x.code, "text": x.text} for x in limits],
         "code": dict(code),
         "inputs": [fingerprint(b) for b in reads],
     }
@@ -397,6 +398,9 @@ def check_report(path: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------
 # The rendering for a reader
 # ---------------------------------------------------------------------------------------
+
+
+_YES = {True: "yes", False: "no", None: "not judged"}
 
 
 def _num(value: Any, digits: int = 4) -> str:
@@ -446,24 +450,51 @@ def markdown(doc: Mapping[str, Any]) -> str:
         "",
         doc["promotion_rule"]["statement"],
         "",
-        "| challenger | benchmark | h | level | provenance | as served | without fallback |",
-        "|---|---|---|---|---|---|---|",
+        "| challenger | benchmark | h | level | provenance | as served | without fallback "
+        "| promotion rule |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for v in doc["verdicts"]:
         lines.append(
             f"| {v['challenger']} | {v['benchmark']} | {v['horizon_sessions']} | {v['level']} | "
-            f"{v['provenance']} | {v['all'] or '—'} | {v['fallback_without'] or '—'} |"
+            f"{v['provenance']} | {v['all'] or '—'} | {v['fallback_without'] or '—'} | "
+            f"{v['promotion_rule']} |"
+        )
+    lines += [
+        "",
+        "## The promotion rule",
+        "",
+        *(f"- {text}." for text in doc["promotion_rule"]["conditions"].values()),
+        "",
+        f"At least {ev['slice_share']:.0%} of the cells with {ev['slice_min_months']} months of "
+        "origin or more.",
+        "",
+        "| challenger | h | level | entity | provenance | (1) | (2) | (3) | (4) | cells lower "
+        "| cells worse | result |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for p in doc["promotion"]:
+        c = p["conditions"]
+        worse = [x["cell"] for x in p["cells"] if x.get("worse")]
+        lines.append(
+            f"| {p['challenger']} | {p['horizon_sessions']} | {p['level']} | "
+            f"{p['entity_code'] or 'all'} | {p['provenance']} | "
+            + " | ".join(_YES[c[k]] for k in doc["promotion_rule"]["conditions"])
+            + f" | {p['cells_lower']} of {p['cells_voting']} | {', '.join(worse) or '—'} "
+            f"| {p['result']} |"
         )
     lines += [
         "",
         "## Comparisons",
+        "",
+        "The regime x size cells are in `report.json`.",
         "",
         "| challenger | h | slice | provenance | origins | pairs | QLIKE′ | benchmark QLIKE′ "
         "| lags | DM | p | verdict |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in doc["comparisons"]:
-        if r["entity_code"] is not None:
+        if r["entity_code"] is not None or "/" in r["slice"]:
             continue
         lines.append(
             f"| {r['challenger']} | {r['horizon_sessions']} | {r['slice']} | {r['provenance']} "

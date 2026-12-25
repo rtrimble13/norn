@@ -30,8 +30,10 @@ whose look-ahead is known and stated (§11.4).
 from __future__ import annotations
 
 import dataclasses
+import tempfile
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -39,13 +41,21 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
 
-from golden import EXPECTED_DIR, READS_DIR, golden_cma_model, golden_inputs, golden_ret_model
+from golden import (
+    EXPECTED_DIR,
+    READS_DIR,
+    golden_cma_model,
+    golden_inputs,
+    golden_model,
+    golden_ret_model,
+)
 from norn import aggregates as A
 from norn import cma as CMA
 from norn import cma_run as CR
 from norn import realized as R
 from norn import ret_run as RR
 from norn import run as RUN
+from norn import slices as SL
 from norn import universe as U
 from norn import walkforward as W
 from norn.data import READS, FixtureSource, Read, ReadSpec
@@ -313,6 +323,38 @@ def ret_outputs(source: Any, after: date | None) -> pa.Table:
     return table
 
 
+def slice_labels(source: Any) -> pa.Table:
+    """Each origin's regime, and each security's size and liquidity slice at it
+    (A8-6, norn#88), against the market's history to the month before the origins."""
+    model = golden_model()
+    calendar = source.calendar(START, END).table
+    origins = [
+        d
+        for d, o in zip(calendar["date"].to_pylist(), calendar["is_open"].to_pylist(), strict=True)
+        if o
+    ]
+    with tempfile.TemporaryDirectory() as directory:
+        history, _ = SL.make_history(
+            source, model, Path(directory) / "history", START - timedelta(days=1),
+            code=SL.code_of(""), start=date(2022, 3, 1),
+        )  # fmt: skip
+    # A year of values is the fixture's whole past: a hundred make a regime here.
+    config = SL.SliceConfig(regime_min_values=100)
+    slices = SL.origin_slices(source, model, origins, history, config)
+    ids = sorted({int(i) for group in slices.liquidity for i in group[0]})
+    days = np.array(origins, dtype="datetime64[D]").astype(np.int64)
+    entity = np.tile(np.array(ids, dtype=np.int64), len(origins))
+    origin = np.repeat(days, len(ids))
+    codes = slices.codes(np.ones(entity.size, dtype=bool), entity, origin)
+    return pa.table(
+        {
+            "origin": pa.array(origin.astype(np.int32)).cast(pa.date32()),
+            "security_id": entity,
+            **{k: np.array(slices.dimensions[k])[c] for k, c in codes.items()},
+        }
+    )
+
+
 def outputs(source: Any, after: date | None = None) -> Outputs:
     cov = U.coverage(source, START, END)
     real = R.realized(source, START, END)
@@ -345,6 +387,7 @@ def outputs(source: Any, after: date | None = None) -> Outputs:
         "cma.class_returns": (classes.returns, "month_end"),
         "cma.class_presence": (classes.presence, "origin"),
         "cma.equity_months": (equity.table(), "month_end"),
+        "slices.labels": (slice_labels(source), "origin"),
         "ret_run.security_monthend": (ret_outputs(source, after), "origin_date"),
         **{f"cma_run.{name}": (t, "origin_date") for name, t in sorted(run.items())},
     }
@@ -404,6 +447,7 @@ def test_the_perturbation_reaches_the_outputs_after_t(
         "cma_run.cma",
         "cma_run.aggregate_forecast",
         "cma_run.asset_class_covariance",
+        "slices.labels",
         "ret_run.security_monthend",
     ):
         table, column = baseline[name]

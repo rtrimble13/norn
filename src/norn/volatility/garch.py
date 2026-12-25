@@ -872,6 +872,11 @@ def session_variances(
     check and the scoring path's.
     """
     _check_dynamics(variance_next, phi, omega)
+    if max_horizon <= config.blend_start_h:
+        one = fitted_session_variances(
+            np.array([variance_next]), np.array([phi]), np.array([omega]), max_horizon
+        )
+        return one.reshape(max_horizon)
     k = np.arange(1, max_horizon + 1, dtype=np.float64)
     if phi < 1.0:
         vl = omega / (1.0 - phi)
@@ -879,14 +884,30 @@ def session_variances(
     else:
         fitted = np.full(max_horizon, variance_next)
     h0 = config.blend_start_h
-    if max_horizon <= h0:
-        return fitted
     phi_d, vl_d, _ = _capped(phi, omega, long_run_var_shrunk, config)
     kk = k[h0:]
     m = vl_d + phi_d ** (kk - 1.0) * (variance_next - vl_d)
     w = 1.0 - config.blend_delta ** (kk - h0)
     out = fitted.copy()
     out[h0:] = (1.0 - w) * m + w * long_run_var_shrunk
+    return out
+
+
+def fitted_session_variances(
+    variance_next: FloatArray, phi: FloatArray, omega: FloatArray, max_horizon: int
+) -> FloatArray:
+    """The fitted σ²_{t+k|t}, k = 1 … ``max_horizon``, of many rows at once: a row each
+    (§6.5, no cap or blend). A row carrying the EWMA state has φ 1 and ω 0."""
+    bad = ~(np.isfinite(variance_next) & (variance_next > 0.0))
+    bad |= ~(np.isfinite(phi) & (phi >= 0.0) & (phi <= 1.0))
+    bad |= np.where(phi == 1.0, omega != 0.0, ~(np.isfinite(omega) & (omega > 0.0)))
+    if bad.any():
+        i = int(np.argmax(bad))
+        _check_dynamics(float(variance_next[i]), float(phi[i]), float(omega[i]))
+    mean_reverting = phi < 1.0
+    vl = np.where(mean_reverting, omega / np.where(mean_reverting, 1.0 - phi, 1.0), 0.0)
+    k = np.arange(max_horizon, dtype=np.float64)
+    out: FloatArray = vl[:, None] + phi[:, None] ** k * (variance_next - vl)[:, None]
     return out
 
 

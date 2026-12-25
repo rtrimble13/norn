@@ -1343,10 +1343,9 @@ never per forecast (ADR 0007).
 Made exact at A8-3 (`norn.evaluation.model`), where §9.3–§9.7 left the stored grain open:
 
 - *A cell* is series × horizon × level × entity (null when pooled over securities) ×
-  slice × month of origin × provenance. The slices built so far are `all`,
-  `input_clean` / `input_flagged`, and `fallback_without` / `fallback_with`. Regime,
-  size and liquidity (above) come later (A8-6, norn#88). Provenance is the
-  forecast's, `live` or `backfilled`. Every row states `n` (the pairs its value uses),
+  slice × month of origin × provenance. The slices are `all`, `input_clean` /
+  `input_flagged`, `fallback_without` / `fallback_with`, and regime, size and liquidity
+  (below). Provenance is the forecast's, `live` or `backfilled`. Every row states `n` (the pairs its value uses),
   `n_pending` and `n_refused` (the cell's forecasts whose target is pending or refused
   for that measure), `n_flagged_input` (among the `n`) and `complete_through` (the
   latest maturity in the cell). A value that does not exist is null.
@@ -1362,6 +1361,30 @@ Made exact at A8-3 (`norn.evaluation.model`), where §9.3–§9.7 left the store
   the transition counts are pooled over securities, and a transition is counted only
   between consecutive sessions of one security. The hit is r_{t+1} < −VaR_t, with r the
   log total return (VaR is about the risk-free log return, §6.11).
+
+Made exact at A8-6 (`norn.slices`), where the regime, size and liquidity slices were open:
+
+- *Regime.* σ̂²_CC,63 (§5.2) of the input market on every session from `realized_start`;
+  the values up to and including t, with the 0.80 quantile by linear interpolation
+  between order statistics: `regime_crisis` when t's value is at or above it,
+  `regime_calm` below. `regime_unclassified` with fewer than 252 values, or when t has
+  none. One regime for every forecast of t.
+- *Size.* The bucket (§4.3) at the latest month-end review on or before t: at a month-end,
+  that session's own review, known at its close. `size_1` (the smallest) to `size_5`;
+  `no_bucket` for an ETF, a fund and any security that is not a member at that review.
+- *Liquidity.* At the same review t_m, the median of `close_raw` × `volume` over the
+  security's bars in the 63 sessions to t_m, which needs as many of them with a volume as
+  a 63-session window needs valid returns (§4.1). Every security covered at t_m that has
+  one is ranked, ETFs included, in count quintiles as the size buckets are (ties by
+  `security_id`): `liquidity_1` (the least traded) to `liquidity_5`. `no_volume` for the
+  rest, a median of zero included.
+- An aggregate has a regime, and no size or liquidity slice.
+- *The market's history.* The regime needs the market's return on every session since
+  `realized_start`, about 45 s of computing a year of it, so it is made once into a file
+  (`norn market-history`) and extended by the months completed since. A score run given no
+  file makes no regime slices and states it (`regimes_not_sliced`). It depends on the
+  universe, aggregates and realized configurations alone, and a file made under others is
+  refused.
 
 ### 9.8 The promotion rule
 
@@ -1385,9 +1408,17 @@ Over the same pairs the difference of mean L_Q′ is the difference of mean QLIK
 L_Q′ is a function of RV alone), so condition (1) reads L_Q′, which exists at RV = 0 too.
 A verdict is `beats` (conditions 1 and 2), `does_not_beat`, or `not_testable` (fewer
 than two origins, ℓ ≥ T, or d̄_t that does not vary, as for fallback rows served from the
-benchmark's state). Conditions (3) and (4) wait on the regime × size slices (A8-6), and
-until then the report states that it does not say whether any challenger meets the rule.
-`promote_alpha` is the report's `--alpha`, recorded in it.
+benchmark's state). `promote_alpha` is the report's `--alpha`, recorded in it.
+
+Made exact at A8-6 (`norn.evaluation.model.promotion`): the cells of (3) and (4) are
+crisis and calm by `size_1` … `size_5` for securities, crisis and calm for an aggregate; an
+unclassified origin and a security without a bucket are in none. A cell votes when the
+origins at which both forecasts were scored fall in at least 24 calendar months; (3) is
+the share of the voting cells with a lower mean L_Q′, and (4) that no voting cell has a
+higher mean with 1 − p < `promote_alpha`, p the cell's own one-sided test. The rule is
+judged as served (slice `all`), per challenger, horizon, level, entity and provenance. The
+result is `does_not_meet` when any condition fails, `not_evaluated` when none fails and one
+cannot be judged (no test, no market history, no voting cell), else `meets`.
 
 ## 10. Model-fit diagnostics
 

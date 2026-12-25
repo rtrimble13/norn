@@ -182,3 +182,28 @@ A score that skips delistings is survivorship-biased.
   report says that it does not state whether any challenger meets the rule. The
   horizons above 63 sessions, HAR's month-end horizons and the CMAs are listed as not
   scored yet, with no significance claimed (ADR 0003 decision 7).
+
+## Amendment (2026-12-25): the regime, size and liquidity slices, and the whole rule (A8-6)
+
+- **The slices of decision 6 are complete** but for the sector (ADR 0004 decision 6):
+  `regime_calm|crisis|unclassified`, `size_1` … `size_5` and `no_bucket`, `liquidity_1` …
+  `liquidity_5` and `no_volume`, each known at the close of the origin (methodology §9.7,
+  as made exact at A8-6). They are stored in the accuracy rows as any slice is; the
+  contract does not change, since fafnir takes any slice code.
+- **The market's history is a file of its own.** A regime ranks an origin against every
+  session since 1999, about 20 minutes of computing, which neither a night nor every
+  report can spend. `norn market-history` makes the file once and extends it; `norn
+  score` and `norn report` read it (`--market-history`) and compute only the months it
+  lacks. It is not a run's state: it holds no forecast, and a deleted file is made again
+  from the warehouse. A run names it as one input, a lineage block whose `read` is
+  `norn_market_history`: the relations and source states its reads touched, the sessions
+  used and the SHA-256 of their values. A score run without it still scores, and states
+  that it made no regime slices.
+- **The crossed regime × size cells are the report's**, not stored: they are the promotion
+  rule's, over a period, and a monthly cell would be a test of a few origins.
+- **The report states the rule** (its layout version 2): §9.8's four conditions for each
+  challenger, every cell with its months, and `meets`, `does_not_meet` or
+  `not_evaluated`. It remains evidence for the owner's decision (ADR 0003 decision 6).
+- **Scoring by columns.** A score run and a report hold a month's forecasts as arrays and
+  take its securities a batch at a time, so that a night's five months of origins fit the
+  2 GB cap (`docs/performance-budgets.md`). The figures are the same.

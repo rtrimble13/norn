@@ -236,8 +236,9 @@ def test_the_report_names_what_it_rests_on_and_is_written_once(tmp_path: Path, m
         "sec_vol_har_rv": "sec_vol_ewma",
     }
     assert all(i.get("read_at") is None for i in doc["inputs"]) and doc["inputs"]
-    # No claim is made that the rule is met, and the long horizons carry none.
-    assert "does not state that any challenger meets" in doc["promotion_rule"]["statement"]
+    # Without a market history the rule cannot be met, and the long horizons claim nothing.
+    assert {p["result"] for p in doc["promotion"]} <= {"does_not_meet", "not_evaluated"}
+    assert "regimes_not_sliced" in {x["code"] for x in doc["limitations"]}
     ws = doc["without_significance"]
     long = {s["series_code"]: s["horizons_sessions"] for s in ws["volatility"]}
     assert long["sec_vol_garch_t"] == [126, 252] and long["sec_vol_har_rv"] == [63, 126, 252]
@@ -297,6 +298,8 @@ def test_over_one_month_the_report_is_the_score_runs_test(tmp_path: Path, model:
     compared = 0
     for r in doc["comparisons"]:
         key = (r["challenger"], r["horizon_sessions"], r["slice"])
+        if "/" in r["slice"]:
+            continue  # the crossed cells are the report's alone
         if r["dm_stat"] is None:
             assert stored[(*key, "dm_stat_vs_benchmark")] is None
             continue

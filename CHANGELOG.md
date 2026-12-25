@@ -7,6 +7,29 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-25
+
+- The regime, size and liquidity slices, and the whole promotion rule in the evaluation
+  report (roadmap milestone VM-A8, issue A8-6, norn#88, first part; methodology §9.7 and
+  §9.8 as made exact at A8-6; ADR 0007 and 0009's amendments of 2026-12-25).
+  - `norn score` stores each accuracy measure by size bucket and by liquidity quintile
+    too, and by market regime when it is given the market's history.
+  - `norn market-history` makes that history, a file of the market's daily returns since
+    1999, and extends it by the months completed since. `norn score` and `norn report`
+    take it as `--market-history F`. Without it they make no regime slices and say so
+    (`regimes_not_sliced`).
+  - `norn report` states all four conditions of the promotion rule for each challenger,
+    the regime × size cells they rest on, and whether it meets the rule. Its layout is
+    version 2.
+- A score run and a report fit the 2 GB cap at production size: they hold a month's
+  forecasts as columns and take the securities a batch at a time. Before, every forecast
+  of the run was held as Python objects, several times the cap for a night's five months
+  of origins. The figures are the same, to rounding. `scripts/time_score.py` measures it.
+- The summary of `norn score` counts every row of a dataset, not only its last year's.
+- The nightly step needs no change to keep scoring as it does. **fafnir passes no market
+  history yet**, so a night's accuracy rows gain the size and liquidity slices and no
+  regime.
+
 ## [0.33.0] - 2026-12-25
 
 - `us_ret_v1@1`, a draft, and its run (roadmap milestones VM-A5 and VM-A6, issues A5-1 and
