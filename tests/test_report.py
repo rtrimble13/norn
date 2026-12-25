@@ -239,9 +239,7 @@ def test_the_report_names_what_it_rests_on_and_is_written_once(tmp_path: Path, m
     # Without a market history the rule cannot be met, and the long horizons claim nothing.
     assert {p["result"] for p in doc["promotion"]} <= {"does_not_meet", "not_evaluated"}
     assert "regimes_not_sliced" in {x["code"] for x in doc["limitations"]}
-    ws = doc["without_significance"]
-    long = {s["series_code"]: s["horizons_sessions"] for s in ws["volatility"]}
-    assert long["sec_vol_garch_t"] == [126, 252] and long["sec_vol_har_rv"] == [63, 126, 252]
+    assert doc["without_significance"]["volatility"] == []  # none matured since December
     assert doc["without_significance"]["cma"]["significance"] == "none claimed"
     slices = {(r["challenger"], r["slice"]) for r in doc["comparisons"]}
     assert ("sec_vol_garch_t", "fallback_without") in slices
@@ -270,6 +268,33 @@ def test_the_report_names_what_it_rests_on_and_is_written_once(tmp_path: Path, m
     (other / first.report_id / "report.json").write_text(json.dumps(edited))
     with pytest.raises(InputError, match="not its content"):
         R.check_report(other / first.report_id)
+
+
+def test_long_horizons_are_a_track_record_without_a_test(tmp_path: Path, model: Any) -> None:
+    got = _report(tmp_path, model, months=(D(2024, 4, 1), D(2024, 5, 1)))
+    doc = R.check_report(got.path)
+    rows = {
+        (r["challenger"], r["horizon_sessions"]): r
+        for r in doc["without_significance"]["volatility"]
+        if r["slice"] == "all"
+    }
+    # 126 sessions from both month-ends have passed, 252 from neither.
+    assert set(rows) == {
+        ("sec_vol_garch_t", 126),
+        ("sec_vol_gjr_skewt", 126),
+        ("sec_vol_har_rv", 63),
+        ("sec_vol_har_rv", 126),
+    }
+    for (_, h), r in rows.items():
+        assert not {"dm_stat", "dm_p_less", "verdict"} & set(r)
+        # Two month-ends one step apart: at 63 and 126 sessions their windows overlap.
+        assert (r["n_origins"], r["n_windows"]) == (2, 1), h
+        assert r["qlike_prime_challenger"] is not None and r["n_pairs"] > 0
+    tested = {(v["challenger"], v["horizon_sessions"]) for v in doc["verdicts"]}
+    assert not tested & set(rows)
+    assert not {(p["challenger"], p["horizon_sessions"]) for p in doc["promotion"]} & set(rows)
+    md = (got.path / "report.md").read_text(encoding="utf-8")
+    assert "| sec_vol_har_rv | 126 | all | backfilled | 2 | 1 |" in md
 
 
 def test_over_one_month_the_report_is_the_score_runs_test(tmp_path: Path, model: Any) -> None:

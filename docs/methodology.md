@@ -1300,7 +1300,26 @@ files: the state σ²_{t+1|t}, and for a GARCH-family row the parameters of the 
 `__refit` names (§6.5's closed form, φ = α + β + γκ; φ = 1 for a row served from the
 EWMA state); HAR's stored V(h) is spread evenly (§9.1's n_c V_HAR(h)/h). It scores the
 horizons up to 63 sessions that the daily state determines; above 63 the blend needs
-the month-end's V̄ and is not scored yet.
+the month-end's V̄, and those horizons are scored on month-end origins (§9.6).
+
+Made exact at A8-6 (`norn.evaluation.model`):
+
+- *Ten days.* The same constants times √V_t(10), on every tenth session counted from the
+  model's `forecast_origin_start`, so that no two windows of a series overlap whatever
+  the months given. A transition is between two origins ten sessions apart. Its figures
+  carry no threshold: they test a stated approximation (§6.11).
+- *Z2* reads the excess return about the risk-free return, as the hit does, with
+  ES_t = e_a √V_t(h), and is pooled over the cell's T forecasts scored.
+- *Its p-value* is P(Z2 ≤ observed) over `es_sim_draws` histories. In a history each
+  origin has one uniform draw u, and every forecast of that origin has the return
+  F⁻¹(u) √V_t(h) under its own law. For one entity this is the simulation Acerbi and
+  Székely describe. Over many securities it takes the cross-section as moving together:
+  independent draws would treat 5,000 correlated returns as 5,000 observations, and find
+  evidence that is not there. The p-value is therefore conservative. Kupiec's and
+  Christoffersen's pool securities as independent, and are not.
+- The draws are seeded by a fixed seed, the horizon and the origin, so a history is the
+  same in every cell and run; the manifest states the draws and the seed. The tail of
+  each law is computed at 65 points from 10⁻⁷a to a, and interpolated in ln u.
 
 ### 9.5 Return measures
 
@@ -1326,6 +1345,15 @@ and RMSE, with Newey–West (lag 12Y − 1) and Hansen–Hodrick (1980) errors *
 without significance claims** (a ten-year target from 2001 has about two independent
 observations by 2026), against the trailing figure over the previous Y years (or since
 inception, labelled).
+
+Made exact at A8-6 for the volatility models (`norn.scoring`): the horizons above 63
+sessions, and HAR's stored 63, 126 and 252, are scored on month-end origins alone, where
+the refit that gives V̄ is the origin's own. A challenger's σ²_{t+k|t} is §6.6's capped
+and blended path, fallback rows included; a forecast whose V̄ was refused is not served
+and is not scored; the EWMA benchmark stays flat; HAR's V(h) is spread evenly (§9.1).
+Their accuracy rows hold the loss measures and no Diebold–Mariano row. The report states
+each mean QLIKE′, the difference, and the windows that do not overlap,
+⌈origins/⌈h/21⌉⌉, and gives no test, no verdict and no promotion result.
 
 ### 9.7 Slices
 

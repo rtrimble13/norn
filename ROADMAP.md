@@ -758,12 +758,12 @@ backfilled; fafnir loads a fixture score artifact.
 - RV-IDs: RV3. ADRs: 0003, 0007. Blocked by: A8-5.
 - Acceptance:
   - [x] the regime, size and liquidity slices (§9.7) in the accuracy rows and the report; §9.8's conditions (3) and (4) evaluated, so the report can state which challengers meet the rule (0.34.0)
-  - [ ] horizons above 63 sessions and HAR's month-end horizons scored from the month-end state, reported without significance claims (§9.6)
-  - [ ] the ten-day VaR and ES backtests
+  - [x] horizons above 63 sessions and HAR's month-end horizons scored from the month-end state, reported without significance claims (§9.6) (0.35.0)
+  - [x] the ten-day VaR and ES backtests (0.35.0)
   - [ ] aggregates scored, with a pending member's aggregate pending
   - [ ] the returns family (out-of-sample R², Clark–West) and the CMA track record on rolling month-end vintages, without significance claims
   - [ ] fu's one-day risk forecasts scored when the fixture holds a fu run; absent fu runs are reported, not zero (moved from A8-3, 2026-12-21)
-- Status: in progress. 0.34.0: `norn.slices`, `norn market-history` and `--market-history`, the promotion rule in the report, and scoring by columns within the 2 GB cap. The nightly step does not pass a market history yet (fafnir), so its rows have no regime slices.
+- Status: in progress. 0.34.0: `norn.slices`, `norn market-history` and `--market-history`, the promotion rule in the report, and scoring by columns within the 2 GB cap. The nightly step does not pass a market history yet (fafnir), so its rows have no regime slices. 0.35.0: horizons above 63 sessions and HAR's 63, 126 and 252 on month-end origins, as a track record; ten-day VaR; one- and ten-day ES by Acerbi and Székely's Z2. The nightly step gives only the last 64 sessions' months, so it does not score the 126- and 252-session horizons yet (fafnir).
 
 ### VM-A11 — Backfill (norn's part)
 

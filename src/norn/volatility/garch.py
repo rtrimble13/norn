@@ -266,6 +266,36 @@ def skewt_quantile(p: float, nu: float, zeta: float) -> float:
     return (y * scale - a) / b
 
 
+def standardized_quantiles(p: FloatArray, nu: FloatArray, zeta: FloatArray) -> FloatArray:
+    """The quantiles at each of ``p`` (a column each) of many standardized laws (a row
+    each): Hansen's skewed t of (``nu``, ``zeta``), Student's t at ζ = 0, and the Normal
+    where ``nu`` is infinite. :func:`skewt_quantile`'s closed form, elementwise; the ES
+    backtest's (§9.4)."""
+    if np.any(~(nu > 2.0)) or np.any(np.abs(zeta) >= 1.0):
+        raise ValueError("a standardized law needs nu > 2 and |zeta| < 1")
+    if np.any(np.isinf(nu) & (zeta != 0.0)):
+        raise ValueError("the Normal has no skew")
+    if np.any(~((p > 0.0) & (p < 1.0))):
+        raise ValueError("a probability in (0, 1) is needed")
+    out = np.empty((nu.size, p.size))
+    normal = np.isinf(nu)
+    out[normal] = special.ndtri(p)
+    n, z = nu[~normal][:, None], zeta[~normal][:, None]
+    c = np.exp(special.gammaln((n + 1.0) / 2.0) - special.gammaln(n / 2.0)) / np.sqrt(
+        math.pi * (n - 2.0)
+    )
+    a = 4.0 * z * c * (n - 2.0) / (n - 1.0)
+    b = np.sqrt(1.0 + 3.0 * z * z - a * a)
+    low = p < (1.0 - z) / 2.0
+    y = np.where(
+        low,
+        (1.0 - z) * special.stdtrit(n, np.where(low, p / (1.0 - z), 0.5)),
+        -(1.0 + z) * special.stdtrit(n, np.where(low, 0.5, (1.0 - p) / (1.0 + z))),
+    )
+    out[~normal] = (y * np.sqrt((n - 2.0) / n) - a) / b
+    return out
+
+
 def skewt_cdf(z: FloatArray, nu: float, zeta: float) -> FloatArray:
     """F(z) of the density above, elementwise: the closed form :func:`skewt_quantile`
     inverts. Used for the PIT of standardized residuals (methodology §10)."""
@@ -871,25 +901,39 @@ def session_variances(
     :func:`horizon_variance`, which is what is served; this per-session form is its
     check and the scoring path's.
     """
-    _check_dynamics(variance_next, phi, omega)
+    one = np.array([variance_next]), np.array([phi]), np.array([omega])
     if max_horizon <= config.blend_start_h:
-        one = fitted_session_variances(
-            np.array([variance_next]), np.array([phi]), np.array([omega]), max_horizon
-        )
-        return one.reshape(max_horizon)
-    k = np.arange(1, max_horizon + 1, dtype=np.float64)
-    if phi < 1.0:
-        vl = omega / (1.0 - phi)
-        fitted = vl + phi ** (k - 1.0) * (variance_next - vl)
-    else:
-        fitted = np.full(max_horizon, variance_next)
+        return fitted_session_variances(*one, max_horizon).reshape(max_horizon)
+    anchor = np.array([long_run_var_shrunk])
+    return blended_session_variances(*one, max_horizon, anchor, config).reshape(max_horizon)
+
+
+def blended_session_variances(
+    variance_next: FloatArray,
+    phi: FloatArray,
+    omega: FloatArray,
+    max_horizon: int,
+    long_run_var_shrunk: FloatArray,
+    config: GarchConfig,
+) -> FloatArray:
+    """:func:`session_variances` of many rows at once, a row each, for a ``max_horizon``
+    above ``blend_start_h``: capped and blended toward each row's V̄ (§6.6)."""
     h0 = config.blend_start_h
-    phi_d, vl_d, _ = _capped(phi, omega, long_run_var_shrunk, config)
-    kk = k[h0:]
-    m = vl_d + phi_d ** (kk - 1.0) * (variance_next - vl_d)
-    w = 1.0 - config.blend_delta ** (kk - h0)
-    out = fitted.copy()
-    out[h0:] = (1.0 - w) * m + w * long_run_var_shrunk
+    if max_horizon <= h0:
+        raise ValueError(f"the blend starts above {h0} sessions, not at {max_horizon}")
+    out = fitted_session_variances(variance_next, phi, omega, max_horizon)
+    bar = long_run_var_shrunk
+    bad = ~(np.isfinite(bar) & (bar > 0.0))
+    if bad.any():
+        i = int(np.argmax(bad))
+        _capped(float(phi[i]), float(omega[i]), float(bar[i]), config)  # refuses it
+    capped = phi > config.phi_cap
+    phi_d = np.where(capped, config.phi_cap, phi)
+    vl_d = np.where(capped, bar, omega / np.where(capped, 1.0, 1.0 - phi))
+    k = np.arange(h0, max_horizon, dtype=np.float64)  # k − 1
+    m = vl_d[:, None] + phi_d[:, None] ** k * (variance_next - vl_d)[:, None]
+    w = 1.0 - config.blend_delta ** (k + 1.0 - h0)
+    out[:, h0:] = (1.0 - w) * m + w * bar[:, None]
     return out
 
 

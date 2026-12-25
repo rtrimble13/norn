@@ -7,6 +7,27 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-25
+
+- Long horizons, ten-day VaR and the ES backtest (roadmap milestone VM-A8, issue A8-6,
+  norn#88, second part; methodology §9.4 and §9.6 as made exact at A8-6; ADR 0007's
+  second amendment of 2026-12-25).
+  - `norn score` and `norn report` score the horizons above 63 sessions, and HAR's
+    stored 63, 126 and 252, on month-end origins, from the V̄ of the origin's own refit.
+    They are a track record: no Diebold–Mariano row, no verdict, no promotion result.
+    The report's layout is version 3, and lists them under `without_significance` with
+    the number of windows that do not overlap.
+  - Ten-day VaR and ES are scored on origins ten sessions apart, counted from the
+    model's first origin.
+  - ES is backtested at one and ten days by Acerbi and Székely's Z2 (`es_z2_95`,
+    `es_z2_99`), with a simulated p-value (`es_z2_p_95`, `es_z2_p_99`): 10,000 histories,
+    a recorded seed, and one draw an origin for every security, so that correlated
+    securities are not counted as independent evidence.
+  - No threshold judges the ten-day figures or a horizon above 63 sessions.
+- The calendar a score run and a report read now starts at the model's first origin.
+- **fafnir's nightly step scores no 126- or 252-session forecast yet**: it gives a score
+  run the months of the last 64 sessions only. Its rows gain the ten-day and ES measures.
+
 ## [0.34.0] - 2026-12-25
 
 - The regime, size and liquidity slices, and the whole promotion rule in the evaluation

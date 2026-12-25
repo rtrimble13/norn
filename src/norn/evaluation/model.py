@@ -19,7 +19,7 @@ L_Q′(challenger) − L_Q′(benchmark), over the pairs both scored, with HAC l
 ℓ = max(ℓ_min, ⌊4(T/100)^{2/9}⌋), ℓ_min = :func:`hac_lag_floor`; the p-value is
 one-sided, the challenger's loss lower.
 
-**VaR** (:func:`var_accuracy`, §9.4). One-session VaR on daily origins: hit
+**VaR and ES** (:func:`var_accuracy`, §9.4). At one session, on daily origins: hit
 I = 1{r_{t+1} < −VaR_t}, r the realized log total return. VaR is about the risk-free
 log return (§6.11), VaR_t = −(F_t(1) + q_a σ_{t+1|t}), and F_t(1) is the session's ρ, so
 the hit is x_{t+1} < q_a σ_{t+1|t} with x the excess return: the forecast is given as
@@ -27,7 +27,9 @@ the loss about the risk-free return, −q_a σ, and scored against the target's 
 form (*made exact at A8-4*). Per tail probability a (suffix ``95`` for 0.05, ``99`` for
 0.01):
 ``var_hit_rate``, ``kupiec_p``, and ``christoffersen_p`` (conditional coverage), the
-transitions pooled over securities, each security's hits on consecutive sessions only.
+transitions pooled over securities, each security's hits on consecutive sessions only;
+``es_z2``, Acerbi and Székely's Z2, and ``es_z2_p``, its simulated p-value (:class:`_Z2`).
+The ten-day figures are the same over origins ten sessions apart (*A8-6*).
 
 **Cells.** One row per series × horizon × level × entity (null: pooled over securities)
 × slice × month of origin × measure × provenance. Provenance is the forecast's,
@@ -57,15 +59,17 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from datetime import date, timedelta
+from functools import cached_property, lru_cache
 from typing import Any, Literal, Protocol
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 from numpy.typing import NDArray
+from scipy import sparse
 
 from norn.aggregates import AggregateTargets
 from norn.errors import InputError
@@ -103,6 +107,12 @@ ACCURACY_COLUMNS = (
 _TAIL_NAMES = {0.05: "95", 0.01: "99"}
 #: The VaR tail probabilities scored.
 TAILS = tuple(_TAIL_NAMES)
+
+#: The ES backtest's simulation (§9.4): ``es_sim_draws`` and its seed.
+ES_DRAWS, ES_SEED = 10_000, 20_261_225
+# The points of a tail, as shares of its probability, at which its law is computed;
+# between them the simulation interpolates in the logarithm.
+_TAIL_SHARES = np.geomspace(1e-7, 1.0, 65)
 
 
 def hac_lag_floor(horizon: int, cadence: Cadence) -> int:
@@ -493,12 +503,35 @@ class VariancePairs(_Rows):
 
 @dataclass(frozen=True)
 class Hits(_Rows):
-    """VaR forecasts joined to their targets: the tail's place in :data:`TAILS`, the
-    origin's place among the sessions and the hit (False unless scored)."""
+    """VaR and ES forecasts joined to their targets: the tail's place in :data:`TAILS`,
+    the origin's place among the sessions, the hit (False unless scored), what the hit
+    adds to Z2's sum, x/ES (0 without one), VaR/ES, and the standardized law the two
+    were made from (ν infinite: the Normal)."""
 
     tail: NDArray[np.int8]
     position: IntArray
     hit: BoolArray
+    excess_share: FloatArray
+    var_share: FloatArray
+    nu: FloatArray
+    skew: FloatArray
+
+    @cached_property
+    def _laws(self) -> tuple[IntArray, list[FloatArray]]:
+        """Each row's law, and per tail a the curve of each: x/(a ES) for a return at
+        a·v of the law's probability, v over ``_TAIL_SHARES``. With VaR = −q_a σ it is
+        F⁻¹(a v)/(−q_a) · VaR/ES/a."""
+        from norn.volatility.garch import standardized_quantiles
+
+        both, law = np.unique(self.nu + 1j * self.skew, return_inverse=True)
+        curves = []
+        for k, a in enumerate(TAILS):
+            q = standardized_quantiles(a * _TAIL_SHARES, both.real, both.imag)
+            share = np.zeros(both.size)
+            i = np.flatnonzero(self.tail == k)
+            share[law[i]] = self.var_share[i]
+            curves.append(-q / q[:, -1:] * share[:, None] / a)
+        return law.astype(np.int64), curves
 
 
 def concat[R: (VariancePairs, Hits)](parts: Sequence[R]) -> R:
@@ -614,16 +647,9 @@ def _status(pending: BoolArray, value: FloatArray) -> NDArray[np.int8]:
 
 
 def requests(tables: Sequence[pa.Table]) -> list[tuple[int, date, int]]:
-    """The security targets the forecast tables need, once each, in order; a table
-    without ``horizon_sessions`` (VaR's) is of one session."""
-    keys = []
-    for t in tables:
-        n = t.num_rows
-        one = "horizon_sessions" not in t.schema.names
-        h = np.ones(n, dtype=np.int64) if one else _column(t, "horizon_sessions", np.int64)
-        keys.append(
-            _pack(_column(t, "security_id", np.int64), _column(t, "origin_date", np.int64), h)
-        )
+    """The security targets the forecast tables need, once each, in order."""
+    names = ("security_id", "origin_date", "horizon_sessions")
+    keys = [_pack(*(_column(t, c, np.int64) for c in names)) for t in tables]
     packed = np.unique(np.concatenate(keys)) if keys else np.zeros(0, dtype=np.int64)
     sid = packed >> (_ORIGIN_BITS + _HORIZON_BITS)
     origin = (packed >> _HORIZON_BITS) & ((1 << _ORIGIN_BITS) - 1)
@@ -675,7 +701,7 @@ def pair_variance(
 def pair_var(
     forecasts: pa.Table, lookup: Lookup, *, sessions: Sequence[date], labels: Labels | None = None
 ) -> Hits:
-    """One-session VaR forecasts (:func:`var_accuracy`'s table) joined to their targets."""
+    """VaR and ES forecasts (:func:`var_accuracy`'s table) joined to their targets."""
     targets = _frame(lookup)
     n = forecasts.num_rows
     tail = _column(forecasts, "tail", np.float64)
@@ -685,9 +711,10 @@ def pair_var(
     if np.any(place < 0):
         raise InputError(f"a VaR tail probability is 0.05 or 0.01, got {tail[place < 0][0]}")
     var = _column(forecasts, "var", np.float64)
-    if not np.all(np.isfinite(var) & (var > 0.0)):
-        raise InputError("VaR must be a positive finite loss")
-    rows, at = _join(forecasts, np.ones(n, dtype=np.int64), targets, labels)
+    es = _column(forecasts, "es", np.float64)
+    if not np.all(np.isfinite(var) & (var > 0.0) & np.isfinite(es) & (es >= var)):
+        raise InputError("VaR must be a positive finite loss, and ES at least VaR")
+    rows, at = _join(forecasts, _column(forecasts, "horizon_sessions", np.int64), targets, labels)
     excess = targets.excess_return[at]
     status = _status(targets.pending[at], excess)
     days = np.array([_day_number(d) for d in sessions], dtype=np.int64)
@@ -695,7 +722,18 @@ def pair_var(
     if np.any(position >= days.size) or np.any(days[position] != rows["origin"]):
         raise InputError("an origin of a VaR forecast is not an XNYS session given")
     hit = (status == _IS_SCORED) & (np.nan_to_num(excess) < -var)
-    return Hits(**rows, status=status, tail=place, position=position, hit=hit)
+    nu, skew = (_column(forecasts, c, np.float64) for c in ("nu", "skew_lambda"))
+    return Hits(
+        **rows,
+        status=status,
+        tail=place,
+        position=position,
+        hit=hit,
+        excess_share=np.where(hit, np.nan_to_num(excess) / es, 0.0),
+        var_share=var / es,
+        nu=np.where(np.isnan(nu), math.inf, nu),
+        skew=np.nan_to_num(skew),
+    )
 
 
 def _ordered(rows: _Rows, *extra: NDArray[Any]) -> IntArray:
@@ -897,6 +935,7 @@ def variance_accuracy(
     benchmark_of: Mapping[str, str],
     cadence: Cadence,
     labels: Labels | None = None,
+    track_record: Collection[tuple[str, int]] = (),
 ) -> pa.Table:
     """Accuracy aggregates of variance forecasts (module docstring; §9.1, §9.3).
 
@@ -906,15 +945,23 @@ def variance_accuracy(
     ``session_variance``, the list σ²_{t+k|t}, k = 1 … h. ``benchmark_of`` maps each
     challenger's code to its benchmark's; a benchmark is not in it. ``cadence`` is the
     origins' (daily or month-end), which sets the HAC lag floor. ``labels`` give the
-    regime, size and liquidity slices.
+    regime, size and liquidity slices. ``track_record`` are the (series, horizon) pairs
+    reported without a significance claim (§9.6): no Diebold–Mariano rows.
     """
     return variance_rows(
-        pair_variance(forecasts, lookup, labels), benchmark_of=benchmark_of, cadence=cadence
+        pair_variance(forecasts, lookup, labels),
+        benchmark_of=benchmark_of,
+        cadence=cadence,
+        track_record=track_record,
     )
 
 
 def variance_rows(
-    pairs: VariancePairs, *, benchmark_of: Mapping[str, str], cadence: Cadence
+    pairs: VariancePairs,
+    *,
+    benchmark_of: Mapping[str, str],
+    cadence: Cadence,
+    track_record: Collection[tuple[str, int]] = (),
 ) -> pa.Table:
     """:func:`variance_accuracy` over pairs already made: a month's, whole."""
     p = pairs
@@ -942,7 +989,7 @@ def variance_rows(
             for name, value in zip(("mz_alpha", "mz_beta", "mz_r2"), _mz(rv, f), strict=True):
                 exists = value is not None
                 out.add(cell, tally, name, value, n if exists else 0, flagged if exists else 0)
-            if series in benchmark_of:
+            if series in benchmark_of and (series, h) not in track_record:
                 i = i[~np.isnan(theirs[i])]
                 _, d, _, _ = _by_origin(p, i, theirs)
                 stat, p_less, _lags = _dm(d, h, cadence)
@@ -1116,12 +1163,19 @@ def period_of(pairs: VariancePairs, *, benchmark_of: Mapping[str, str]) -> Perio
 
 
 #: A comparison's verdict: the challenger's QLIKE′ is significantly less than its
-#: benchmark's at the report's level (``beats``), it is not (``does_not_beat``), or
-#: the test does not exist (``not_testable``).
-VERDICTS = ("beats", "does_not_beat", "not_testable")
+#: benchmark's at the report's level (``beats``), it is not (``does_not_beat``),
+#: the test does not exist (``not_testable``), or none is made (``not_tested``: a track
+#: record without a significance claim, §9.6).
+VERDICTS = ("beats", "does_not_beat", "not_testable", "not_tested")
 
 
-def comparisons(losses: PeriodLosses, *, cadence: Cadence, alpha: float) -> list[dict[str, Any]]:
+def comparisons(
+    losses: PeriodLosses,
+    *,
+    cadence: Cadence,
+    alpha: float,
+    track_record: Collection[tuple[str, int]] = (),
+) -> list[dict[str, Any]]:
     """Each challenger against its benchmark over the period, per horizon, level,
     entity, slice and provenance (ADR 0003 decision 6, ADR 0007): the mean QLIKE′ of each
     over the pairs both scored, the Diebold–Mariano statistic on the per-origin mean
@@ -1130,7 +1184,8 @@ def comparisons(losses: PeriodLosses, *, cadence: Cadence, alpha: float) -> list
     (methodology §9.8, conditions 1 and 2). Live and backfilled are never pooled;
     ``fallback_with`` and ``fallback_without`` are the rows with and without a fallback.
     Counts are the challenger's: forecasts scored, pending and refused; ``n_months``,
-    the calendar months of the origins compared."""
+    the calendar months of the origins compared. A (series, horizon) pair in
+    ``track_record`` has its means and no test."""
     if not 0.0 < alpha < 0.5:
         raise InputError(f"a report's significance level is in (0, 0.5), got {alpha}")
     rows = []
@@ -1142,8 +1197,11 @@ def comparisons(losses: PeriodLosses, *, cadence: Cadence, alpha: float) -> list
         scored, pending, refused = losses.counts[cell]
         o = _Origins.join(losses.paired.get(cell, []))
         mine, theirs, d = float(o.challenger.sum()), float(o.benchmark.sum()), o.difference
-        stat, p, lags = _dm(d, h, cadence)
-        if stat is None or p is None:
+        untested = (series, h) in track_record
+        stat, p, lags = (None, None, None) if untested else _dm(d, h, cadence)
+        if untested:
+            verdict = "not_tested"
+        elif stat is None or p is None:
             verdict = "not_testable"
         else:
             verdict = "beats" if p < alpha and mine < theirs else "does_not_beat"
@@ -1276,15 +1334,17 @@ def promotion(
 def var_accuracy(
     forecasts: pa.Table, lookup: Lookup, *, sessions: Sequence[date], labels: Labels | None = None
 ) -> pa.Table:
-    """Accuracy aggregates of one-session VaR on daily origins (module docstring; §9.4).
+    """Accuracy aggregates of VaR and ES (module docstring; §9.4).
 
-    ``forecasts``: one row per series, (level, entity or security, origin) and tail
-    probability, with ``series_code``, ``level``, ``entity_code``, ``security_id``,
-    ``origin_date``, ``provenance``, ``input_dq``, ``fallback``, ``tail`` (a, 0.05 or
-    0.01) and ``var``, the loss about the risk-free return, −q_a σ_{t+1|t} (positive).
-    Targets are the one-session ones; the hit is the excess return below −``var``.
-    ``sessions`` are the XNYS sessions, so that only hits on consecutive sessions make a
-    transition.
+    ``forecasts``: one row per series, (level, entity or security, origin), horizon and
+    tail probability, with ``series_code``, ``level``, ``entity_code``, ``security_id``,
+    ``origin_date``, ``horizon_sessions``, ``provenance``, ``input_dq``, ``fallback``,
+    ``tail`` (a, 0.05 or 0.01), ``var`` and ``es``, the losses about the risk-free return,
+    −q_a √V_t(h) and e_a √V_t(h) (positive), and ``nu`` and ``skew_lambda``, the
+    standardized law's (``nu`` null for the Normal, ``skew_lambda`` null for no skew). A
+    horizon above one session is given on origins h sessions apart, so that no two
+    windows overlap. The hit is the excess return below −``var``. ``sessions`` are the
+    XNYS sessions: only hits h sessions apart make a transition.
     """
     return var_rows(pair_var(forecasts, lookup, sessions=sessions, labels=labels))
 
@@ -1304,19 +1364,80 @@ def var_rows(hits: Hits) -> pa.Table:
                 tally = _Tally.of(v, members)
                 i = members[v.status[members] == _IS_SCORED]
                 flagged = int(np.count_nonzero(v.input_dq[i]))
-                tests = _var_tests(v.entity[i], v.position[i], v.hit[i], tail)
-                for name, value in tests.items():
+                tests = _var_tests(v.entity[i], v.position[i], v.hit[i], tail, h)
+                es = _Z2.of(v, i, k)
+                for name, value in {**tests, **es.statistics(tail)}.items():
                     out.add(cell, tally, name, value, int(i.size), flagged)
     return out.table()
 
 
+@lru_cache(maxsize=1024)
+def _uniforms(origin: int, horizon: int) -> tuple[IntArray, FloatArray]:
+    """An origin's :data:`ES_DRAWS` uniform draws, one a simulated history: those in the
+    widest tail, by the history's number. Seeded by the origin, so a history is the same
+    in every cell, series and run."""
+    u = np.random.default_rng([ES_SEED, horizon, origin]).random(ES_DRAWS)
+    inside = np.flatnonzero(u < max(TAILS))
+    return inside, np.maximum(u[inside], 1e-300)
+
+
+@dataclass
+class _Z2:
+    """What the ES backtest of some hits at one tail rests on, additive over origins:
+    their number T, ∑ x I/(a ES) as observed, and the same sum in each simulated history
+    (§9.4). In a history one uniform draw is each origin's, for every entity there: the
+    cross-section moves together, so its dependence never makes the test look surer than
+    it is, and for one entity it is the textbook simulation."""
+
+    n: int
+    observed: float
+    drawn: FloatArray
+
+    @staticmethod
+    def of(hits: Hits, members: IntArray, k: int) -> _Z2:
+        """Of the scored ``members``, all of one horizon and of tail ``k``."""
+        a = TAILS[k]
+        drawn = np.zeros(ES_DRAWS)
+        n = int(members.size)
+        if n == 0:
+            return _Z2(0, 0.0, drawn)
+        law, curves = hits._laws
+        origins, at = np.unique(hits.origin[members], return_inverse=True)
+        count = sparse.csr_matrix(
+            (np.ones(n), (at, law[members])), shape=(origins.size, curves[k].shape[0])
+        )
+        there = count @ curves[k]
+        h = int(hits.horizon[members[0]])
+        shares = np.log(_TAIL_SHARES)
+        for t, origin in enumerate(origins.tolist()):
+            history, u = _uniforms(origin, h)
+            hit = u < a
+            drawn[history[hit]] += np.interp(np.log(u[hit] / a), shares, there[t])
+        return _Z2(n, float(hits.excess_share[members].sum()) / a, drawn)
+
+    def add(self, other: _Z2) -> None:
+        self.n += other.n
+        self.observed += other.observed
+        self.drawn += other.drawn
+
+    def statistics(self, tail: float) -> dict[str, float | None]:
+        """Z2 = 1 + ∑ x I/(T a ES), and the share of the histories with one no greater."""
+        name = _TAIL_NAMES[tail]
+        if self.n == 0:
+            return {f"es_z2_{name}": None, f"es_z2_p_{name}": None}
+        return {
+            f"es_z2_{name}": 1.0 + self.observed / self.n,
+            f"es_z2_p_{name}": float(np.mean(self.drawn <= self.observed)),
+        }
+
+
 def _var_tests(
-    entity: IntArray, position: IntArray, hit: BoolArray, tail: float
+    entity: IntArray, position: IntArray, hit: BoolArray, tail: float, horizon: int
 ) -> dict[str, float | None]:
     """The hit rate, Kupiec's p and Christoffersen's conditional coverage p of hits, by
     their measures' names; None where they do not exist."""
     name, n, total = _TAIL_NAMES[tail], int(hit.size), int(np.count_nonzero(hit))
-    counts = _transitions(entity, position, hit)
+    counts = _transitions(entity, position, hit, horizon)
     return {
         f"var_hit_rate_{name}": total / n if n else None,
         f"kupiec_p_{name}": G.kupiec(hit.astype(np.int64), alpha=tail).p_value if n else None,
@@ -1328,11 +1449,14 @@ def _var_tests(
     }
 
 
-def _transitions(entity: IntArray, position: IntArray, hit: BoolArray) -> tuple[int, int, int, int]:
-    """n₀₀, n₀₁, n₁₀, n₁₁ pooled over entities, a pair only on consecutive sessions."""
+def _transitions(
+    entity: IntArray, position: IntArray, hit: BoolArray, horizon: int
+) -> tuple[int, int, int, int]:
+    """n₀₀, n₀₁, n₁₀, n₁₁ pooled over entities, a pair only on origins ``horizon``
+    sessions apart, whose windows follow one another."""
     by = np.lexsort((position, entity))
     e, k, x = entity[by], position[by], hit[by].astype(np.int64)
-    follows = (np.diff(e) == 0) & (np.diff(k) == 1)
+    follows = (np.diff(e) == 0) & (np.diff(k) == horizon)
     n = np.bincount((2 * x[:-1] + x[1:])[follows], minlength=4)
     return int(n[0]), int(n[1]), int(n[2]), int(n[3])
 
@@ -1620,6 +1744,9 @@ _EVALUATION_NAME = re.compile(
 )
 
 
+_VAR_STATISTICS = ("var_", "kupiec_", "christoffersen_", "es_")
+
+
 def evaluation_name(base: str, horizon: int, provenance: str) -> str:
     """``<statistic>_h<h>_<provenance>``, the name of a score run's whole-run statistic."""
     return f"{base}_h{horizon}_{_check_provenance(provenance)}"
@@ -1660,9 +1787,9 @@ class RunStatistics:
     - ``n_forecasts``; ``pending_share`` and ``refused_share``, of the forecasts, for the
       variance measure; ``qlike`` (mean L_Q over the scored pairs with RV > 0);
       ``mz_beta`` and ``mz_beta_gap`` = |β − 1| (levels, pooled);
-    - at one session, per tail (``95``, ``99``), from the hits: ``var_hit_rate``,
-      ``kupiec_p`` and ``christoffersen_p`` over every scored hit, transitions on
-      consecutive sessions of one entity.
+    - at one session and ten, per tail (``95``, ``99``), from the hits: ``var_hit_rate``,
+      ``kupiec_p`` and ``christoffersen_p`` over every scored hit, transitions between
+      windows of one entity that follow one another; ``es_z2`` and ``es_z2_p``.
 
     Accumulated month by month (:meth:`add`), keeping of each scored forecast only what
     the pooled statistics need. A statistic that does not exist is null."""
@@ -1671,9 +1798,10 @@ class RunStatistics:
     pairs: dict[tuple[str, str, int, str], list[tuple[FloatArray, FloatArray]]] = field(
         default_factory=dict
     )
-    hits: dict[tuple[str, str, str, int], list[tuple[NDArray[Any], ...]]] = field(
+    hits: dict[tuple[str, str, str, int, int], list[tuple[NDArray[Any], ...]]] = field(
         default_factory=dict
     )
+    es: dict[tuple[str, str, str, int, int], _Z2] = field(default_factory=dict)
 
     def add(self, pairs: VariancePairs, hits: Hits | None) -> None:
         for (series, h, level, _entity, _, prov), group in _groups(pairs, _ordered(pairs), False):
@@ -1685,17 +1813,25 @@ class RunStatistics:
             counts[2] += int(np.count_nonzero(status == _IS_REFUSED))
             i = group[status == _IS_SCORED]
             self.pairs.setdefault(key, []).append((pairs.forecast[i], pairs.realized[i]))
-        if hits is None:
-            return
+        if hits is not None:
+            self._add_hits(hits)
+
+    def _add_hits(self, hits: Hits) -> None:
         order = _ordered(hits, hits.tail.astype(np.int64))
-        for (series, _h, level, _entity, _, prov), group in _groups(hits, order, False):
+        for (series, h, level, _entity, _, prov), group in _groups(hits, order, False):
             for k in range(len(TAILS)):
                 i = group[hits.tail[group] == k]
                 if i.size:
                     i = i[hits.status[i] == _IS_SCORED]
-                    self.hits.setdefault((series, level, prov, k), []).append(
+                    of = (series, level, prov, h, k)
+                    self.hits.setdefault(of, []).append(
                         (hits.entity[i], hits.position[i].astype(np.int32), hits.hit[i])
                     )
+                    z2 = _Z2.of(hits, i, k)
+                    if of in self.es:
+                        self.es[of].add(z2)
+                    else:
+                        self.es[of] = z2
 
     def table(self) -> pa.Table:
         rows: list[dict[str, Any]] = []
@@ -1714,12 +1850,13 @@ class RunStatistics:
                 ("mz_beta_gap", None if beta is None else abs(beta - 1.0)),
             ):
                 rows.append(_evaluation_row(series, level, evaluation_name(base, h, prov), value))
-        for series, level, prov, k in sorted(self.hits):
-            kept = self.hits[(series, level, prov, k)]
+        for of in sorted(self.hits):
+            series, level, prov, h, k = of
+            kept = self.hits[of]
             entity, position, hit = (np.concatenate([p[j] for p in kept]) for j in range(3))
-            tests = _var_tests(entity, position.astype(np.int64), hit, TAILS[k])
-            for base, value in tests.items():
-                rows.append(_evaluation_row(series, level, evaluation_name(base, 1, prov), value))
+            tests = _var_tests(entity, position.astype(np.int64), hit, TAILS[k], h)
+            for base, value in {**tests, **self.es[of].statistics(TAILS[k])}.items():
+                rows.append(_evaluation_row(series, level, evaluation_name(base, h, prov), value))
         return _diagnostic_table(rows)
 
 
@@ -1801,7 +1938,16 @@ class DiagnosticsConfig:
         object.__setattr__(self, "thresholds", ordered)
 
     def threshold(self, scope: str, name: str) -> Threshold | None:
+        """The threshold that judges a statistic, or None. An evaluation row is judged
+        up to 63 sessions, and a VaR or ES one at one session: the ten-day figures are a
+        stated approximation (§6.11) and a longer horizon a track record without
+        significance claims (§9.6)."""
         base = base_name(scope, name)
+        if scope == "evaluation":
+            m = _EVALUATION_NAME.match(name)
+            assert m is not None  # base_name refused any other
+            if int(m.group("h")) > (1 if base.startswith(_VAR_STATISTICS) else 63):
+                return None
         for t in self.thresholds:
             if t.scope == scope and t.name == base:
                 return t
