@@ -251,7 +251,8 @@ from norn. One test that only `norn.data` imports `duk`.
 ## Budget
 
 The CI suite stays under about three minutes, as fu's does, on the runner's four cores
-(`pytest-xdist`, a file's tests on one worker; `make test` runs it on one). Simulations use fixed
+(`pytest-xdist`, a file's tests on one worker) and in two parts, a runner each; `make
+test` runs it whole on one core. Simulations use fixed
 seeds and the shortest series that gives the stated tolerance; the golden fixture is
 computed once per test session and shared (about 50 securities × 13 refits × 2 models,
 about a minute on one core); the cross-check job reuses a cached `ag` build, so it is
