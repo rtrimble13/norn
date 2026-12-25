@@ -825,6 +825,38 @@ flagged; capped and blended above 63): a fixed source, so the benchmark does not
 when a promotion does. Parameter uncertainty in μ̂ and β is excluded; the interval is too
 narrow by that amount, which coverage (§9.5) measures.
 
+### 7.6 The return run
+
+*Made exact with `us_ret_v1`'s run (norn#19, norn#29), `norn.ret_run`:*
+
+- **No state.** The origins are the month-end sessions from the run's first date to its
+  last, none before `forecast_origin_start`. Each reads the months its windows hold, none
+  before `ret_history_start`, and the one before them (§7.1), so a run of one month gives, bit for bit, the rows a run of years gives at that month; a backfill is
+  `norn compute --run-type backfill` over a range.
+- **Two models' runs, read from their artifacts** and never recomputed: a run of
+  `ret_variance_model` for V_i(h) and one of `ret_cma_model` for the ERP. Every origin
+  must be in exactly one given run of each; an origin in none, or in two, refuses the
+  run (exit 3), as does a run whose configuration is not its named version's. Each run
+  read is in the manifest (`norn_run`: run id, manifest sha256, model, provenance) and so
+  in the run id.
+- **V_i(h)** is §6.6's sum from the run's stored state: the row's v₁, the parameters of
+  the refit the row was filtered with (α + β = 1 and ω = 0 on the EWMA state), and above
+  63 sessions the V̄ of **the origin's own month-end**, whether that month's refit was
+  accepted or not. A carried fit's refit is found in any run given of that model; one in
+  none, or in two with different parameters, refuses the run. A row with no v₁, or a
+  horizon above 63 without a V̄, is `variance_missing`.
+- **ERP_a(h)** from the `cma` rows of `ac_cma_building_block_exval` (US equity) and
+  `ac_cma_cash` at the same origin and `erp_cma_horizon`: μ and s² as their
+  `assumptions` hold them. Either absent: `erp_missing` for every security there.
+- **The peers and the market** are §4.3's aggregates, built in the run with the variance
+  model's bars, screen, coverage and aggregate rules, which come with its version; the
+  bucket is the review of t itself.
+- **The rows** go to `security_monthend`: M(h) as `exp_log_return`, √V(h) `pred_sd`, F(h)
+  `rf_component`, and for the CAPM-implied return `beta` and ERP_a(h) `erp`. `variance` is
+  null (it is another model's). `flags`' fallback bit and `input_dq` are the variance
+  row's, whose fit window holds every month used here. Each value not made has no row and
+  is counted by its reason, one per security, series, origin and horizon.
+
 ## 8. Capital market assumptions
 
 `us_cma_v1`, month-end, Y ∈ {3, 5, 10}. Every CMA table lists the fixed assumptions as
@@ -1422,7 +1454,8 @@ the test. A new input path joins the test in the same commit.
 month-end refit with the attribute snapshots beginning on t* + 1 and two delistings after
 it. Coverage, the realized estimates, the aggregates and the walk-forward are compared
 table by table, each cut at the column that dates its rows; V̄ (§6.10) joins as the
-walk-forward's `anchors`, and the aggregates' own test holds the review at a run's last
+walk-forward's `anchors`; the return run (§7.6) joins with the runs it reads, their rows
+of a later origin or refit rewritten too; and the aggregates' own test holds the review at a run's last
 month-end, read from t_m alone. A later row has its values
 scaled, its flags flipped and its labels changed, and later lifecycle events move later
 still. Three things are held, each with its reason in the test: identifiers and the
@@ -1627,6 +1660,8 @@ at VM-A5, were confirmed by 2026-12-15.
 | `bill_rule` | 91 days, 360-day basis | ret, cma | §7.1, §8.4 | fafnir's rule for DTB3, a 91-day bill's discount rate (migration 0050); named at A5-1 |
 | `return_sd_source` | `us_vol_v1` GARCH-t as served | ret | §7.5 | fixed, not "the promoted model" |
 | `return_horizons` | 21, 63, 126, 252 | ret | §7 | the catalog |
+| `ret_history_start` | 1999-03-01 | ret | §7.6 | `cma_history_start`'s value and reason: the first month a window may hold, with the month before it read |
+| `ret_variance_model`, `ret_cma_model` | `us_vol_v1@1`, `us_cma_v1@1` | ret | §7.6 | the versions whose runs it reads; a new version of either is a new version of this |
 | `cma_horizons` | 3, 5, 10 years | cma | §8 | the catalog |
 | `cma_inflation` | 0.025 | cma | §8.2 | confirmed by the owner, 2026-12-14; Phase C replaces it |
 | `cma_real_growth` | 0.020 | cma | §8.2 | confirmed by the owner, 2026-12-14; aggregate, not per share |

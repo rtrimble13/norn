@@ -148,3 +148,12 @@ has said so, and the permission prompt is where that is said. The three skills o
 decision 7, when written (VM-A12), state the levels; their host steps stay in fafnir's
 `fafnir-forecasts` skill.
 
+## Amendment (2026-12-25): the flags of a return run (norn#19)
+
+`norn compute` and `norn run reproduce` take `--artifact DIR` (repeated), the runs a
+return model reads, and `--input-model-file F` (repeated), for a version it names that is
+in a file; `compute` also takes `--provenance F`. `norn registry export` takes
+`--input-model-file`. All refuse (exit 2) a model that reads no run. A return model
+refuses `--state-dir`, and `norn backfill` refuses it as it does a CMA model: it keeps no
+state, so its backfill is `norn compute --run-type backfill` over a range. (ADR 0006's
+amendment of the same date.)

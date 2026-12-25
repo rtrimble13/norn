@@ -90,6 +90,10 @@ Identities that hold exactly, checked to machine tolerance:
   Ledoit–Wolf intensity on small hand examples; geometric and arithmetic forms of a CMA
   agree with the stated relation; a covariance is symmetric and PSD, and a planted
   non-PSD input is refused.
+- **The return run.** β, the shrunk mean, the served variance and the ERP of the golden
+  run are recomputed from the raw reads and the input runs' stored rows by another path;
+  the V̄ of a carried fit and of an EWMA row, and every refusal of an input run, on small
+  tables made for it (`tests/test_ret_run.py`).
 
 ### 4. Point-in-time leakage
 

@@ -6,7 +6,15 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
-from norn.model import US_CMA_V1_1, US_VOL_V1_1, AssetClass, ModelVersion, UsCmaConfig
+from norn.model import (
+    US_CMA_V1_1,
+    US_RET_V1_1,
+    US_VOL_V1_1,
+    AssetClass,
+    ModelVersion,
+    UsCmaConfig,
+    UsRetConfig,
+)
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "golden"
 #: What norn.data.FixtureSource serves.
@@ -66,3 +74,25 @@ def golden_cma_model() -> ModelVersion:
         reverse_optimization=replace(base.reverse_optimization, ro_reference_weights=weights),
     )
     return replace(US_CMA_V1_1, name="golden_cma", config=config)
+
+
+def golden_ret_model() -> ModelVersion:
+    """``golden_ret@1``, the fixture's return model version: ``us_ret_v1@1``'s
+    configuration and series on the fixture's history and first origin, reading the runs
+    of ``golden_vol@1`` and ``golden_cma@1``. Its windows hold the fixture's months, 23 at
+    the first origin and 35 at the last."""
+    base = US_RET_V1_1.config
+    assert isinstance(base, UsRetConfig)
+    config = replace(
+        base,
+        forecast_origin_start=FIRST_ORIGIN,
+        history_start=GOLDEN_CMA_HISTORY,
+        variance_model="golden_vol@1",
+        cma_model="golden_cma@1",
+    )
+    return replace(US_RET_V1_1, name="golden_ret", config=config)
+
+
+def golden_inputs() -> dict[str, ModelVersion]:
+    """The versions ``golden_ret@1`` names, as ``--input-model-file`` gives them."""
+    return {m.spec: m for m in (golden_model(), golden_cma_model())}

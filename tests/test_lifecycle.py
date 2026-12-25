@@ -128,7 +128,7 @@ def test_series_add_dry_run_writes_nothing(tmp_path: Path) -> None:
         ({"benchmark": "sec_vol_garch_t"}, InputError, "not a benchmark"),
         ({"target": "realized"}, InputError, "norn.realized"),
         ({"level": "aggregate"}, InputError, "aggregates"),
-        ({"target": "return"}, NotImplementedError, r"VM-A5 \(norn#19"),
+        ({"target": "return"}, InputError, "norn.returns"),
         ({"level": "asset_class"}, NotImplementedError, r"VM-A5 \(norn#21"),
     ],
 )

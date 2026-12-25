@@ -258,7 +258,8 @@ def _registry_export(args: argparse.Namespace) -> Result:
     from norn.library import write_registry
 
     model = _model(args)
-    doc = write_registry(model, args.out, git_commit(allow_dirty=True))
+    named = _model_files(args.input_model_file)
+    doc = write_registry(model, args.out, git_commit(allow_dirty=True), named)
     return {
         "path": str(args.out),
         "sha256": hashlib.sha256(args.out.read_bytes()).hexdigest(),
@@ -274,6 +275,37 @@ def _date(text: str) -> date:
         return date.fromisoformat(text)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"{text!r} is not a date (YYYY-MM-DD)") from exc
+
+
+def _add_input_runs(sub: argparse.ArgumentParser, *, provenance: bool = True) -> None:
+    """The runs a return model reads (``us_ret_v1``: runs of the two models its
+    configuration names)."""
+    sub.add_argument(
+        "--artifact",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="RUN",
+        help="a run the model reads, by its artifact directory (a return model's run: the "
+        "volatility and CMA runs that hold its month-ends; repeated)",
+    )
+    sub.add_argument(
+        "--input-model-file",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="F",
+        help="the model file of a version --artifact's runs were made with that norn does "
+        "not build in (repeated)",
+    )
+    if provenance:
+        sub.add_argument(
+            "--provenance",
+            type=Path,
+            metavar="F",
+            help="fafnir's decision of each run's provenance: a JSON object of run id to "
+            "live or backfilled",
+        )
 
 
 def _compute(args: argparse.Namespace) -> Result:
@@ -292,6 +324,9 @@ def _compute(args: argparse.Namespace) -> Result:
         allow_dirty=args.allow_dirty,
         workers=args.workers,
         batch_size=args.batch_size,
+        artifacts=args.artifact,
+        input_models=_model_files(args.input_model_file),
+        provenance_of=_provenance(args.provenance),
     )
     return result.summary()
 
@@ -356,6 +391,8 @@ def _reproduce(args: argparse.Namespace) -> Result:
         workers=args.workers,
         batch_size=args.batch_size,
         work_dir=args.work_dir,
+        artifacts=args.artifact,
+        input_models=_model_files(args.input_model_file),
     )
     return result.summary()
 
@@ -381,8 +418,10 @@ def _add_reproduce(run_group: Any) -> None:
         "--state-dir",
         type=Path,
         metavar="DIR",
-        help="the state the run started from, and the one it left (a model run; required)",
+        help="the state the run started from, and the one it left (a volatility model's "
+        "run; required there)",
     )
+    _add_input_runs(sub, provenance=False)
     sub.add_argument(
         "--work-dir",
         type=Path,
@@ -462,8 +501,9 @@ def _add_compute(top: Any) -> None:
         type=Path,
         metavar="DIR",
         help="the run state: read as of the session before --from, left as of --to "
-        "(a volatility model's run; required there; a CMA model keeps none)",
+        "(a volatility model's run; required there; a CMA or a return model keeps none)",
     )
+    _add_input_runs(sub)
     sub.add_argument(
         "--out", type=Path, required=True, metavar="DIR", help="where the artifact goes"
     )
@@ -485,6 +525,12 @@ def _model_files(paths: Sequence[Path]) -> dict[str, ModelVersion]:
 
     models = [load_model_file(p) for p in paths]
     return {m.spec: m for m in models}
+
+
+def _provenance(path: Path | None) -> dict[str, str] | None:
+    from norn import scoring
+
+    return None if path is None else dict(scoring.load_provenance(path))
 
 
 def _score(args: argparse.Namespace) -> Result:
@@ -736,6 +782,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_model_args(export)
     export.add_argument("--out", type=Path, required=True, metavar="F", help="the file to write")
+    export.add_argument(
+        "--input-model-file",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="F",
+        help="the model file of a version a return model names that norn does not build in "
+        "(repeated)",
+    )
     export.set_defaults(handler=_registry_export, name="registry export", planned=False)
     return parser
 

@@ -366,3 +366,27 @@ decided in building it, against decision 13.
    the files and rows compared, the tolerance, the differences above and the verdict
    on the leaving state (`identical`, `within tolerance`, or `not compared: …`). On a
    mismatch the error carries the same fields and the list of `problems`.
+
+## Amendment (2026-12-25): a compute run that reads other runs (`us_ret_v1`, norn#19)
+
+Decision 1 stands: the warehouse is read only through `duk`. A return model also reads
+what another model of norn forecast, and it reads that from the run's own artifact, as a
+score run does, never by recomputing it.
+
+1. `norn compute` takes `--artifact` (repeated) for a return model, and refuses it for
+   any other. Each run's files are checked against its manifest, and its model hash
+   against the version the return model names, before a row is read.
+2. Every origin is in exactly one given run of each model it reads. None, or two, is a
+   refusal (exit 3): which of two runs is served is fafnir's to say, not norn's to guess.
+3. Each run read is an input of the manifest, the `norn_run` entry the contract already
+   has for a score run: `run_id`, `manifest_sha256`, model and `provenance`. A run given
+   and not read is not named. The entries are in the run id, so a return run over
+   another variance run is another run.
+4. `--provenance F` (fafnir's file, as for `norn score`) states each run's provenance;
+   without it a run's own type does.
+5. `norn run reproduce` needs the same runs: `--artifact` again. A run whose manifest
+   hash is not the one recorded gives another run id, so it cannot pass as the original.
+
+The contract's schema is unchanged. Its meaning widens: a `norn_run` input of a **compute**
+run may name a run of another model. fafnir's loader checks each against the runs it
+holds, and must accept another model's there; a score run's still name its own.

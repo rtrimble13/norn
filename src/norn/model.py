@@ -6,8 +6,8 @@ Built: the universe, aggregates, GARCH, EWMA, realized, HAR and walk-forward sec
 (VM-A4); a model version, its configuration as a document and back
 (:func:`config_to_dict`, :func:`config_from_dict`), and ``us_vol_v1@1`` (A6-6, norn#29);
 the covariance and CMA sections and ``us_cma_v1``'s configuration as a document
-(A5-4, A5-3). ``us_ret_v1`` and ``us_cma_v1`` wait on VM-A5: resolving them raises
-``NotImplementedError`` naming their milestone and issue.
+(A5-4, A5-3); ``us_ret_v1``'s, which names the versions of the two models it reads
+(A5-1, A6-6).
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from datetime import date
 from types import UnionType
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
-from norn._planned import planned
 from norn.errors import InputError
 
 #: The GARCH fit window and the history a fit needs (methodology §6.9, Appendix A):
@@ -542,8 +541,8 @@ LONG_RUN_V1 = LongRunConfig(
 
 # ---------------------------------------------------------------------------------------
 # The security-return benchmarks (methodology §7; ADR 0003). Delivered by A5-1, norn#19.
-# ``us_ret_v1``'s configuration holds this section beside the versions of ``us_vol_v1``
-# and ``us_cma_v1`` it reads, once ``us_cma_v1`` exists (A5-3).
+# ``us_ret_v1``'s configuration (:class:`UsRetConfig`) holds this section beside the
+# versions of ``us_vol_v1`` and ``us_cma_v1`` it reads.
 # ---------------------------------------------------------------------------------------
 
 #: The shortest horizon a return forecast is stored at (§7.4): below it the stated
@@ -1013,6 +1012,55 @@ US_CMA_CONFIG_V1 = UsCmaConfig(
 
 
 @dataclass(frozen=True)
+class UsRetConfig:
+    """``us_ret_v1``'s whole configuration: the benchmarks' numbers and the two model
+    versions they read (ADR 0008 decision 4; methodology §7.3, §7.6).
+
+    The variance model gives the predictive variance, and with it the settings the
+    benchmarks share with it, each stated once, there: the coverage universe, the return
+    screen, the aggregates (the market a β is on, the size buckets a mean is shrunk in)
+    and the cap and blend above 63 sessions. The CMA model gives the equity premium.
+    Both are named by version, so another version of either is another version of this.
+    """
+
+    #: `forecast_origin_start` (§6.9): one date with ``us_vol_v1``'s; the first origin
+    #: is the first month-end session on or after it.
+    forecast_origin_start: date
+    #: `ret_history_start` (§7.6): the first month whose return a window of §7.2 or §7.3
+    #: may hold, one date with ``us_cma_v1``'s `cma_history_start`. Before it the
+    #: windows are shorter than `js_window_months`, whatever a run's first origin.
+    history_start: date
+    #: The model version whose ``return_sd_source`` series serves V_i(h) (§7.5).
+    variance_model: str
+    #: The model version whose ex-valuation equity and cash figures give the ERP (§7.3).
+    cma_model: str
+    returns: ReturnsConfig
+
+    def __post_init__(self) -> None:
+        problems: list[str] = []
+        if self.history_start.day != 1 or self.history_start >= self.forecast_origin_start:
+            problems.append(
+                "history_start is the first day of a month before forecast_origin_start"
+            )
+        for name in ("variance_model", "cma_model"):
+            model, at, version = getattr(self, name).partition("@")
+            if not (at and model and version):
+                problems.append(f"{name} is NAME@VERSION")
+        if problems:
+            raise ValueError("UsRetConfig: " + "; ".join(problems))
+
+
+#: Version 1 (methodology Appendix A).
+US_RET_CONFIG_V1 = UsRetConfig(
+    forecast_origin_start=US_CMA_CONFIG_V1.forecast_origin_start,
+    history_start=US_CMA_CONFIG_V1.history_start,
+    variance_model="us_vol_v1@1",
+    cma_model="us_cma_v1@1",
+    returns=RETURNS_V1,
+)
+
+
+@dataclass(frozen=True)
 class WalkForwardConfig:
     """The walk-forward schedule and the fallback rule, with the sections they drive.
 
@@ -1205,6 +1253,22 @@ def cma_config_from_dict(data: Any) -> UsCmaConfig:
     return config
 
 
+def ret_config_to_dict(config: UsRetConfig) -> dict[str, Any]:
+    """``us_ret_v1``'s configuration as its model document holds it, as
+    :func:`config_to_dict` writes ``us_vol_v1``'s."""
+    plain = _to_plain(config)
+    assert isinstance(plain, dict)
+    return plain
+
+
+def ret_config_from_dict(data: Any) -> UsRetConfig:
+    """``us_ret_v1``'s configuration as a model document or a model file holds it, or
+    refused (exit 3), as strictly as :func:`config_from_dict` reads ``us_vol_v1``'s."""
+    config = _from_plain(UsRetConfig, data, "config")
+    assert isinstance(config, UsRetConfig)
+    return config
+
+
 ModelFamily = Literal["volatility", "return", "cma"]
 ModelStatus = Literal["draft", "published"]
 Role = Literal["benchmark", "challenger"]
@@ -1383,7 +1447,7 @@ class ModelVersion:
     version: str
     model_family: ModelFamily
     status: ModelStatus
-    config: WalkForwardConfig | UsCmaConfig
+    config: WalkForwardConfig | UsCmaConfig | UsRetConfig
     series: tuple[SeriesRef, ...]
     published_hash: str | None = None
     #: The definitions of the series ``norn series add`` defined and the library does
@@ -1455,6 +1519,8 @@ class ModelVersion:
         series' definitions when the version has any."""
         if isinstance(self.config, UsCmaConfig):
             return cma_config_to_dict(self.config)
+        if isinstance(self.config, UsRetConfig):
+            return ret_config_to_dict(self.config)
         config = config_to_dict(self.config)
         if self.research:
             ordered = sorted(self.research, key=lambda d: d.code)
@@ -1536,14 +1602,23 @@ US_CMA_V1_1 = ModelVersion(
     series=_cma_series(),
 )
 
-#: Every built-in model version, by ``NAME@VERSION``.
-MODELS: dict[str, ModelVersion] = {m.spec: m for m in (US_VOL_V1_1, US_CMA_V1_1)}
+#: ``us_ret_v1@1`` (ADR 0003, ADR 0008 decision 1; methodology §7): the shrunk mean and
+#: the CAPM-implied return, both benchmarks, on :data:`US_RET_CONFIG_V1`. A draft until
+#: the owner publishes it, after the two versions it names.
+US_RET_V1_1 = ModelVersion(
+    name="us_ret_v1",
+    version="1",
+    model_family="return",
+    status="draft",
+    config=US_RET_CONFIG_V1,
+    series=(
+        SeriesRef("sec_ret_shrunk_mean", "benchmark", 0, "1"),
+        SeriesRef("sec_ret_capm", "benchmark", 1, "1"),
+    ),
+)
 
-#: Model names ADR 0008 defines and VM-A5 builds: (milestone, issue, what).
-PLANNED_MODELS: dict[str, tuple[str, int, str]] = {
-    # The benchmarks are built (A5-1, norn#19); the model reads us_cma_v1's ERP (A5-3).
-    "us_ret_v1": ("VM-A5", 21, "The security-return benchmarks' model, us_ret_v1"),
-}
+#: Every built-in model version, by ``NAME@VERSION``.
+MODELS: dict[str, ModelVersion] = {m.spec: m for m in (US_VOL_V1_1, US_CMA_V1_1, US_RET_V1_1)}
 
 
 def resolve_model(spec: str) -> ModelVersion:
@@ -1555,9 +1630,6 @@ def resolve_model(spec: str) -> ModelVersion:
         raise InputError(f"{spec!r} is not NAME@VERSION", model=spec)
     found = MODELS.get(spec)
     if found is None:
-        if name in PLANNED_MODELS:
-            milestone, issue, what = PLANNED_MODELS[name]
-            planned(milestone, what, issue)
         known = ", ".join(sorted(MODELS))
         raise InputError(f"no built-in model {spec}; built in: {known}", model=spec)
     found.checked()

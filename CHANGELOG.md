@@ -7,6 +7,30 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-25
+
+- `us_ret_v1@1`, a draft, and its run (roadmap milestones VM-A5 and VM-A6, issues A5-1 and
+  A6-6, norn#19 and norn#29; methodology §7.6, new; ADR 0006, 0008 and 0009's amendments
+  of 2026-12-25).
+  - `norn compute --model us_ret_v1@1 --artifact VOL_RUN --artifact CMA_RUN` writes the
+    shrunk mean and the CAPM-implied return of every covered security at each month-end,
+    at 21, 63, 126 and 252 sessions, into `security_monthend`: the expected log total
+    return, its predictive standard deviation, the risk-free part, and β and the ERP.
+  - The predictive variance is a volatility run's GARCH-t row as served and the ERP is a
+    CMA run's ex-valuation figure, both read from those runs' artifacts. Every origin must
+    be in exactly one given run of each. The manifest names each run read.
+  - It keeps no state: a run of one month gives the rows a longer run gives there.
+    `norn backfill` and `--state-dir` refuse it.
+  - `norn run reproduce` and `norn registry export` take the same runs and model files
+    (`--artifact`, `--input-model-file`).
+- **Loading a return run needs a fafnir whose loader accepts a `norn_run` input of another
+  model on a compute run** (fafnir#364). The contract's schema is unchanged. Every
+  other artifact loads as before.
+- `norn series add` refuses a return series as invalid input (exit 3), where it raised
+  that the milestone was unbuilt.
+- The golden fixture gains `golden_ret-1.json` and `golden_ret.1/`, the return run on the
+  fixture's other two. No value of an existing model changes.
+
 ## [0.32.1] - 2026-12-21
 
 - pyarrow is pinned to 26.0.1 (ADR 0001, amendment of 2026-12-21). pyarrow writes its

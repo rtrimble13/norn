@@ -36,8 +36,8 @@ V_i(h) whose root is the standard deviation (§7.5):
 
 Every input is usable at t: the bars and ρ through t, the bucket of t's review, ``us_vol_v1``'s
 variance served at t and ``us_cma_v1``'s assumptions at t. Sums are :func:`math.fsum`.
-Reading the inputs and writing the artifact are ``us_ret_v1``'s run, which waits on
-``us_cma_v1`` (A5-3).
+Reading the inputs and writing the artifact are ``us_ret_v1``'s run, :mod:`norn.ret_run`
+(§7.6).
 """
 
 from __future__ import annotations

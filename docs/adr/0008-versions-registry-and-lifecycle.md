@@ -139,8 +139,8 @@ never by registration.
 ## Amendment (VM-A6, A6-6, 2026-12-10): `us_vol_v1@1`, the series library and model files as built
 
 The owner decided on 2026-12-10 that A6-6 is built for `us_vol_v1` before A6-3, so that a
-run can name its model; `us_ret_v1` and `us_cma_v1` follow VM-A5, and resolving them
-raises `NotImplementedError` naming A5-1 (norn#19) and A5-3 (norn#21).
+run can name its model; `us_ret_v1` and `us_cma_v1` follow VM-A5. (Both are built:
+`us_cma_v1@1` in 0.25.0 and `us_ret_v1@1` in 0.33.0, each a draft.)
 
 1. **The configuration in the model document is the engine's own.** `norn.model`'s
    `config_to_dict` writes `WALK_FORWARD_V1`, the object the walk-forward runs from,
@@ -302,3 +302,21 @@ and `asset_class_rows`):
    configuration's, and a file states only what the configuration fixes.
 3. **The rules the sync enforces on them are checked before writing** (exit 4): codes
    unique, and every proxy aggregate in the file.
+
+## Amendment (2026-12-25): `us_ret_v1@1` names the versions it reads (norn#19, norn#29)
+
+1. **`us_ret_v1@1` is a draft** of the shrunk mean (`sec_ret_shrunk_mean`) and the
+   CAPM-implied return (`sec_ret_capm`), both benchmarks (ADR 0003), at 21, 63, 126 and
+   252 sessions at month-ends.
+2. **Its configuration holds `variance_model` and `cma_model`**, as `NAME@VERSION`, so
+   both are in its hash: a new version of either read by the returns is a new version of
+   `us_ret_v1`. It holds none of their numbers: a run takes the variance model's bars,
+   coverage and aggregate rules from the version named, which is immutable once
+   published. **`us_ret_v1@1` is therefore published after the two it names**, or with
+   them: a draft it reads may still change under its hash.
+3. **Its registry file** states the aggregates its variance model's file states: its
+   peers are their size buckets and its market is theirs. When a version it reads is in
+   a file, `--input-model-file` gives it.
+4. `norn series add` defines no return series: a return method is code in
+   `norn.returns` and an entry of the series library, so the command refuses a
+   definition of one (exit 3).

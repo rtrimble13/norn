@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from golden import golden_inputs, golden_ret_model
 from norn import library as L
 from norn import model as M
 from norn import realized as R
@@ -38,6 +39,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 US_VOL_V1_1_DRAFT_HASH = "2c5694cd1f4863d3a7cde583b920558796b712b77d20097263a7c8dfb25ce035"
 #: ``us_cma_v1@1``'s draft hash: a change to its configuration or series is seen here.
 US_CMA_V1_1_DRAFT_HASH = "e28d4bf5cfb8fe082eb2ec1feba910495654fb1ac57ccd55cd2f40aa34a96d4e"
+US_RET_V1_1_DRAFT_HASH = "f6681f2a919e19340d63d638471320c7fa568cb56bea7de970efc0431c496908"
 
 
 def _leaves(obj: Any) -> int:
@@ -157,6 +159,30 @@ def test_us_cma_v1_1_is_a_draft_on_its_configuration_with_its_benchmarks() -> No
     # The realized definitions travel with the volatility model's file, not this one.
     assert [s["code"] for s in doc["series"]] == [s.code for s in model.series]
     assert doc["models"][0]["config"]["reverse_optimization"]["ro_delta"] == 2.5
+
+
+def test_us_ret_v1_1_is_a_draft_that_names_the_models_it_reads() -> None:
+    model = M.resolve_model("us_ret_v1@1")
+    assert model is M.US_RET_V1_1 and model.status == "draft"
+    assert model.model_family == "return" and model.config is M.US_RET_CONFIG_V1
+    assert model.start_date == M.WALK_FORWARD_V1.forecast_origin_start
+    assert [(s.code, s.role) for s in model.series] == [
+        ("sec_ret_shrunk_mean", "benchmark"),
+        ("sec_ret_capm", "benchmark"),
+    ]
+    for s in model.series:
+        d = L.SERIES[s.code]
+        assert (d.cadence, d.level, d.target) == ("month_end", "security", "return")
+        assert d.horizons == d.stored_horizons == (21, 63, 126, 252)
+    assert model.computed_hash() == config_hash(model.document()) == US_RET_V1_1_DRAFT_HASH
+    doc = L.registry_document(model, SHA)
+    assert schema_errors(doc, registry_schema()) == []
+    assert registry_rule_errors(doc) == []
+    config = doc["models"][0]["config"]
+    assert (config["variance_model"], config["cma_model"]) == ("us_vol_v1@1", "us_cma_v1@1")
+    # The aggregates its peers and its market come from are the variance model's.
+    vol = L.registry_document(M.US_VOL_V1_1, SHA)
+    assert doc["aggregates"] == vol["aggregates"]
 
 
 def test_a_published_version_edited_in_place_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -473,19 +499,24 @@ def test_registry_export_needs_exactly_one_model() -> None:
     assert caught.value.code == ExitCode.USAGE
 
 
-def test_registry_export_refuses_a_model_built_later(
+def test_registry_export_names_a_return_models_input_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A return model's aggregates are its variance model's: one read from a file is
+    given, and without it the export refuses rather than state another's."""
     monkeypatch.setenv("NORN_GIT_SHA", SHA)
+    for m in (golden_ret_model(), *golden_inputs().values()):
+        (tmp_path / f"{m.name}.json").write_text(L.model_file_text(m), encoding="utf-8")
     out = tmp_path / "r.json"
-    assert (
-        main(
-            ["--format", "json", "registry", "export", "--model", "us_ret_v1@1", "--out", str(out)]
-        )
-        == 1
-    )
-    assert "VM-A5 (norn#21" in json.loads(capsys.readouterr().out)["error"]["message"]
+    args = ["--format", "json", "registry", "export", "--out", str(out)]
+    args += ["--model-file", str(tmp_path / "golden_ret.json")]
+    assert main(args) == ExitCode.INPUT
+    assert "--input-model-file" in json.loads(capsys.readouterr().out)["error"]["message"]
     assert not out.exists()
+    assert main([*args, "--input-model-file", str(tmp_path / "golden_vol.json")]) == ExitCode.OK
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert [s["code"] for s in doc["series"]] == ["sec_ret_shrunk_mean", "sec_ret_capm"]
+    assert [a["code"] for a in doc["aggregates"]][:2] == ["us_market", "us_size_1"]
 
 
 def test_an_export_fafnir_would_refuse_is_never_written(

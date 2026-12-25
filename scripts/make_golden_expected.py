@@ -15,11 +15,15 @@ runs:
   ``golden_cma@1`` (``us_cma_v1@1``'s configuration on the fixture's history, first
   origin and proxies, ``tests/golden.py``), and its run over the month-ends of the same
   origins (it keeps no state);
+- ``golden_ret-1.json`` and ``golden_ret.1/``: the fixture's return model version,
+  ``golden_ret@1`` (``us_ret_v1@1``'s configuration on the same history and first origin,
+  reading the two versions above), and its run over the same month-ends, on the two runs
+  above (it keeps no state either);
 - ``SHA256SUMS``: every file's sha256.
 
-Every run is a ``backfill`` run, and need a clean checkout: the manifests name the
+Every run is a ``backfill`` run, and needs a clean checkout: the manifests name the
 commit that made them. fafnir copies the directory byte for byte (its loader's checks
-and its ``duk forecast`` tests); norn's CI recomputes both runs and holds them to these
+and its ``duk forecast`` tests); norn's CI recomputes the runs and holds them to these
 files: identical flags, counts, codes and identifiers, floats within 1e-9 relative, the
 run id, code block, times and host aside (``tests/test_golden_expected.py``).
 
@@ -40,13 +44,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
-from golden import EXPECTED_DIR, READS_DIR, golden_cma_model, golden_model  # noqa: E402
+from golden import (  # noqa: E402
+    EXPECTED_DIR,
+    READS_DIR,
+    golden_cma_model,
+    golden_model,
+    golden_ret_model,
+)
 from golden import FIRST_ORIGIN as FIRST  # noqa: E402
 from golden import LAST_ORIGIN as LAST  # noqa: E402
 from norn.library import model_file_text  # noqa: E402
 
 MODEL_FILE = "golden_vol-1.json"
 CMA_MODEL_FILE = "golden_cma-1.json"
+RET_MODEL_FILE = "golden_ret-1.json"
+#: The runs the return run reads, by their directory here.
+INPUT_RUNS = ("golden_vol.1", "golden_cma.1")
 WORKERS = 4
 #: The securities per batch: a manifest lists each batch's reads, so the test that holds
 #: a fresh run to these files uses the same.
@@ -88,6 +101,11 @@ def main(argv: list[str] | None = None) -> int:
             ),
             "golden_cma.1": _compute(["--model-file", str(cma_file)], work / "cma"),
         }
+        ret_file = made / RET_MODEL_FILE
+        ret_file.write_text(model_file_text(golden_ret_model()), encoding="utf-8")
+        reads = [a for n in INPUT_RUNS for a in ("--artifact", str(runs[n]["artifact"]))]
+        reads += [a for f in (model_file, cma_file) for a in ("--input-model-file", str(f))]
+        runs["golden_ret.1"] = _compute(["--model-file", str(ret_file), *reads], work / "ret")
         for name, result in runs.items():
             shutil.move(str(result["artifact"]), made / name)
         if out.exists():

@@ -73,7 +73,14 @@ from norn.artifacts.manifest import (
 from norn.artifacts.registry import canonical_json
 from norn.data import READ_BATCH_SIZE, DukSource, FixtureSource, Source, batches
 from norn.errors import InputError, UsageError
-from norn.model import REALIZED_V1, UNIVERSE_V1, ModelVersion, UsCmaConfig, WalkForwardConfig
+from norn.model import (
+    REALIZED_V1,
+    UNIVERSE_V1,
+    ModelVersion,
+    UsCmaConfig,
+    UsRetConfig,
+    WalkForwardConfig,
+)
 from norn.state import FILE_NAME as STATE_FILE
 from norn.state import (
     discard_state,
@@ -475,17 +482,28 @@ def compute(
     workers: int = 0,
     batch_size: int = READ_BATCH_SIZE,
     state_out: Path | None = None,
+    artifacts: Sequence[Path] = (),
+    input_models: Mapping[str, ModelVersion] | None = None,
+    provenance_of: Mapping[str, str] | None = None,
 ) -> RunResult:
     """One run over the sessions from ``start`` to ``end``: ``model``'s, or with
     ``model`` None the realized set. ``workers`` 0 walks the batches in this process.
     A model run reads its starting state from ``state_dir`` and leaves its state there,
-    or in ``state_out`` (a reproduction's scratch, A6-5). See the module for the steps
-    and refusals."""
+    or in ``state_out`` (a reproduction's scratch, A6-5). ``artifacts`` are the runs a
+    return model reads (:mod:`norn.ret_run`), with the model versions they name that are
+    read from files and fafnir's decision of their provenance; no other model takes
+    them. See the module for the steps and refusals."""
     _check_args(run_type, allow_dirty, workers, batch_size)
     if end < start:
         raise UsageError(f"--to {end} precedes --from {start}")
     git_sha = git_commit(allow_dirty)
     started = datetime.now(UTC)
+    returns = model is not None and isinstance(model.config, UsRetConfig)
+    if not returns and (artifacts or input_models or provenance_of):
+        raise UsageError(
+            "--artifact names the runs a return model reads (us_ret_v1); "
+            f"{'the realized set' if model is None else model.spec} reads none"
+        )
     if model is None:
         if state_dir is not None or state_out is not None:
             raise UsageError("the realized set keeps no state: --state-dir is for a model run")
@@ -500,6 +518,29 @@ def compute(
         from norn import cma_run
 
         return cma_run.compute(model, start, end, source, out, run_type, git_sha, started)
+    if returns:
+        if state_dir is not None or state_out is not None:
+            raise UsageError(
+                f"{model.spec} keeps no state: every run reads its windows whole, and "
+                "--state-dir is for a volatility model's run",
+                model=model.spec,
+            )
+        from norn import ret_run
+
+        return ret_run.compute(
+            model,
+            start,
+            end,
+            source,
+            out,
+            run_type,
+            git_sha,
+            started,
+            artifacts=artifacts,
+            input_models=input_models,
+            provenance_of=provenance_of,
+            batch_size=batch_size,
+        )
     if state_dir is None:
         raise UsageError("a model run reads and leaves its state: --state-dir is required")
     return _model_run(
@@ -971,10 +1012,13 @@ def backfill(
     _check_args("backfill", False, workers, batch_size)
     if end < start:
         raise UsageError(f"--to {end} precedes --from {start}")
-    if model is not None and isinstance(model.config, UsCmaConfig):
+    if model is not None and not isinstance(model.config, WalkForwardConfig):
+        each = "one norn compute over the range"
+        if isinstance(model.config, UsRetConfig):
+            each = "norn compute, a calendar year at a time over the runs it reads"
         raise UsageError(
-            f"{model.spec} keeps no state, so its backfill is one norn compute over the "
-            "range (--run-type backfill): norn backfill chunks a volatility model's walk",
+            f"{model.spec} keeps no state, so its backfill is {each} "
+            "(--run-type backfill): norn backfill chunks a volatility model's walk",
             model=model.spec,
         )
     if model is None and state_dir is not None:
