@@ -11,6 +11,6 @@ from norn import _numerics
 
 _numerics.apply()
 
-__version__ = "0.39.0"
+__version__ = "0.39.1"
 
 __all__ = ["__version__"]

@@ -7,6 +7,13 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-25
+
+- The owner confirmed the four stated numbers behind the ETF classes' expected returns on
+  2026-12-25 (norn#95; methodology §8.11, Appendix A): real growth per share 1.5% developed
+  and 2.0% emerging, a core spread share of 0.50, a municipal ratio of 0.75 and no
+  commodity excess. No value and no model hash changes.
+
 ## [0.39.0] - 2026-12-25
 
 - Expected returns for the classes held through an ETF, on the class list the owner agreed

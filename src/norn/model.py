@@ -1108,10 +1108,9 @@ class FundCmaConfig:
         return (*real, *corporate)
 
 
-#: Version 1 (methodology §8.11, Appendix A). The owner agreed the classes on 2026-12-25;
-#: **the four stated numbers (real growth per share, the core spread share, the municipal
-#: ratio and the commodity excess) are proposed, for the owner to confirm** before
-#: ``us_cma_v1@1`` is published.
+#: Version 1 (methodology §8.11, Appendix A). The owner agreed the classes on 2026-12-25,
+#: and confirmed the four stated numbers the same day: real growth per share, the core
+#: spread share, the municipal ratio and the commodity excess.
 FUND_CMA_V1 = FundCmaConfig(
     payout_growth=(
         PayoutGrowthCma("intl_developed", 0.015),
