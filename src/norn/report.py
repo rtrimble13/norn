@@ -22,6 +22,12 @@ and ``fallback_with``, ``input_clean`` and ``input_flagged``, the regimes, the s
 buckets and the liquidity quintiles of the origin (:mod:`norn.slices`), and the regime ×
 size cells, ``<regime>/<size>``; live and backfilled are never pooled.
 
+**A return model's report** (methodology §9.5) compares each series with zero excess, and
+the CAPM-implied return with the James–Stein mean too, on squared error at month-end
+origins: R²_OS, Clark and West's test against a baseline the series nests and Diebold and
+Mariano's against one it does not (:mod:`norn.evaluation.returns`). ``measures`` holds each
+series' own: errors, information coefficients, hit rate and interval coverage.
+
 **The promotion rule** (:func:`norn.evaluation.model.promotion`). For each challenger,
 horizon and level, as served, the report states §9.8's four conditions, each cell that
 conditions (3) and (4) read, and whether the challenger meets the rule. The cells need
@@ -65,12 +71,14 @@ from norn.artifacts.registry import canonical_json
 from norn.data import READ_BATCH_SIZE
 from norn.errors import InputError, UsageError
 from norn.evaluation import model as M
-from norn.model import ModelVersion, WalkForwardConfig
+from norn.evaluation import returns as RT
+from norn.model import ModelVersion
 from norn.realized import open_sessions
 from norn.run import SourceFactory, fingerprint, release, unique_lineage
 
 #: The report's layout; a change to what it states or how is a new version.
-REPORT_VERSION = 3  # 2: the slices and the whole promotion rule; 3: long horizons (A8-6)
+#: 2: the slices and the whole promotion rule; 3: long horizons, and return models (A8-6).
+REPORT_VERSION = 3
 #: ``promote_alpha`` (methodology §9.8): evaluation configuration, outside the model hash.
 DEFAULT_ALPHA = 0.05
 #: The cadence of the origins a report's tests compare: a horizon scored on month-end
@@ -92,6 +100,22 @@ PROMOTION_RULE = {
     "statement": "beats is conditions (1) and (2) of methodology 9.8; meets is all four, "
     "as served. The rule is evidence, not a switch: the owner decides at G3 and G6 (ADR "
     "0003 decision 6).",
+}
+
+#: The same rule for a return model (§9.8), on squared error.
+RETURN_PROMOTION_RULE = {
+    "conditions": {
+        "lower_mean": "(1) the out-of-sample R2 against the baseline is above zero: the "
+        "challenger's mean squared error is lower, over the forecasts both have",
+        "test_rejects": "(2) the baseline's one-sided test rejects at alpha: Clark and West's "
+        "against zero excess, which the challenger nests, Diebold and Mariano's on squared "
+        "error against another series; HAC lags at least ceil(h / 21) - 1",
+        "lower_in_enough_cells": "(3) a lower mean squared error in at least slice_share of "
+        "the regime x size cells with at least slice_min_months months of origin",
+        "worse_in_no_cell": "(4) none of those cells where it is worse with one-sided "
+        "Diebold-Mariano p below alpha",
+    },
+    "statement": PROMOTION_RULE["statement"],
 }
 
 WITHOUT_SIGNIFICANCE = (
@@ -150,7 +174,6 @@ def report(
     if len(specs) != 1:
         raise UsageError(f"a report is of one model version; the runs given are of {specs}")
     model = runs[0].model
-    assert isinstance(model.config, WalkForwardConfig)
     ids = [r.run_id for r in runs]
     if len(set(ids)) != len(ids):
         raise UsageError("a run is given twice")
@@ -166,14 +189,13 @@ def report(
         period = [m for m in period if months[0] <= m <= months[1]]
     if not period:
         raise InputError(f"{model.spec}: no origin of the runs given is before {as_of}")
-    S.check_whole_months(runs, period, sessions, as_of, model.config.forecast_origin_start)
-    benchmark_of = S.benchmarks(model)
-    losses = M.PeriodLosses(benchmark_of)
+    S.check_whole_months(runs, period, sessions, as_of, S.first_origin(model))
+    losses = _losses(model)
     lineage = [calendar.lineage]
     origins = [o for o in given if o.replace(day=1) in set(period)]
     not_matured = targets_pending = 0
     asked = {model.spec: S.ModelMonths(runs, period, origins)}
-    slices = S.make_labels(src, asked[model.spec], market_history, batch_size)
+    slices = S.make_labels(src, asked[model.spec], market_history, batch_size, models)
     lineage.extend(dict(b) for b in slices.lineage)
     release()
     labels = {model.spec: slices}
@@ -182,13 +204,27 @@ def report(
         targets_pending += sum(t.num_rows for t in month.pending)
         lineage.extend(month.lineage)
         for pairs in month.variance.values():
-            losses.merge(M.period_of(pairs, benchmark_of=benchmark_of))
+            assert isinstance(losses, M.PeriodLosses)
+            losses.merge(M.period_of(pairs, benchmark_of=losses.benchmark_of))
+        for made in month.returns.values():
+            assert isinstance(losses, RT.ReturnLosses)
+            losses.add(made)
         release()
     if not losses.counts:
         raise InputError(f"nothing has matured as of {as_of} in the runs given")
-    rows = M.comparisons(losses, cadence=CADENCE, alpha=alpha, track_record=S.track_record(model))
-    tested = [r for r in rows if r["verdict"] != "not_tested"]
     rule = M.PromotionConfig(alpha=alpha)
+    if isinstance(losses, RT.ReturnLosses):
+        rows = losses.comparisons(alpha)
+        promoted = M.promotion(rows, rule, slices.dimensions, loss="msfe", test="p")
+    else:
+        rows = M.comparisons(
+            losses, cadence=CADENCE, alpha=alpha, track_record=S.track_record(model)
+        )
+        tested = [r for r in rows if r["verdict"] != "not_tested"]
+        promoted = M.promotion(tested, rule, slices.dimensions)
+    limits = S.limitations(market_history)
+    if S.is_return(model):
+        limits.append(S.LIMIT_RETURN_MEASURES)
     doc = _document(
         model,
         runs,
@@ -197,10 +233,10 @@ def report(
         origins,
         rule,
         losses,
-        tested,
+        [r for r in rows if r["verdict"] != "not_tested"],
         [r for r in rows if r["verdict"] == "not_tested"],
-        M.promotion(tested, rule, slices.dimensions),
-        S.limitations(market_history),
+        promoted,
+        limits,
         targets_pending,
         not_matured,
         code_block(git_sha),
@@ -209,7 +245,40 @@ def report(
     return _write(doc, out, dry_run)
 
 
-def _counts(losses: M.PeriodLosses) -> dict[str, dict[str, int]]:
+def _losses(model: ModelVersion) -> M.PeriodLosses | RT.ReturnLosses:
+    if S.is_return(model):
+        return RT.ReturnLosses(S.return_baselines(model))
+    return M.PeriodLosses(S.benchmarks(model))
+
+
+def _evaluation(
+    losses: M.PeriodLosses | RT.ReturnLosses, rule: M.PromotionConfig
+) -> dict[str, Any]:
+    """How the model's family is compared: the loss, the tests and the baselines."""
+    out: dict[str, Any] = {
+        "alpha": rule.alpha,
+        "slice_share": rule.slice_share,
+        "slice_min_months": rule.slice_min_months,
+    }
+    if isinstance(losses, RT.ReturnLosses):
+        return out | {
+            "loss": "squared_error",
+            "test": "clark_west_one_sided against zero excess, "
+            "diebold_mariano_one_sided_less against another series",
+            "hac_lags": "max(ceil(h / 21) - 1, floor(4 (T/100)^(2/9))), T the origins",
+            "cadence": RT.CADENCE,
+            "benchmarks": {c: list(b) for c, b in sorted(losses.baselines.items())},
+        }
+    return out | {
+        "loss": "qlike_prime",
+        "test": "diebold_mariano_one_sided_less",
+        "hac_lags": "max(h - 1, floor(4 (T/100)^(2/9))), T the origins",
+        "cadence": CADENCE,
+        "benchmarks": dict(sorted(losses.benchmark_of.items())),
+    }
+
+
+def _counts(losses: M.PeriodLosses | RT.ReturnLosses) -> dict[str, dict[str, int]]:
     """Per provenance, the forecasts scored, pending and refused (slice ``all``), with the
     benchmarks' included."""
     out: dict[str, dict[str, int]] = {}
@@ -229,14 +298,15 @@ def _counts(losses: M.PeriodLosses) -> dict[str, dict[str, int]]:
 def _verdicts(
     rows: Sequence[Mapping[str, Any]], promoted: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Per challenger, horizon, level and provenance (pooled over securities), the
+    """Per challenger, benchmark, horizon, level and provenance (pooled over securities), the
     verdict as served (``all``) and without fallback rows, and whether the challenger
     meets the promotion rule."""
     by: dict[tuple[Any, ...], dict[str, Any]] = {}
     for r in rows:
         if r["entity_code"] is not None or r["slice"] not in ("all", "fallback_without"):
             continue
-        key = (r["challenger"], r["horizon_sessions"], r["level"], r["provenance"])
+        key = (r["challenger"], r["benchmark"], r["horizon_sessions"], r["level"],
+               r["provenance"])  # fmt: skip
         v = by.setdefault(
             key,
             {
@@ -252,7 +322,8 @@ def _verdicts(
         v[r["slice"]] = r["verdict"]
     for p in promoted:
         if p["entity_code"] is None:
-            key = (p["challenger"], p["horizon_sessions"], p["level"], p["provenance"])
+            key = (p["challenger"], p["benchmark"], p["horizon_sessions"], p["level"],
+                   p["provenance"])  # fmt: skip
             by[key]["promotion_rule"] = p["result"]
     return [by[k] for k in sorted(by)]
 
@@ -277,7 +348,7 @@ def _document(
     period: Sequence[date],
     origins: Sequence[date],
     rule: M.PromotionConfig,
-    losses: M.PeriodLosses,
+    losses: M.PeriodLosses | RT.ReturnLosses,
     rows: Sequence[Mapping[str, Any]],
     untested: Sequence[Mapping[str, Any]],
     promoted: Sequence[Mapping[str, Any]],
@@ -315,16 +386,7 @@ def _document(
             }
             for r in sorted(runs, key=lambda r: r.run_id)
         ],
-        "evaluation": {
-            "loss": "qlike_prime",
-            "test": "diebold_mariano_one_sided_less",
-            "hac_lags": "max(h - 1, floor(4 (T/100)^(2/9))), T the origins",
-            "cadence": CADENCE,
-            "alpha": rule.alpha,
-            "slice_share": rule.slice_share,
-            "slice_min_months": rule.slice_min_months,
-            "benchmarks": dict(sorted(losses.benchmark_of.items())),
-        },
+        "evaluation": _evaluation(losses, rule),
         "counts": {
             "by_provenance": _counts(losses),
             "targets_pending": targets_pending,
@@ -332,8 +394,11 @@ def _document(
         },
         "verdicts": _verdicts(rows, promoted),
         "promotion": [dict(p) for p in promoted],
-        "promotion_rule": PROMOTION_RULE,
+        "promotion_rule": RETURN_PROMOTION_RULE
+        if isinstance(losses, RT.ReturnLosses)
+        else PROMOTION_RULE,
         "comparisons": [dict(r) for r in rows],
+        "measures": losses.skills() if isinstance(losses, RT.ReturnLosses) else [],
         "without_significance": {
             "statement": WITHOUT_SIGNIFICANCE,
             "volatility": _track_record(untested),
@@ -402,6 +467,69 @@ def _num(value: Any, digits: int = 4) -> str:
     return str(value)
 
 
+_HOW = {
+    "qlike_prime": "Loss QLIKE′; one-sided Diebold–Mariano, HAC lags at least h − 1",
+    "squared_error": "Squared error at month-end origins; one-sided Clark–West against zero "
+    "excess, Diebold–Mariano against another series, HAC lags at least ⌈h/21⌉ − 1",
+}
+
+
+def _shown(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [r for r in rows if r["entity_code"] is None and "/" not in r["slice"]]
+
+
+def _variance_table(doc: Mapping[str, Any]) -> list[str]:
+    lines = [
+        "| challenger | h | slice | provenance | origins | pairs | QLIKE′ | benchmark QLIKE′ "
+        "| lags | DM | p | verdict |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in _shown(doc["comparisons"]):
+        lines.append(
+            f"| {r['challenger']} | {r['horizon_sessions']} | {r['slice']} | {r['provenance']} "
+            f"| {r['n_origins']} | {r['n_pairs']} | {_num(r['qlike_prime_challenger'])} "
+            f"| {_num(r['qlike_prime_benchmark'])} | {_num(r['hac_lags'])} "
+            f"| {_num(r['dm_stat'])} | {_num(r['dm_p_less'])} | {r['verdict']} |"
+        )
+    return lines
+
+
+def _return_tables(doc: Mapping[str, Any]) -> list[str]:
+    lines = [
+        "| challenger | benchmark | h | slice | provenance | origins | pairs | R² out of sample "
+        "| lags | test | statistic | p | verdict |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in _shown(doc["comparisons"]):
+        lines.append(
+            f"| {r['challenger']} | {r['benchmark']} | {r['horizon_sessions']} | {r['slice']} "
+            f"| {r['provenance']} | {r['n_origins']} | {r['n_pairs']} | {_num(r['oos_r2'])} "
+            f"| {_num(r['hac_lags'])} | {r['test']} | {_num(r['statistic'])} | {_num(r['p'])} "
+            f"| {r['verdict']} |"
+        )
+    lines += [
+        "",
+        "## Measures",
+        "",
+        "IC: the cross-sectional correlation of forecast and realized return, averaged over "
+        "origins, with its HAC t. Coverage of ±1 and ±1.96 standard deviations: 0.683 and 0.95 "
+        "if the intervals are right.",
+        "",
+        "| series | h | slice | provenance | origins | forecasts | MSFE | MAE | hit rate | IC | t "
+        "| rank IC | t | ±1 sd | ±1.96 sd |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in _shown(doc["measures"]):
+        lines.append(
+            f"| {r['series_code']} | {r['horizon_sessions']} | {r['slice']} | {r['provenance']} "
+            f"| {r['n_origins']} | {r['n_scored']} | {_num(r['msfe'])} | {_num(r['mae'])} "
+            f"| {_num(r['hit_rate'])} | {_num(r['ic'])} | {_num(r['ic_t'])} | {_num(r['rank_ic'])} "
+            f"| {_num(r['rank_ic_t'])} | {_num(r['interval_coverage_68'])} "
+            f"| {_num(r['interval_coverage_95'])} |"
+        )
+    return lines
+
+
 def markdown(doc: Mapping[str, Any]) -> str:
     """``report.md``: the report for a reader, from ``report.json`` alone."""
     m = doc["model"]
@@ -412,8 +540,7 @@ def markdown(doc: Mapping[str, Any]) -> str:
         "",
         f"Report `{doc['report_id']}`, as of {doc['as_of']}. Model hash `{m['config_hash']}`.",
         f"Origins {o['first']} to {o['last']}: {o['count']} sessions in {len(o['months'])} "
-        f"months. Loss QLIKE′; one-sided Diebold–Mariano, HAC lags at least h − 1; "
-        f"alpha {ev['alpha']}.",
+        f"months. {_HOW[ev['loss']]}; alpha {ev['alpha']}.",
         "",
         "## Runs",
         "",
@@ -460,15 +587,15 @@ def markdown(doc: Mapping[str, Any]) -> str:
         f"At least {ev['slice_share']:.0%} of the cells with {ev['slice_min_months']} months of "
         "origin or more.",
         "",
-        "| challenger | h | level | entity | provenance | (1) | (2) | (3) | (4) | cells lower "
-        "| cells worse | result |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| challenger | benchmark | h | level | entity | provenance | (1) | (2) | (3) | (4) "
+        "| cells lower | cells worse | result |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for p in doc["promotion"]:
         c = p["conditions"]
         worse = [x["cell"] for x in p["cells"] if x.get("worse")]
         lines.append(
-            f"| {p['challenger']} | {p['horizon_sessions']} | {p['level']} | "
+            f"| {p['challenger']} | {p['benchmark']} | {p['horizon_sessions']} | {p['level']} | "
             f"{p['entity_code'] or 'all'} | {p['provenance']} | "
             + " | ".join(_YES[c[k]] for k in doc["promotion_rule"]["conditions"])
             + f" | {p['cells_lower']} of {p['cells_voting']} | {', '.join(worse) or '—'} "
@@ -480,36 +607,25 @@ def markdown(doc: Mapping[str, Any]) -> str:
         "",
         "The regime x size cells are in `report.json`.",
         "",
-        "| challenger | h | slice | provenance | origins | pairs | QLIKE′ | benchmark QLIKE′ "
-        "| lags | DM | p | verdict |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for r in doc["comparisons"]:
-        if r["entity_code"] is not None or "/" in r["slice"]:
-            continue
-        lines.append(
-            f"| {r['challenger']} | {r['horizon_sessions']} | {r['slice']} | {r['provenance']} "
-            f"| {r['n_origins']} | {r['n_pairs']} | {_num(r['qlike_prime_challenger'])} "
-            f"| {_num(r['qlike_prime_benchmark'])} | {_num(r['hac_lags'])} "
-            f"| {_num(r['dm_stat'])} | {_num(r['dm_p_less'])} | {r['verdict']} |"
-        )
+    lines += _return_tables(doc) if ev["loss"] == "squared_error" else _variance_table(doc)
     ws = doc["without_significance"]
     lines += ["", "## Without significance claims", "", ws["statement"], ""]
-    lines += [
-        "| challenger | h | slice | provenance | month-end origins | windows | pairs | QLIKE′ "
-        "| benchmark QLIKE′ | difference |",
-        "|---|---|---|---|---|---|---|---|---|---|",
-    ]
-    for r in ws["volatility"]:
-        if r["entity_code"] is not None or "/" in r["slice"]:
-            continue
+    if ws["volatility"]:
+        lines += [
+            "| challenger | h | slice | provenance | month-end origins | windows | pairs | QLIKE′ "
+            "| benchmark QLIKE′ | difference |",
+            "|---|---|---|---|---|---|---|---|---|---|",
+        ]
+    for r in _shown(ws["volatility"]):
         lines.append(
             f"| {r['challenger']} | {r['horizon_sessions']} | {r['slice']} | {r['provenance']} "
             f"| {r['n_origins']} | {r['n_windows']} | {r['n_pairs']} "
             f"| {_num(r['qlike_prime_challenger'])} | {_num(r['qlike_prime_benchmark'])} "
             f"| {_num(r['mean_difference'])} |"
         )
-    lines.append("")
+    if ws["volatility"]:
+        lines.append("")
     lines.append(f"- CMAs: not scored yet; {ws['cma']['note']}.")
     lines += ["", "## Limitations", ""]
     lines += [f"- `{lim['code']}`: {lim['text']}" for lim in doc["limitations"]]

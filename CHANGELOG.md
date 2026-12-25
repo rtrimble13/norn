@@ -7,6 +7,21 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-25
+
+- Return models scored (roadmap milestone VM-A8, issue A8-6, norn#88, third part;
+  methodology §9.5 as made exact at A8-6; ADR 0007's third amendment of 2026-12-25).
+  - `norn score` takes a `us_ret_v1` run: per month of origin, slice and horizon, the
+    out-of-sample R² against zero excess, and for the CAPM-implied return against the
+    shrunk mean; the squared and absolute error, the information coefficients, the hit
+    rate and the interval coverage.
+  - `norn report` takes one too: Clark and West's test against zero excess, Diebold and
+    Mariano's against the shrunk mean, over origins, the verdicts, and the promotion rule
+    on squared error.
+  - A month of a return run is whole with its month-end. The slices are its variance
+    model's, whose file `--model-file` gives when it is not built in.
+- The report's promotion table names the benchmark.
+
 ## [0.35.0] - 2026-12-25
 
 - Long horizons, ten-day VaR and the ES backtest (roadmap milestone VM-A8, issue A8-6,

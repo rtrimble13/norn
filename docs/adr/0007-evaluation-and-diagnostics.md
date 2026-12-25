@@ -230,3 +230,18 @@ A score that skips delistings is survivorship-biased.
   month of origin is given to a score run as of its maturity or later. fafnir's nightly
   step gives the months of the last 64 sessions, so it scores none of them yet; a score
   run over a backfill does.
+
+## Amendment (2026-12-25): return models (A8-6)
+
+- **`norn score` and `norn report` take a return model's runs** beside volatility runs.
+  The measures are methodology §9.5's, in `norn.evaluation.returns`, which uses the
+  pairing, slices and pending rule of `norn.evaluation.model`. The contract does not
+  change.
+- **Baselines.** Zero excess for every series, and the James–Stein mean for the
+  CAPM-implied return. They are the evaluation's, not the registry's: neither series
+  names a benchmark in its model version, and none is needed there.
+- **Tests are over origins**, never over securities, with HAC lags of at least
+  ⌈h/21⌉ − 1. Unlike the volatility horizons above 63 sessions, every return horizon is
+  tested, as §9.8's rule for a return model requires.
+- **A return run is scored with its own model file and its variance model's**
+  (`--model-file`, both when neither is built in): the slices are the variance model's.

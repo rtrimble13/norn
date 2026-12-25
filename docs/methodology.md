@@ -1338,6 +1338,26 @@ On month-end origins, forecast M̂ and realized cumulative log return y:
   P*)/√(V̂(P̂) − V̂(P*)), P* = p_y p_x + (1 − p_y)(1 − p_x).
 - **Interval coverage** of M̂ ± z·sd for z ∈ {1, 1.96} against 0.683 and 0.95.
 
+Made exact at A8-6 (`norn.evaluation.returns`):
+
+- M̂ is `exp_log_return`, sd `pred_sd` and M̂_base for zero excess `rf_component`, F(h),
+  of the run's row; y is the realized cumulative log total return (§9.1). The excess of
+  both is about F(h), known at the origin: the hit is sign(M̂ − F) = sign(y − F).
+- *A test's observation is an origin*: the mean over its securities of f, or of the
+  difference of squared errors, which absorbs their correlation as d̄_t does (§9.3). The
+  lags are max(⌈h/21⌉ − 1, ⌊4(T/100)^{2/9}⌋). Zero excess is nested in both benchmarks
+  and is judged by Clark–West; the James–Stein mean is not nested in the CAPM-implied
+  return, and is judged by Diebold–Mariano.
+- *R²_OS* pools the pairs both forecasts have. A month's accuracy rows hold it
+  (`oos_r2_vs_zero_excess`, `oos_r2_vs_<series>`) with `msfe`, `mae`, `hit_rate`, `ic`,
+  `rank_ic` and `interval_coverage_68|95`, and no test: a month has one origin. The
+  report and the score run's whole-run statistics hold the tests.
+- *IC* needs three securities at the origin and a forecast and a return that vary.
+- *A month is whole with its month-end.* The slices are the variance model's (§7.6): its
+  market, size buckets and screen.
+- The IC's decay and the Pesaran–Timmermann test are not computed yet, and the run says
+  so (`return_measures_partial`).
+
 ### 9.6 Long horizons
 
 CMAs and 3–10-year volatility are scored on rolling month-end vintages: errors, mean error
@@ -1446,7 +1466,9 @@ the share of the voting cells with a lower mean L_Q′, and (4) that no voting c
 higher mean with 1 − p < `promote_alpha`, p the cell's own one-sided test. The rule is
 judged as served (slice `all`), per challenger, horizon, level, entity and provenance. The
 result is `does_not_meet` when any condition fails, `not_evaluated` when none fails and one
-cannot be judged (no test, no market history, no voting cell), else `meets`.
+cannot be judged (no test, no market history, no voting cell), else `meets`. A return
+model is judged against each of its baselines apart: (1) is R²_OS > 0, (2) the baseline's
+test (§9.5), and (3) and (4) read squared error, (4) by Diebold–Mariano.
 
 ## 10. Model-fit diagnostics
 
