@@ -482,7 +482,7 @@ reported beside the CMAs.
   fixture's `golden_cma@1` run. 0.39.0: the owner's class list of 2026-12-25
   ([norn#95](https://github.com/rtrimble13/norn/issues/95), §8.11): `us_core_bonds` and
   `municipal`, and a CMA for foreign equity, TIPS, core and municipal bonds and
-  commodities, with four stated numbers for the owner to confirm before publication and
+  commodities, with four stated numbers the owner confirmed on 2026-12-25 and
   three yield series read from fafnir's indicator registry)
 
 **A5-4 — Asset-class covariance** ([norn#22](https://github.com/rtrimble13/norn/issues/22))
