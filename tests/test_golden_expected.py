@@ -1,10 +1,10 @@
 """The golden fixture's expected outputs (test strategy, test 9; A6-3, norn#26).
 
 ``scripts/make_golden_expected.py`` wrote them with ``norn compute``: the realized set
-``golden_vol@1``'s run over the fixture's origins and ``golden_cma@1``'s over their
-month-ends. fafnir copies them byte for byte
-and never runs norn, so a change here that nobody regenerated would reach fafnir's
-loader and ``duk forecast`` tests as stale numbers. Both runs are made again and held to
+and ``golden_vol@1``'s run over the fixture's origins, ``golden_cma@1``'s over their
+month-ends and ``golden_ret@1``'s, which reads the other two. fafnir copies them byte for
+byte and never runs norn, so a change here that nobody regenerated would reach fafnir's
+loader and ``duk forecast`` tests as stale numbers. Every run is made again and held to
 the committed files: identical flags, counts, codes and identifiers, floats within 1e-9
 relative; the run id, the code block, the times and the host aside (they name the
 commit and the machine that made them).
@@ -30,13 +30,21 @@ from golden import (
     LAST_ORIGIN,
     READS_DIR,
     golden_cma_model,
+    golden_inputs,
     golden_model,
+    golden_ret_model,
 )
 from norn import run as RUN
 from norn.library import load_model_file, model_file_text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from make_golden_expected import BATCH_SIZE, CMA_MODEL_FILE, MODEL_FILE  # noqa: E402
+from make_golden_expected import (  # noqa: E402
+    BATCH_SIZE,
+    CMA_MODEL_FILE,
+    INPUT_RUNS,
+    MODEL_FILE,
+    RET_MODEL_FILE,
+)
 
 RTOL = 1e-9
 #: Two values both below this are both zero: a trailing return of a flat price is 0 on one
@@ -96,10 +104,15 @@ def _same(name: str, want: pa.Table, got: pa.Table) -> list[str]:
     return bad
 
 
-@pytest.mark.parametrize("name", [MODEL_FILE, CMA_MODEL_FILE])
+@pytest.mark.parametrize("name", [MODEL_FILE, CMA_MODEL_FILE, RET_MODEL_FILE])
 def test_the_model_file_is_the_fixtures_model_version(name: str) -> None:
     path = EXPECTED_DIR / name
-    model = golden_model() if name == MODEL_FILE else golden_cma_model()
+    models = {
+        MODEL_FILE: golden_model,
+        CMA_MODEL_FILE: golden_cma_model,
+        RET_MODEL_FILE: golden_ret_model,
+    }
+    model = models[name]()
     assert path.read_text(encoding="utf-8") == model_file_text(model), REGENERATE
     assert load_model_file(path) == model
 
@@ -117,17 +130,24 @@ def test_the_checksums_hold() -> None:
     assert files == listed
 
 
-@pytest.mark.parametrize("name", ["realized", "golden_vol.1", "golden_cma.1"])
+@pytest.mark.parametrize("name", ["realized", "golden_vol.1", "golden_cma.1", "golden_ret.1"])
 def test_norn_compute_gives_the_expected_artifact(
     name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("NORN_GIT_SHA", "0" * 40)
-    files = {"golden_vol.1": MODEL_FILE, "golden_cma.1": CMA_MODEL_FILE}
+    files = {
+        "golden_vol.1": MODEL_FILE,
+        "golden_cma.1": CMA_MODEL_FILE,
+        "golden_ret.1": RET_MODEL_FILE,
+    }
+    # The return run reads the committed runs of the other two, and its manifest names them.
+    reads = [EXPECTED_DIR / n for n in INPUT_RUNS] if name == "golden_ret.1" else []
     model = load_model_file(EXPECTED_DIR / files[name]) if name in files else None
     got = RUN.compute(
         model, FIRST_ORIGIN, LAST_ORIGIN, RUN.SourceSpec(fixture=READS_DIR), tmp_path / "out",
         "backfill", state_dir=tmp_path / "state" if name == "golden_vol.1" else None,
         workers=min(4, os.cpu_count() or 1), batch_size=BATCH_SIZE,
+        artifacts=reads, input_models=golden_inputs() if reads else None,
     )  # fmt: skip
     expected = EXPECTED_DIR / name
     want = _manifest(expected)

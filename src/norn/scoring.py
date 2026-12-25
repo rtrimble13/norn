@@ -129,7 +129,8 @@ LIMIT_FIT_RESIDUALS = Limitation(
 
 @dataclass(frozen=True)
 class ScoredRun:
-    """A volatility run given to a score run."""
+    """A model's run read back from its artifact: one a score run scores, or one
+    ``us_ret_v1``'s run takes its inputs from (:mod:`norn.ret_run`)."""
 
     path: Path
     manifest: Mapping[str, Any]
@@ -144,22 +145,29 @@ class ScoredRun:
     def origins(self) -> list[date]:
         return [date.fromisoformat(d) for d in self.manifest["origins"]["dates"]]
 
-    def dataset(self, name: str, within: tuple[date, date] | None = None) -> pa.Table | None:
+    def dataset(
+        self,
+        name: str,
+        within: tuple[date, date] | None = None,
+        columns: Sequence[str] | None = None,
+    ) -> pa.Table | None:
         """Every file of ``name`` the manifest lists, as one table, or None. ``within``
         (first, last origin) reads only the files whose dates meet it, and only their
-        rows of those origins."""
+        rows of those origins; ``columns``, only those columns."""
         parts = []
+        wanted = None if columns is None else list(columns)
         for e in self.manifest["outputs"]:
             if e["dataset"] != name:
                 continue
             if within is None:
-                parts.append(pq.read_table(self.path / e["path"]))
+                parts.append(pq.read_table(self.path / e["path"], columns=wanted))
                 continue
             if e["date_to"] < within[0].isoformat() or e["date_from"] > within[1].isoformat():
                 continue
             parts.append(
                 pq.read_table(
                     self.path / e["path"],
+                    columns=wanted,
                     filters=[("origin_date", ">=", within[0]), ("origin_date", "<=", within[1])],
                 )
             )
@@ -180,7 +188,9 @@ class ScoredRun:
         }
 
 
-def _resolve(named: Mapping[str, Any], models: Mapping[str, ModelVersion]) -> ModelVersion:
+def _resolve(
+    named: Mapping[str, Any], models: Mapping[str, ModelVersion], flag: str = "--model-file"
+) -> ModelVersion:
     spec = f"{named['name']}@{named['version']}"
     model = models.get(spec)
     if model is None:
@@ -188,7 +198,7 @@ def _resolve(named: Mapping[str, Any], models: Mapping[str, ModelVersion]) -> Mo
             model = resolve_model(spec)
         except InputError as exc:
             raise InputError(
-                f"{exc.message}: a version norn model new made is given with --model-file",
+                f"{exc.message}: a version norn model new made is given with {flag}",
                 **exc.context,
             ) from exc
     if model.computed_hash() != named["config_hash"]:
@@ -200,28 +210,26 @@ def _resolve(named: Mapping[str, Any], models: Mapping[str, ModelVersion]) -> Mo
     return model
 
 
-def read_run(
+def open_run(
     path: Path,
     models: Mapping[str, ModelVersion] | None = None,
     provenance_of: Mapping[str, str] | None = None,
+    *,
+    flag: str = "--model-file",
 ) -> ScoredRun:
-    """A model run's artifact, checked against its manifest (exit 3 otherwise)."""
+    """A model run's artifact, of any family, checked against its manifest and its
+    model's configuration (exit 3 otherwise). ``flag`` is the option that names a
+    version's file, for the refusal."""
     manifest_path = Path(path) / "manifest.json"
     manifest = read_original(manifest_path)
     named = manifest["model"]
     if named is None:
-        raise InputError(f"{path}: the realized set has no forecasts to score", path=str(path))
-    if named["model_family"] != "volatility":
-        planned("VM-A8", f"Scoring a {named['model_family']} model's run", 88)
-    model = _resolve(named, models or {})
+        raise InputError(f"{path}: the realized set has no forecasts", path=str(path))
+    model = _resolve(named, models or {}, flag)
     claim = str(manifest["provenance"])
     given = (provenance_of or {}).get(str(manifest["run_id"]), claim)
     if given not in M.PROVENANCES:
         raise InputError(f"run {manifest['run_id']}: provenance is live or backfilled: {given!r}")
-    for s in model.series:
-        d = L.definition_of(model, s.code)
-        if d.level != M.LEVEL_SECURITY or d.method not in SCORED_METHODS:
-            planned("VM-A8", f"Scoring {d.level} series of method {d.method}", 88)
     return ScoredRun(
         Path(path),
         manifest,
@@ -229,6 +237,22 @@ def read_run(
         given,
         WR.sha256_file(manifest_path),
     )
+
+
+def read_run(
+    path: Path,
+    models: Mapping[str, ModelVersion] | None = None,
+    provenance_of: Mapping[str, str] | None = None,
+) -> ScoredRun:
+    """A run a score run scores: :func:`open_run`, of a family and series it can score."""
+    run = open_run(path, models, provenance_of)
+    if run.model.model_family != "volatility":
+        planned("VM-A8", f"Scoring a {run.model.model_family} model's run", 88)
+    for s in run.model.series:
+        d = L.definition_of(run.model, s.code)
+        if d.level != M.LEVEL_SECURITY or d.method not in SCORED_METHODS:
+            planned("VM-A8", f"Scoring {d.level} series of method {d.method}", 88)
+    return run
 
 
 # ---------------------------------------------------------------------------------------

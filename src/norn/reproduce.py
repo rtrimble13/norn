@@ -280,10 +280,14 @@ def reproduce(
     workers: int = 0,
     batch_size: int = READ_BATCH_SIZE,
     work_dir: Path | None = None,
+    artifacts: Sequence[Path] = (),
+    input_models: Mapping[str, ModelVersion] | None = None,
 ) -> Reproduction:
     """Compute the run ``manifest_path`` describes again and compare. ``model`` is the
     manifest's model version (None for the realized set); ``state_dir`` holds the
-    starting state it names. Raises :class:`ReproductionMismatch` (exit 6) on any
+    starting state it names; ``artifacts``, the runs a return model's run read, with the
+    versions they name that are read from files, each run taken with the provenance the
+    manifest records. Raises :class:`ReproductionMismatch` (exit 6) on any
     difference in the outputs."""
     manifest_path = Path(manifest_path)
     original = read_original(manifest_path)
@@ -322,8 +326,10 @@ def reproduce(
             manifest=str(manifest_path),
             run_id=original["run_id"],
         )
-    # A CMA model version keeps no state (norn.cma_run): nothing to hand over or compare.
+    # A CMA or a return model version keeps no state (norn.cma_run, norn.ret_run):
+    # nothing to hand over or compare.
     stateful = model is not None and isinstance(model.config, WalkForwardConfig)
+    taken_as = {i["run_id"]: i["provenance"] for i in original["inputs"] if i["read"] == "norn_run"}
     start = date.fromisoformat(original["origins"]["date_from"])
     end = date.fromisoformat(original["origins"]["date_to"])
     if work_dir is not None:
@@ -342,6 +348,9 @@ def reproduce(
             workers=workers,
             batch_size=batch_size,
             state_out=where / "state" if stateful else None,
+            artifacts=artifacts,
+            input_models=input_models,
+            provenance_of=taken_as or None,
         )
         again = result.manifest
         problems: list[str] = []

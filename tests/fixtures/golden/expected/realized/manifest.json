@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "run_id": "1195e033-1221-50bc-b788-a1751e380733",
+  "run_id": "2c2bd2d7-bbb8-51f3-9999-0a4b3f46ff88",
   "run_type": "backfill",
   "provenance": "backfilled",
   "model": null,
@@ -283,8 +283,8 @@
     ]
   },
   "code": {
-    "norn_version": "0.23.0",
-    "norn_git_sha": "abe0e966c354ff8bc60843044970bb75a0d04bdc",
+    "norn_version": "0.33.0",
+    "norn_git_sha": "efff0648d2a847182981ceeb84b7614426110bd0",
     "arch_version": "9.0.0",
     "numpy_version": "2.5.5",
     "scipy_version": "1.18.1"
@@ -293,8 +293,8 @@
     "config": {},
     "config_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
   },
-  "started_at": "2026-12-14T20:44:26Z",
-  "finished_at": "2026-12-14T20:44:27Z",
+  "started_at": "2026-12-25T15:40:16Z",
+  "finished_at": "2026-12-25T15:40:18Z",
   "host": "vm",
   "inputs": [
     {
@@ -894,9 +894,9 @@
   ],
   "outputs": [
     {
-      "path": "security_realized/year=2024/1195e033-1221-50bc-b788-a1751e380733.parquet",
+      "path": "security_realized/year=2024/2c2bd2d7-bbb8-51f3-9999-0a4b3f46ff88.parquet",
       "dataset": "security_realized",
-      "sha256": "b476989f269dc218efe08026677a535442027baa900cceecb410cb84cacb230b",
+      "sha256": "9b3a39e82daf1e7cbceee6d6245d2b7772d100244b9d858413b64175c501d2b4",
       "row_count": 11368,
       "year": 2024,
       "date_from": "2024-01-02",
@@ -1035,9 +1035,9 @@
       ]
     },
     {
-      "path": "security_realized/year=2025/1195e033-1221-50bc-b788-a1751e380733.parquet",
+      "path": "security_realized/year=2025/2c2bd2d7-bbb8-51f3-9999-0a4b3f46ff88.parquet",
       "dataset": "security_realized",
-      "sha256": "de4fa3f6925c7e3340a86d58fd9e834d022f874436855f17655bc7f47564b9c4",
+      "sha256": "2e559d620b3f6ae78d8554d34ef7414530abff2c9738e1897cd583d9f12259be",
       "row_count": 880,
       "year": 2025,
       "date_from": "2025-01-02",

@@ -83,13 +83,3 @@ def test_norn_data_imports_duk_only_when_reading() -> None:
     assert warehouse, "norn.data reads nothing through duk"
     for node, name in warehouse:
         assert id(node) not in top_level, name
-
-
-@pytest.mark.parametrize(("spec", "issue"), [("us_ret_v1@1", 21)])
-def test_unbuilt_model_names_still_raise(spec: str, issue: int) -> None:
-    """ADR 0008's return model waits on VM-A5: no stand-in configuration. The return
-    benchmarks are built (A5-1); their model reads us_cma_v1's ERP, which is built."""
-    from norn.model import resolve_model
-
-    with pytest.raises(NotImplementedError, match=rf"milestone VM-A5 \(norn#{issue}"):
-        resolve_model(spec)

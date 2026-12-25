@@ -89,7 +89,7 @@ norn_state_dir = /mnt/fafnir-data/norn-state
 norn_work_dir = /mnt/fafnir-data/norn-work
 ```
 
-## Use (planned)
+## Use
 
 Every command takes `--format json` before the command name and prints one JSON object.
 
@@ -103,6 +103,14 @@ norn --format json compute --model us_vol_v1@1 --fixture tests/fixtures/golden \
 norn --format json score --fixture tests/fixtures/golden --as-of 2003-12-31 \
     --artifact /tmp/norn-out/<run_id> --out /tmp/norn-score
 norn --format json diagnose /tmp/norn-out/<run_id>
+```
+
+The return benchmarks read a volatility run and a CMA run that hold the same month-ends:
+
+```bash
+norn --format json compute --model us_ret_v1@1 --dsn "$DSN" --run-type research \
+    --from 2026-11-02 --to 2026-11-30 --out /tmp/norn-out \
+    --artifact /tmp/norn-out/<volatility run_id> --artifact /tmp/norn-out/<CMA run_id>
 ```
 
 On the host, `--dsn` reads the warehouse through `duk`, and the nightly unit

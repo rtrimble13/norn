@@ -2,9 +2,9 @@
 
 **Series** (ADR 0008 decisions 2-3). A series is a definition, a row of fafnir's
 registry: target, level, method, unit, horizons, cadence, its benchmark. Its code is
-never reused. :data:`SERIES` holds every series norn defines: the volatility series of
-``us_vol_v1`` and the realized estimates, which belong to no model and carry their own
-``definition_version`` (:func:`realized_code` names them).
+never reused. :data:`SERIES` holds every series norn defines: those of ``us_vol_v1``,
+``us_ret_v1`` and ``us_cma_v1``, and the realized estimates, which belong to no model and
+carry their own ``definition_version`` (:func:`realized_code` names them).
 
 **Model files** (ADR 0008, ADR 0009 decision 2). A version ``norn model new`` makes is a
 JSON file: the registry's model row (name, version, family, start date, status, the
@@ -34,9 +34,9 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from norn import __version__
 from norn import realized as R
@@ -49,12 +49,15 @@ from norn.model import (
     REALIZED_FLOOR,
     REALIZED_V1,
     RESEARCH_SERIES,
+    RETURNS_V1,
     STATUSES,
+    UNIVERSE_V1,
     WALK_FORWARD_V1,
     AggregatesConfig,
     AssetClass,
     AssetClassesConfig,
     Level,
+    ModelFamily,
     ModelVersion,
     Predecessor,
     RealizedConfig,
@@ -64,12 +67,14 @@ from norn.model import (
     Target,
     Unit,
     UsCmaConfig,
+    UsRetConfig,
     WalkForwardConfig,
     cma_config_from_dict,
     config_from_dict,
     config_to_dict,
     definition_from_dict,
     resolve_model,
+    ret_config_from_dict,
 )
 from norn.universe import COMMON_STOCK
 
@@ -440,9 +445,52 @@ CMA_SERIES: tuple[SeriesDefinition, ...] = (
     ),  # fmt: skip
 )
 
+
+def _ret(code: str, name: str, description: str, method: str) -> SeriesDefinition:
+    return SeriesDefinition(
+        code=code,
+        name=name,
+        description=description,
+        target="return",
+        level="security",
+        method=method,
+        unit="log_return",
+        horizons=RETURNS_V1.return_horizons,
+        stored_horizons=RETURNS_V1.return_horizons,
+        cadence="month_end",
+        definition_ref="norn.returns",
+        definition_version="1",
+        reads=(*_PRICES, "panel_attribute_snapshots"),
+        min_history_sessions=UNIVERSE_V1.history_min_returns,
+        benchmark=None,
+    )
+
+
+#: ``us_ret_v1``'s series (ADR 0003; methodology §7): both benchmarks, both month-end
+#: and stored. Each reads, beside the reads named, the runs of the two model versions
+#: its configuration names (the predictive variance, the equity premium).
+RETURN_SERIES: tuple[SeriesDefinition, ...] = (
+    _ret(
+        "sec_ret_shrunk_mean",
+        "Security return, shrunk mean",
+        "The risk-free return held flat plus the James-Stein shrunk 60-month mean excess "
+        "log return, toward the size bucket's mean: an expected cumulative log total "
+        "return (methodology §7.2).",
+        "shrunk_mean",
+    ),
+    _ret(
+        "sec_ret_capm",
+        "Security return, CAPM-implied",
+        "ln(exp(F) + beta ERP) - V/2: the risk-free return held flat, a Vasicek beta on the "
+        "input market aggregate and us_cma_v1's ex-valuation equity premium, as an "
+        "expected cumulative log total return (methodology §7.3).",
+        "capm",
+    ),
+)
+
 #: Every series norn defines, by code.
 SERIES: dict[str, SeriesDefinition] = {
-    s.code: s for s in (*VOLATILITY_SERIES, *CMA_SERIES, *realized_series())
+    s.code: s for s in (*VOLATILITY_SERIES, *CMA_SERIES, *RETURN_SERIES, *realized_series())
 }
 
 
@@ -549,15 +597,17 @@ def load_model_file(path: str | Path) -> ModelVersion:
     if data["status"] not in ("draft", "published"):
         raise InputError(f"{p}: status must be draft or published", path=str(p))
     family = data["model_family"]
-    if family not in ("volatility", "cma"):
-        raise InputError(f"{p}: {family!r} models are not built (us_ret_v1 follows in VM-A5)")
+    if family not in get_args(ModelFamily):
+        raise InputError(f"{p}: {family!r} is not one of {list(get_args(ModelFamily))}")
     if not isinstance(data["config"], dict):
         raise InputError(f"{p}: config must be an object", path=str(p))
     engine = dict(data["config"])
-    config: WalkForwardConfig | UsCmaConfig
+    config: WalkForwardConfig | UsCmaConfig | UsRetConfig
+    research: tuple[SeriesDefinition, ...] = ()
     if family == "cma":
-        research: tuple[SeriesDefinition, ...] = ()
         config = cma_config_from_dict(engine)
+    elif family == "return":
+        config = ret_config_from_dict(engine)
     else:
         research = _research(engine.pop(RESEARCH_SERIES, None), p)
         config = config_from_dict(engine)
@@ -761,24 +811,51 @@ def asset_class_rows(config: AssetClassesConfig) -> list[dict[str, Any]]:
     return [row(c) for c in config.classes]
 
 
-def _aggregates_of(model: ModelVersion) -> AggregatesConfig:
+def resolve_input(spec: str, models: Mapping[str, ModelVersion] | None = None) -> ModelVersion:
+    """The model version ``spec`` names in another's configuration: one of ``models``
+    (versions read from their files, ``--input-model-file``), or a built-in one."""
+    given = (models or {}).get(spec)
+    if given is not None:
+        given.checked()
+        return given
+    try:
+        return resolve_model(spec)
+    except InputError as exc:
+        raise InputError(
+            f"{exc.message}: a version norn model new made is given with --input-model-file",
+            **exc.context,
+        ) from exc
+
+
+def _aggregates_of(
+    model: ModelVersion, models: Mapping[str, ModelVersion] | None = None
+) -> AggregatesConfig:
     """The aggregates a model's run builds: a volatility model's own; a CMA model's are
-    its long-volatility source's, whose configuration its run walks (§8.5)."""
-    if isinstance(model.config, WalkForwardConfig):
-        return model.config.aggregates
-    source = resolve_model(model.config.long_volatility.source_model).config
+    its long-volatility source's, whose configuration its run walks (§8.5); a return
+    model's are its variance model's, whose market and size buckets it reads (§7.6)."""
+    config = model.config
+    if isinstance(config, WalkForwardConfig):
+        return config.aggregates
+    named = (
+        config.variance_model
+        if isinstance(config, UsRetConfig)
+        else config.long_volatility.source_model
+    )
+    source = resolve_input(named, models).config
     if not isinstance(source, WalkForwardConfig):
         raise OutputInvariantError(
-            f"{model.spec}: its long-volatility source "
-            f"{model.config.long_volatility.source_model} is not a volatility model"
+            f"{model.spec}: the source of its aggregates, {named}, is not a volatility model"
         )
     return source.aggregates
 
 
-def registry_document(model: ModelVersion, git_sha: str) -> dict[str, Any]:
+def registry_document(
+    model: ModelVersion, git_sha: str, models: Mapping[str, ModelVersion] | None = None
+) -> dict[str, Any]:
     """The registry file for ``model``: its series, every realized definition, the
     aggregates its run builds, its asset classes, and its model row; refused (exit 4)
-    if fafnir's schema or its stated rules reject it."""
+    if fafnir's schema or its stated rules reject it. ``models`` holds the versions
+    ``model`` names that are read from files (:func:`resolve_input`)."""
     series = [definition_of(model, s.code).row(series_status(model, s)) for s in model.series]
     realized = realized_status(model)
     if isinstance(model.config, WalkForwardConfig):
@@ -791,7 +868,7 @@ def registry_document(model: ModelVersion, git_sha: str) -> dict[str, Any]:
         "series": series,
         # The entities the model's rows name: fafnir's sync stores them before a run
         # that names one can load (forecast.aggregate_def, forecast.asset_class_def).
-        "aggregates": aggregate_rows(_aggregates_of(model)),
+        "aggregates": aggregate_rows(_aggregates_of(model, models)),
         "models": [model_row(model)],
     }
     if isinstance(model.config, UsCmaConfig):
@@ -807,9 +884,14 @@ def registry_document(model: ModelVersion, git_sha: str) -> dict[str, Any]:
     return doc
 
 
-def write_registry(model: ModelVersion, out: Path, git_sha: str) -> dict[str, Any]:
+def write_registry(
+    model: ModelVersion,
+    out: Path,
+    git_sha: str,
+    models: Mapping[str, ModelVersion] | None = None,
+) -> dict[str, Any]:
     """Write the registry file, whole or not at all (a temporary file renamed)."""
-    doc = registry_document(model, git_sha)
+    doc = registry_document(model, git_sha, models)
     write_text(out, _json(doc))
     return doc
 
@@ -903,7 +985,10 @@ def check_series(d: SeriesDefinition, where: str) -> None:
     if not CODE.fullmatch(d.code):
         raise bad("a series code is lower case, digits and _, 63 characters at most")
     if d.target == "return":
-        planned("VM-A5", "A return series (us_ret_v1)", 19)
+        raise bad(
+            "a return series is norn.returns' code and the library's (us_ret_v1), not one "
+            "norn series add defines"
+        )
     if d.target != "variance":
         raise bad(
             "a realized definition is norn.realized's code and the library's, not a series "

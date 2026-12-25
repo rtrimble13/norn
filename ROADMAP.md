@@ -7,10 +7,10 @@ are numbered once, in the master roadmap, and this file uses those numbers:
 in rtrimble13/fafnir. The decisions behind it are in the
 [open-questions memo](https://github.com/rtrimble13/fafnir/blob/main/doc/plans/forecast-open-questions.md) and in [`docs/adr/`](docs/adr/).
 
-Status on 2026-12-21: **G1 passed 2026-12-06; norn is at 0.32.0, installed on the host
+Status on 2026-12-25: **G1 passed 2026-12-06; norn is at 0.33.0, and 0.32.0 is installed on the host
 at `/opt/norn` (fafnir#355, 2026-12-19).** VM-A1 is built; VM-A4, VM-A5, VM-A6 and
 VM-A8 are in progress (see the milestone table); VM-A11's pilot (G3) waits on
-`us_ret_v1`'s run and A8-6 (norn#88). The ADRs were accepted at gate G1. The issues below were created in
+A8-6 (norn#88). The ADRs were accepted at gate G1. The issues below were created in
 `rtrimble13/norn` at G1, with the labels shown; each draft ID (`A4-3`) links its issue.
 
 Requirement IDs (RV1 to RV17) are the master's. In short: RV1 estimates and forecasts
@@ -35,8 +35,8 @@ same pull request that settles it.
 |---|---|---|---|---|
 | VM-A1 | Scaffold | G1; the repository created (operator) | RV9, RV11 | done (0.1.0) |
 | VM-A4 | Estimation core | VM-A1, fafnir VM-A3; the cross-check on VM-A0 | RV1, RV2, RV9 | in progress: the GARCH engine (0.2.0); data layer, golden fixture, universe (0.3.0); realized estimators and EWMA (0.4.0); the arima-garch cross-check (A4-13); HAR and aggregates (0.5.0); the screen's pair rule (0.6.0, norn#51); walk-forward and fallback (0.7.0); the stale-price refusal (0.8.0, norn#56); the leakage test (A4-12); V̄ and the blend above 63 (0.9.0, norn#55); the timing run (A4-14); memory within the 2 GB cap (0.10.0, norn#61); fits that a rounding error does not move (0.18.0, A4-18, norn#69) |
-| VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | in progress: the security-return benchmarks (A5-1, 0.19.0; `us_ret_v1`'s run after A5-3); the asset classes, their proxies' monthly returns and presence (A5-2, 0.20.0); the asset-class covariance (A5-4, 0.21.0); the CMAs and equity's blocks from the statements (A5-3, 0.22.0); the curve, the DQ flags and the calendar read through `duk` (0.23.0); long-horizon volatility and the reverse-optimization cross-check (A5-5, 0.24.0); `us_cma_v1@1` as a draft and its run, the CMA datasets and the trailing-history benchmark (A5-3, 0.25.0; `us_ret_v1`'s run next) |
-| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_cma_v1@1` runs as a draft since 0.25.0, `us_ret_v1` next; the aggregates and asset classes it states, 0.32.0); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0); `norn run reproduce` (A6-5, 0.16.0); the lifecycle commands (A6-7, 0.17.0) |
+| VM-A5 | Returns and CMAs | VM-A4 | RV1, RV13 | in progress: the security-return benchmarks (A5-1, 0.19.0); the asset classes, their proxies' monthly returns and presence (A5-2, 0.20.0); the asset-class covariance (A5-4, 0.21.0); the CMAs and equity's blocks from the statements (A5-3, 0.22.0); the curve, the DQ flags and the calendar read through `duk` (0.23.0); long-horizon volatility and the reverse-optimization cross-check (A5-5, 0.24.0); `us_cma_v1@1` as a draft and its run, the CMA datasets and the trailing-history benchmark (A5-3, 0.25.0); `us_ret_v1@1` as a draft and its run (0.33.0) |
+| VM-A6 | Artifacts and runs | VM-A4, fafnir VM-A2 (the contract) | RV4, RV7 | in progress: the contract vendored and the model hash (A6-1, 0.11.0); the writer and manifest (A6-2, 0.12.0); `us_vol_v1@1`, the series library and `norn registry export` (A6-6, 0.13.0; `us_cma_v1@1` since 0.25.0 and `us_ret_v1@1` since 0.33.0, each a draft with its run; the aggregates and asset classes it states, 0.32.0); run state, the derived run id and `norn compute` (A6-3, 0.14.0); `norn backfill` in resumable chunks (A6-4, 0.15.0); `norn run reproduce` (A6-5, 0.16.0); the lifecycle commands (A6-7, 0.17.0) |
 | VM-A8 | Scoring and diagnostics (norn's part) | VM-A5, VM-A6; loaded through fafnir VM-A7 | RV3, RV6 | in progress: the generic evaluation layer (A8-2, 0.26.0); targets at maturity and the pending rule (A8-1, 0.27.0); accuracy aggregates of variance and VaR (A8-3, 0.28.0); fit diagnostics (A8-3, 0.29.0); thresholds, `norn score` and `norn diagnose` (A8-4, 0.30.0) |
 | VM-A11 | Backfill (norn's part) | VM-A8, fafnir VM-A9 and VM-A10, G2; VP1 before the full load | RV1, RV2, RV3, RV16 | not started |
 | VM-A12 | Skills and runbooks (norn's part) | VM-A11's pilot | RV9, RV12 | not started |
@@ -437,9 +437,10 @@ reported beside the CMAs.
   - [x] no 1- or 5-session return forecast is produced
   (0.19.0: `norn.returns` and `ReturnsConfig`; methodology §7.1–§7.3's "made exact"
   notes: which months count, the peers, the OLS and the refusal codes. The ERP is an
-  input, `ErpInputs`, which `us_ret_v1`'s run takes from `us_cma_v1` once A5-3 builds it;
-  until then `us_ret_v1@1` is not resolvable. `peer_min` 5 for the returns was
-  confirmed by the owner on 2026-12-13)
+  input, `ErpInputs`, which `us_ret_v1`'s run takes from `us_cma_v1`'s. `peer_min` 5
+  for the returns was confirmed by the owner on 2026-12-13.
+  0.33.0: `us_ret_v1@1`, a draft, and its run, `norn.ret_run`: `norn compute` with
+  `--artifact` for the volatility and CMA runs it reads; methodology §7.6)
 
 **A5-2 — Asset-class proxies** ([norn#20](https://github.com/rtrimble13/norn/issues/20))
 - Labels: `op-forecasts`, `milestone:VM-A5`
@@ -631,9 +632,9 @@ tolerance and resumes after interruption; a published version cannot be edited.
 - Goal: `us_vol_v1@1`, `us_ret_v1@1`, `us_cma_v1@1` defined and exported as fafnir reads them.
 - RV-IDs: RV7. ADRs: 0008. Blocked by: A6-1.
 - Acceptance:
-  - [ ] the three configurations in `norn.model`, every output-changing number in them
-    (0.13.0: `us_vol_v1@1`, a draft, its configuration the engine's own; `us_ret_v1` and
-    `us_cma_v1` follow VM-A5, A5-1 and A5-3, as the owner decided on 2026-12-10)
+  - [x] the three configurations in `norn.model`, every output-changing number in them
+    (`us_vol_v1@1` 0.13.0, `us_cma_v1@1` 0.25.0, `us_ret_v1@1` 0.33.0, each a draft on
+    the engine's own configuration)
   - [x] each series a registry row (target, model, method, horizons, level, role)
   - [x] realized estimators registered as model-independent definitions with `definition_version`
   - [x] `norn registry export` validates against the vendored schema

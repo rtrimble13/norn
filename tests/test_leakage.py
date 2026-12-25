@@ -7,6 +7,9 @@ The values in those rows are scaled, flags flipped, labels changed and later lif
 events moved. Every output dated on or before t* must be identical, bit for bit, and
 something after t* must move, so the test is not vacuous.
 
+The return model's run reads other runs' forecasts beside the warehouse (methodology
+§7.6): their rows of a later origin or refit are rewritten the same way.
+
 Three more forms:
 
 - **a statement** perturbed after its period end but before its knowledge date is not
@@ -27,7 +30,7 @@ whose look-ahead is known and stated (§11.4).
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -36,16 +39,17 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pytest
 
-from golden import READS_DIR, golden_cma_model
+from golden import EXPECTED_DIR, READS_DIR, golden_cma_model, golden_inputs, golden_ret_model
 from norn import aggregates as A
 from norn import cma as CMA
 from norn import cma_run as CR
 from norn import realized as R
+from norn import ret_run as RR
 from norn import run as RUN
 from norn import universe as U
 from norn import walkforward as W
 from norn.data import READS, FixtureSource, Read, ReadSpec
-from norn.model import ASSET_CLASSES_V1, AssetClass
+from norn.model import ASSET_CLASSES_V1, AssetClass, UsRetConfig
 from norn.volatility import garch
 
 T_STAR = date(2024, 6, 28)  # a month-end: a refit on t*, and 2024-07-01 is t* + 1
@@ -271,7 +275,45 @@ def input_dq(source: Any) -> pa.Table:
     return RUN.input_dq(flags.table, sessions, origins, window, live=True).pairs
 
 
-def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
+#: The columns the return run reads of another run's rows, perturbed in a later row; the
+#: rest are identity, a date, or say which fit a row has (a null refit without the
+#: fallback flag is refused, not read).
+RUN_VALUES = ("var_h1", "input_dq", "omega", "long_run_var_shrunk", "value")
+
+
+def ret_outputs(source: Any, after: date | None) -> pa.Table:
+    """``us_ret_v1``'s run (A5-1, norn#19) on the committed runs of the fixture's variance
+    and CMA models; ``after``: with those runs' rows of a later date rewritten."""
+    model, given = golden_ret_model(), golden_inputs()
+    config = model.config
+    assert isinstance(config, UsRetConfig)
+    sources = RR.resolve_sources(model, config, given)
+    paths = [EXPECTED_DIR / "golden_vol.1", EXPECTED_DIR / "golden_cma.1"]
+    runs = RR.open_runs(paths, sources, given, None)
+
+    def rewritten(table: pa.Table, dated: str) -> pa.Table:
+        if after is None:
+            return table
+        later = pc.greater(table[dated], pa.scalar(after, pa.date32()))
+        for column in (c for c in RUN_VALUES if c in table.column_names):
+            i = table.schema.get_field_index(column)
+            table = table.set_column(i, column, _perturbed_column(table[column], later))
+        return table
+
+    def read(origins: Sequence[date]) -> RR.InputTables:
+        got = RR.input_tables(runs, sources, config, origins)
+        return RR.InputTables(
+            rewritten(got.state, "origin_date"),
+            rewritten(got.params, "refit_date"),
+            rewritten(got.cma, "origin_date"),
+        )
+
+    table = RR.compute_tables(source, config, sources, START, END, read).table
+    assert table is not None
+    return table
+
+
+def outputs(source: Any, after: date | None = None) -> Outputs:
     cov = U.coverage(source, START, END)
     real = R.realized(source, START, END)
     agg = A.aggregates(source, START, END)
@@ -303,6 +345,7 @@ def outputs(source: Any, walk_fit: Callable[..., Any] | None = None) -> Outputs:
         "cma.class_returns": (classes.returns, "month_end"),
         "cma.class_presence": (classes.presence, "origin"),
         "cma.equity_months": (equity.table(), "month_end"),
+        "ret_run.security_monthend": (ret_outputs(source, after), "origin_date"),
         **{f"cma_run.{name}": (t, "origin_date") for name, t in sorted(run.items())},
     }
 
@@ -325,7 +368,7 @@ def baseline() -> Outputs:
 @pytest.fixture(scope="module")
 def recorded() -> tuple[Outputs, set[str]]:
     source = Recording(perturbed_source(T_STAR))
-    return outputs(source), source.made
+    return outputs(source, T_STAR), source.made
 
 
 # ---------------------------------------------------------------------------------------
@@ -361,6 +404,7 @@ def test_the_perturbation_reaches_the_outputs_after_t(
         "cma_run.cma",
         "cma_run.aggregate_forecast",
         "cma_run.asset_class_covariance",
+        "ret_run.security_monthend",
     ):
         table, column = baseline[name]
         other, _ = perturbed[name]
@@ -405,6 +449,19 @@ def test_the_fixture_has_rows_after_t_in_every_read() -> None:
     for spec in READS:
         after = pc.any(_after(source.table(spec.name), spec, T_STAR)).as_py()
         assert after is (spec.name not in NOTHING_AFTER), spec.name
+
+
+@pytest.mark.parametrize("which", ["warehouse", "runs"])
+def test_the_return_runs_two_sources_each_reach_its_later_rows(
+    baseline: Outputs, which: str
+) -> None:
+    """Rewritten one at a time, each moves the return rows after t* and none before: a
+    path that ignored one would hide behind the other above."""
+    source = perturbed_source(T_STAR) if which == "warehouse" else FixtureSource(READS_DIR)
+    got = ret_outputs(source, T_STAR if which == "runs" else None)
+    want, column = baseline["ret_run.security_monthend"]
+    assert _on_or_before(got, column, T_STAR).equals(_on_or_before(want, column, T_STAR))
+    assert not _after_t(got, column, T_STAR).equals(_after_t(want, column, T_STAR))
 
 
 # ---------------------------------------------------------------------------------------
