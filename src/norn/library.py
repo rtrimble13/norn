@@ -811,9 +811,14 @@ def asset_class_rows(config: AssetClassesConfig) -> list[dict[str, Any]]:
     return [row(c) for c in config.classes]
 
 
-def resolve_input(spec: str, models: Mapping[str, ModelVersion] | None = None) -> ModelVersion:
+def resolve_input(
+    spec: str,
+    models: Mapping[str, ModelVersion] | None = None,
+    *,
+    flag: str = "--input-model-file",
+) -> ModelVersion:
     """The model version ``spec`` names in another's configuration: one of ``models``
-    (versions read from their files, ``--input-model-file``), or a built-in one."""
+    (versions read from their files, given with ``flag``), or a built-in one."""
     given = (models or {}).get(spec)
     if given is not None:
         given.checked()
@@ -822,7 +827,7 @@ def resolve_input(spec: str, models: Mapping[str, ModelVersion] | None = None) -
         return resolve_model(spec)
     except InputError as exc:
         raise InputError(
-            f"{exc.message}: a version norn model new made is given with --input-model-file",
+            f"{exc.message}: a version norn model new made is given with {flag}",
             **exc.context,
         ) from exc
 

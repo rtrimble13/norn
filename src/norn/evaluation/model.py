@@ -534,7 +534,7 @@ class Hits(_Rows):
         return law.astype(np.int64), curves
 
 
-def concat[R: (VariancePairs, Hits)](parts: Sequence[R]) -> R:
+def concat[R: _Rows](parts: Sequence[R]) -> R:
     """Batches of pairs as one. The aggregates are renumbered over their union."""
     if not parts:
         raise InputError("no pairs")
@@ -966,7 +966,7 @@ def variance_rows(
     """:func:`variance_accuracy` over pairs already made: a month's, whole."""
     p = pairs
     order = _ordered(p)
-    theirs = _benchmark_losses(p, order, benchmark_of)
+    theirs = _benchmark_values(p, order, benchmark_of, p.loss)
     out = _Table()
     for (series, h, level, entity, month, provenance), group in _groups(p, order):
         for slice_, members in _in_slices(p, group):
@@ -1008,11 +1008,11 @@ def _mz(rv: np.ndarray, f: np.ndarray) -> tuple[float | None, float | None, floa
     return mz.intercept, mz.slope, mz.r_squared
 
 
-def _benchmark_losses(
-    pairs: VariancePairs, order: IntArray, benchmark_of: Mapping[str, str]
+def _benchmark_values(
+    pairs: _Rows, order: IntArray, benchmark_of: Mapping[str, str], values: FloatArray
 ) -> FloatArray:
-    """For each scored forecast of a challenger, its benchmark's L_Q′ for the same key
-    and provenance; NaN where the benchmark has none scored."""
+    """For each scored forecast of a challenger, its benchmark's one of ``values`` for the
+    same key and provenance; NaN where the benchmark has none scored."""
     out = np.full(pairs.size, math.nan)
     scored = order[pairs.status[order] == _IS_SCORED]
     key = pairs.key() * 2 + pairs.provenance
@@ -1026,7 +1026,7 @@ def _benchmark_losses(
             continue
         at = np.minimum(np.searchsorted(key[theirs], key[mine]), theirs.size - 1)
         both = key[theirs[at]] == key[mine]
-        out[mine[both]] = pairs.loss[theirs[at[both]]]
+        out[mine[both]] = values[theirs[at[both]]]
     return out
 
 
@@ -1147,7 +1147,7 @@ def period_of(pairs: VariancePairs, *, benchmark_of: Mapping[str, str]) -> Perio
     """:func:`period_losses` over pairs already made: a month's, whole."""
     p = pairs
     order = _ordered(p)
-    theirs = _benchmark_losses(p, order, benchmark_of)
+    theirs = _benchmark_values(p, order, benchmark_of, p.loss)
     out = PeriodLosses(dict(benchmark_of))
     for (series, h, level, entity, _month, provenance), group in _groups(p, order, months=False):
         for slice_, members in _in_slices(p, group, PROMOTION_CELLS):
@@ -1250,6 +1250,9 @@ def promotion(
     rows: Sequence[Mapping[str, Any]],
     config: PromotionConfig,
     dimensions: Mapping[str, tuple[str, ...]],
+    *,
+    loss: str = "qlike_prime",
+    test: str = "dm_p_less",
 ) -> list[dict[str, Any]]:
     """§9.8's four conditions for each challenger, horizon, level, entity and provenance,
     as served (slice ``all``), from :func:`comparisons`' rows over the period.
@@ -1262,10 +1265,13 @@ def promotion(
     unclassified or a security without a bucket is in no cell, and a cell with fewer
     months does not vote. A condition is None where it cannot be judged: no test, no
     regimes, no cell with the months. The ``result`` is ``does_not_meet`` when any
-    condition fails, else ``not_evaluated`` when any is None, else ``meets``."""
+    condition fails, else ``not_evaluated`` when any is None, else ``meets``. ``loss`` and
+    ``test`` name the rows' columns of the mean loss and of (2)'s p: a return model's
+    are the squared error's and its baseline's test's; (4) is always Diebold and
+    Mariano's on the loss."""
     by_cell = {
-        (r["challenger"], r["horizon_sessions"], r["level"], r["entity_code"], r["provenance"],
-         r["slice"]): r
+        (r["challenger"], r["benchmark"], r["horizon_sessions"], r["level"], r["entity_code"],
+         r["provenance"], r["slice"]): r
         for r in rows
     }  # fmt: skip
     regimes = [r for r in dimensions.get("regime", ()) if not r.endswith("unclassified")]
@@ -1274,8 +1280,8 @@ def promotion(
     for r in rows:
         if r["slice"] != "all":
             continue
-        key = (r["challenger"], r["horizon_sessions"], r["level"], r["entity_code"],
-               r["provenance"])  # fmt: skip
+        key = (r["challenger"], r["benchmark"], r["horizon_sessions"], r["level"],
+               r["entity_code"], r["provenance"])  # fmt: skip
         names = (
             list(regimes)
             if r["level"] == LEVEL_AGGREGATE
@@ -1289,15 +1295,15 @@ def promotion(
             cell: dict[str, Any] = {"cell": name, "n_months": months, "votes": votes}
             if c is not None and votes:
                 p = c["dm_p_less"]
-                cell["lower"] = c["qlike_prime_challenger"] < c["qlike_prime_benchmark"]
+                cell["lower"] = c[f"{loss}_challenger"] < c[f"{loss}_benchmark"]
                 cell["worse"] = p is not None and not cell["lower"] and 1.0 - p < config.alpha
                 cell["dm_p_less"] = p
             cells.append(cell)
         voting = [c for c in cells if c["votes"]]
         lower = sum(1 for c in voting if c["lower"])
         share = lower / len(voting) if voting else None
-        mine, theirs = r["qlike_prime_challenger"], r["qlike_prime_benchmark"]
-        p = r["dm_p_less"]
+        mine, theirs = r[f"{loss}_challenger"], r[f"{loss}_benchmark"]
+        p = r[test]
         conditions = {
             "lower_mean": None if mine is None or theirs is None else mine < theirs,
             "test_rejects": None if p is None else p < config.alpha,

@@ -517,9 +517,15 @@ def clark_west(
     the standard normal, as Clark and West (2007) (§9.5).
     """
     y, m, b = _vectors(realized=realized, forecast=forecast, baseline=baseline)
-    if y.size < 2:
-        raise ValueError(f"the test needs at least 2 origins, got {y.size}")
-    f = (y - b) ** 2 - ((y - m) ** 2 - (b - m) ** 2)
+    return clark_west_adjusted((y - b) ** 2 - ((y - m) ** 2 - (b - m) ** 2), lags=lags)
+
+
+def clark_west_adjusted(adjusted: ArrayLike, *, lags: int) -> ClarkWest:
+    """:func:`clark_west` from f itself, one value an origin: for a cross-section, the
+    mean of its securities' f there."""
+    f = _vector("adjusted", adjusted)
+    if f.size < 2:
+        raise ValueError(f"the test needs at least 2 origins, got {f.size}")
     omega = newey_west(f, lags=lags)
     if omega <= 0.0:
         raise ValueError("the adjusted differences have zero long-run variance")

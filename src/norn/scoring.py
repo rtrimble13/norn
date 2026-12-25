@@ -1,7 +1,7 @@
 """A score run and ``norn diagnose`` (A8-4, norn#34; ADR 0007; methodology §9, §10).
 
-**A score run** (:func:`score`) scores the forecasts of the volatility runs it is given,
-as of a session:
+**A score run** (:func:`score`) scores the forecasts of the runs it is given, volatility
+or return models', as of a session. For a volatility model's:
 
 1. Each artifact is read whole and checked against its manifest (sha256 of every file,
    the contract). Its model version is resolved and its configuration hash checked.
@@ -51,8 +51,13 @@ run: it is written once (idempotent, ADR 0009 decision 5). A pending target is e
 again by every later run that is given its forecast; once fu's return is loaded the
 read's lineage changes, and so does the run.
 
-Not scored yet, and stated in every score artifact's limitations: aggregates, and the
-returns and CMA families (§9.5, §9.6); a run of those is refused (A8-6, norn#88). The
+**A return model's run** (§9.5) is scored the same way on its month-end origins: M̂, its
+predictive standard deviation and F(h) from ``security_monthend``, against the realized
+cumulative log total return (:mod:`norn.evaluation.returns`). A month of it is whole with
+its month-end, and its slices are its variance model's.
+
+Not scored yet, and stated in every score artifact's limitations: aggregates, and the CMA
+family (§9.6); a run of it is refused (A8-6, norn#88). The
 whole-period comparison a promotion rests on is :func:`norn.report.report`'s (A8-5).
 
 **``norn diagnose``** (:func:`diagnose`) judges one artifact's statistics against
@@ -102,7 +107,8 @@ from norn.artifacts.manifest import (
 from norn.data import READ_BATCH_SIZE, Source, batches
 from norn.errors import InputError, ThresholdBreach, UsageError
 from norn.evaluation import model as M
-from norn.model import ModelVersion, WalkForwardConfig, resolve_model
+from norn.evaluation import returns as RT
+from norn.model import ModelVersion, UsRetConfig, WalkForwardConfig, resolve_model
 from norn.realized import TargetReader, Targets, open_sessions
 from norn.reproduce import read_original
 from norn.run import SourceFactory, derive_run_id, release, unique_lineage, with_run_id
@@ -122,13 +128,20 @@ HAR_DAILY = {1: "__var_h1", 5: "__var_h5", 21: "__var_h21"}
 VAR_TAILS = {0.05: ("z_q95", "z_es95"), 0.01: ("z_q99", "z_es99")}
 GARCH_FAMILIES = ("garch_t", "gjr_skewt")
 SCORED_METHODS = ("ewma", *GARCH_FAMILIES, "har_rv")
+RETURN_METHODS = ("shrunk_mean", "capm")
 #: The manifest input that names a run a score run scored.
 NORN_RUN = "norn_run"
 
 LIMIT_NOT_SCORED = Limitation(
     "scoring_partial",
-    "Scored: a volatility model's variance, VaR and ES forecasts of securities. Not "
-    "scored yet: aggregates, returns and CMAs (A8-6, norn#88).",
+    "Scored: a volatility model's variance, VaR and ES forecasts and a return model's "
+    "expected returns, of securities. Not scored yet: aggregates and CMAs (A8-6, "
+    "norn#88).",
+)
+LIMIT_RETURN_MEASURES = Limitation(
+    "return_measures_partial",
+    "The decay of the information coefficient over later windows and the Pesaran-"
+    "Timmermann test (methodology 9.5) are not computed.",
 )
 LIMIT_ES_SIMULATION = Limitation(
     "es_p_value_simulated",
@@ -281,13 +294,34 @@ def read_run(
 ) -> ScoredRun:
     """A run a score run scores: :func:`open_run`, of a family and series it can score."""
     run = open_run(path, models, provenance_of)
-    if run.model.model_family != "volatility":
+    methods = {"volatility": SCORED_METHODS, "return": RETURN_METHODS}
+    if run.model.model_family not in methods:
         planned("VM-A8", f"Scoring a {run.model.model_family} model's run", 88)
     for s in run.model.series:
         d = L.definition_of(run.model, s.code)
-        if d.level != M.LEVEL_SECURITY or d.method not in SCORED_METHODS:
+        if d.level != M.LEVEL_SECURITY or d.method not in methods[run.model.model_family]:
             planned("VM-A8", f"Scoring {d.level} series of method {d.method}", 88)
     return run
+
+
+def is_return(model: ModelVersion) -> bool:
+    """Whether a model's forecasts are returns, made at month-ends."""
+    return model.model_family == "return"
+
+
+def first_origin(model: ModelVersion) -> date:
+    """The model's ``forecast_origin_start``."""
+    config = model.config
+    assert isinstance(config, WalkForwardConfig | UsRetConfig)
+    return config.forecast_origin_start
+
+
+def return_baselines(model: ModelVersion) -> dict[str, tuple[str, ...]]:
+    """What each series of a return model is compared with (§9.5): zero excess, and for
+    the CAPM-implied return the model's James–Stein mean."""
+    method = {s.code: L.definition_of(model, s.code).method for s in model.series}
+    shrunk = tuple(c for c, m in method.items() if m == "shrunk_mean")
+    return {c: (RT.ZERO_EXCESS, *(shrunk if m == "capm" else ())) for c, m in method.items()}
 
 
 # ---------------------------------------------------------------------------------------
@@ -301,7 +335,11 @@ class Forecasts:
 
     variance: pa.Table
     var: pa.Table
+    returns: pa.Table
     not_matured: int = 0
+
+    def tables(self) -> list[pa.Table]:
+        return [t for t in (self.variance, self.var, self.returns) if t.num_rows]
 
 
 _COMMON = [
@@ -330,6 +368,16 @@ _VAR_SCHEMA = pa.schema(
         ("es", pa.float64()),
         ("nu", pa.float64()),
         ("skew_lambda", pa.float64()),
+    ]
+)
+
+_RETURN_SCHEMA = pa.schema(
+    [
+        *_COMMON,
+        ("horizon_sessions", pa.int32()),
+        ("expected", pa.float64()),
+        ("sd", pa.float64()),
+        ("zero", pa.float64()),
     ]
 )
 
@@ -638,6 +686,7 @@ class ModelOrigins:
         return Forecasts(
             pa.concat_tables(variance) if variance else _VARIANCE_SCHEMA.empty_table(),
             pa.concat_tables(var) if var else _VAR_SCHEMA.empty_table(),
+            _RETURN_SCHEMA.empty_table(),
             not_matured,
         )
 
@@ -784,6 +833,71 @@ class ModelOrigins:
         return at
 
 
+class ReturnOrigins:
+    """What a return model's runs hold for a set of month-end origins, as
+    :class:`ModelOrigins` holds a volatility model's: the rows of ``security_monthend``,
+    M̂ = ``exp_log_return``, its sd and F(h) = ``rf_component`` (§7.6)."""
+
+    def __init__(self, runs: Sequence[ScoredRun], origins: set[date]) -> None:
+        if not runs:
+            raise InputError("no run to score")
+        self.model = runs[0].model
+        self._parts: list[tuple[ScoredRun, pa.Table]] = []
+        if not origins:
+            return
+        columns = ["security_id", "origin_date", "series_code", "horizon_sessions",
+                   "exp_log_return", "pred_sd", "rf_component", "flags", "input_dq"]  # fmt: skip
+        days = pa.array(sorted(origins), pa.date32())
+        for run in runs:
+            rows = run.dataset("security_monthend", (min(origins), max(origins)), columns)
+            if rows is None:
+                continue
+            self._parts.append((run, rows.filter(pc.is_in(rows["origin_date"], value_set=days))))
+
+    def security_ids(self) -> list[int]:
+        """Every security with a row."""
+        return sorted({s for _, t in self._parts for s in pc.unique(t["security_id"]).to_pylist()})
+
+    def forecasts(
+        self, sessions: Sequence[date], as_of: date, security_ids: Sequence[int] | None = None
+    ) -> Forecasts:
+        """As :meth:`ModelOrigins.forecasts`."""
+        days = np.array(sessions, dtype="datetime64[D]").astype(np.int64)
+        last = sessions.index(as_of)
+        made: list[pa.Table] = []
+        not_matured = 0
+        for run, whole in self._parts:
+            rows = whole
+            if security_ids is not None:
+                ids = pa.array(security_ids, pa.int64())
+                rows = whole.filter(pc.is_in(whole["security_id"], value_set=ids))
+            h = rows["horizon_sessions"].to_numpy().astype(np.int64)
+            keep = _positions(run, rows, days) + h <= last
+            not_matured += int(np.count_nonzero(~keep))
+            rows = rows.filter(pa.array(keep))
+            fell = pc.not_equal(pc.bit_wise_and(rows["flags"], FALLBACK), 0)
+            for s in self.model.series:
+                mine = pc.equal(rows["series_code"], s.code)
+                t = rows.filter(mine)
+                if t.num_rows == 0:
+                    continue
+                table = _common(run, s.code, t, fell.filter(mine))
+                for name, column in (
+                    ("horizon_sessions", "horizon_sessions"),
+                    ("expected", "exp_log_return"),
+                    ("sd", "pred_sd"),
+                    ("zero", "rf_component"),
+                ):
+                    table = table.append_column(name, t[column])
+                made.append(table.cast(_RETURN_SCHEMA))
+        return Forecasts(
+            _VARIANCE_SCHEMA.empty_table(),
+            _VAR_SCHEMA.empty_table(),
+            pa.concat_tables(made) if made else _RETURN_SCHEMA.empty_table(),
+            not_matured,
+        )
+
+
 def _params(run: ScoredRun, refits: set[date]) -> pa.Table | None:
     """The GARCH-family fits of ``run`` whose training ended on one of ``refits``."""
     if not refits:
@@ -832,6 +946,7 @@ class ScoredMonth:
     month: date
     variance: dict[str, M.VariancePairs] = field(default_factory=dict)
     var: dict[str, M.Hits] = field(default_factory=dict)
+    returns: dict[str, RT.ReturnPairs] = field(default_factory=dict)
     targets: list[pa.Table] = field(default_factory=list)
     pending: list[pa.Table] = field(default_factory=list)
     refused: dict[str, int] = field(default_factory=dict)
@@ -842,6 +957,8 @@ class ScoredMonth:
 def _reached(model: ModelVersion, month_end: bool) -> set[int]:
     """The horizons a model's forecasts of an origin are scored at."""
     out: set[int] = set()
+    if is_return(model):
+        return {h for s in model.series for h in L.definition_of(model, s.code).horizons}
     for s in model.series:
         out |= set(daily_horizons(model, s.code))
         if month_end:
@@ -867,13 +984,16 @@ def scored_months(
     last = position[as_of]
     for month in sorted({m for mm in models.values() for m in mm.months}):
         out = ScoredMonth(month)
-        given = {
-            spec: ModelOrigins(
-                [r for r in mm.runs if set(r.origins()) & mm.of(month)], mm.of(month), mm.runs
+        given: dict[str, ModelOrigins | ReturnOrigins] = {}
+        for spec, mm in models.items():
+            if month not in mm.months:
+                continue
+            runs = [r for r in mm.runs if set(r.origins()) & mm.of(month)]
+            given[spec] = (
+                ReturnOrigins(runs, mm.of(month))
+                if is_return(runs[0].model)
+                else ModelOrigins(runs, mm.of(month), mm.runs)
             )
-            for spec, mm in models.items()
-            if month in mm.months
-        }
         ids = sorted({s for g in given.values() for s in g.security_ids()})
         first = min(min(mm.of(month)) for spec, mm in models.items() if spec in given)
         ends = [
@@ -886,10 +1006,11 @@ def scored_months(
         reader: TargetReader | None = None
         variance: dict[str, list[M.VariancePairs]] = defaultdict(list)
         var: dict[str, list[M.Hits]] = defaultdict(list)
+        returns: dict[str, list[RT.ReturnPairs]] = defaultdict(list)
         for batch in batches(ids, batch_size):
             made = {spec: g.forecasts(sessions, as_of, batch) for spec, g in given.items()}
             out.not_matured += sum(f.not_matured for f in made.values())
-            requests = M.requests([t for f in made.values() for t in (f.variance, f.var)])
+            requests = M.requests([t for f in made.values() for t in f.tables()])
             if not requests:
                 continue
             if reader is None:
@@ -902,6 +1023,8 @@ def scored_months(
                     variance[spec].append(M.pair_variance(f.variance, frame, label))
                 if f.var.num_rows:
                     var[spec].append(M.pair_var(f.var, frame, sessions=sessions, labels=label))
+                if f.returns.num_rows:
+                    returns[spec].append(RT.pair_returns(f.returns, frame, label))
             if targets.table.num_rows:
                 out.targets.append(_cast("security_target", targets.artifact()))
             if targets.pending.num_rows:
@@ -912,7 +1035,8 @@ def scored_months(
             out.lineage = reader.lineage
         out.variance = {spec: M.concat(parts) for spec, parts in variance.items()}
         out.var = {spec: M.concat(parts) for spec, parts in var.items()}
-        del given, reader, variance, var
+        out.returns = {spec: M.concat(parts) for spec, parts in returns.items()}
+        del given, reader, variance, var, returns
         release()
         yield out
 
@@ -939,7 +1063,10 @@ def check_whole_months(
     first_origin: date,
 ) -> dict[date, list[ScoredRun]]:
     """The runs that give each origin of the months scored, refusing (exit 3) a month
-    that is not whole and an origin with two runs of one provenance."""
+    that is not whole and an origin with two runs of one provenance. A volatility
+    model's month is whole with every session of it, a return model's with its
+    month-end."""
+    month_ends = is_return(runs[0].model)
     by_origin: dict[date, list[ScoredRun]] = defaultdict(list)
     for run in runs:
         for o in run.origins():
@@ -955,6 +1082,8 @@ def check_whole_months(
     for month in months:
         for d in _month_sessions(sessions, month):
             if d < first_origin or d >= as_of:
+                continue
+            if month_ends and not is_month_end(sessions, sessions.index(d)):
                 continue
             if d not in by_origin:
                 missing.append(d.isoformat())
@@ -1027,19 +1156,19 @@ def score(
         raise InputError(f"the as-of {as_of} is not an XNYS session")
     asked: dict[str, ModelMonths] = {}
     for spec, group in sorted(by_model.items()):
-        config_ = group[0].model.config
-        assert isinstance(config_, WalkForwardConfig)
         given = sorted({o for r in group for o in r.origins() if o < as_of})
         scored = _months(given)
         if months is not None:
             scored = [m for m in scored if months[0] <= m <= months[1]]
         if not scored:
             raise InputError(f"{spec}: no origin of the runs given has a target matured by {as_of}")
-        check_whole_months(group, scored, sessions, as_of, config_.forecast_origin_start)
+        check_whole_months(group, scored, sessions, as_of, first_origin(group[0].model))
         asked[spec] = ModelMonths(
             group, scored, [o for o in given if o.replace(day=1) in set(scored)]
         )
-    labels = {spec: make_labels(src, mm, market_history, batch_size) for spec, mm in asked.items()}
+    labels = {
+        spec: make_labels(src, mm, market_history, batch_size, models) for spec, mm in asked.items()
+    }
     release()
     results = {spec: _ModelScore(mm) for spec, mm in asked.items()}
     collected = ScoredMonth(as_of)  # every month's targets, for the realized set
@@ -1052,6 +1181,8 @@ def score(
             collected.refused[k] = collected.refused.get(k, 0) + v
         for spec, pairs in month.variance.items():
             results[spec].add(pairs, month.var.get(spec))
+        for spec, made in month.returns.items():
+            results[spec].add_returns(made)
         release()
     if not any(r.accuracy for r in results.values()):
         raise InputError(f"nothing has matured as of {as_of} in the runs given")
@@ -1060,7 +1191,7 @@ def score(
     code = code_block(git_sha)
     targets_out = _write_targets(collected, reads, out, run_type, code, config, started, purpose)
     not_matured = collected.not_matured
-    limits = [*limitations(market_history), LIMIT_ES_SIMULATION]
+    limits = limitations(market_history)
     del collected
     release()
     written = [
@@ -1074,7 +1205,10 @@ def score(
             config,
             started,
             purpose,
-            limits,
+            [
+                *limits,
+                LIMIT_RETURN_MEASURES if is_return(r.asked.runs[0].model) else LIMIT_ES_SIMULATION,
+            ],
         )
         | {"model": spec, "months": [m.isoformat()[:7] for m in r.asked.months]}
         for spec, r in results.items()
@@ -1086,11 +1220,7 @@ def score(
 def calendar_start(first: date, runs: Sequence[ScoredRun]) -> date:
     """Where the calendar read starts: before the first origin scored, and no later than
     any model's first origin, from which the ten-day VaR's origins are counted."""
-    starts = [first]
-    for r in runs:
-        assert isinstance(r.model.config, WalkForwardConfig)
-        starts.append(r.model.config.forecast_origin_start)
-    return min(starts) - timedelta(days=14)
+    return min([first, *(first_origin(r.model) for r in runs)]) - timedelta(days=14)
 
 
 def make_labels(
@@ -1098,10 +1228,14 @@ def make_labels(
     asked: ModelMonths,
     market_history: Path | None,
     batch_size: int = READ_BATCH_SIZE,
+    models: Mapping[str, ModelVersion] | None = None,
 ) -> SL.OriginSlices:
     """The slices of a model's origins (:func:`norn.slices.origin_slices`), its regimes
-    from the market history at ``market_history``."""
+    from the market history at ``market_history``. A return model's market, size buckets
+    and screen are its variance model's (§7.6), one of ``models`` or a built-in one."""
     model = asked.runs[0].model
+    if isinstance(model.config, UsRetConfig):
+        model = L.resolve_input(model.config.variance_model, models, flag="--model-file")
     history = None if market_history is None else SL.MarketHistory.read(market_history, model)
     return SL.origin_slices(source, model, asked.origins, history, batch_size=batch_size)
 
@@ -1119,6 +1253,7 @@ class _ModelScore:
     asked: ModelMonths
     accuracy: list[pa.Table] = field(default_factory=list)
     statistics: M.RunStatistics = field(default_factory=M.RunStatistics)
+    returns: RT.ReturnLosses | None = None
     universe: dict[date, int] = field(default_factory=dict)
 
     def add(self, pairs: M.VariancePairs, hits: M.Hits | None) -> None:
@@ -1135,6 +1270,18 @@ class _ModelScore:
             self.accuracy.append(M.var_rows(hits))
         self.statistics.add(pairs, hits)
         self.universe.update(pairs.entities_by_origin())
+
+    def add_returns(self, pairs: RT.ReturnPairs) -> None:
+        baselines = return_baselines(self.asked.runs[0].model)
+        self.accuracy.append(RT.return_rows(pairs, baselines=baselines))
+        if self.returns is None:
+            self.returns = RT.ReturnLosses(baselines)
+        self.returns.add(pairs)
+        self.universe.update(pairs.entities_by_origin())
+
+    def diagnostics(self) -> pa.Table:
+        """The whole run's statistics."""
+        return (self.returns if self.returns is not None else self.statistics).table()
 
 
 def benchmarks(model: ModelVersion) -> dict[str, str]:
@@ -1264,7 +1411,7 @@ def _write_accuracy(
     named = runs[0].manifest["model"]
     ref = ModelRef(named["name"], named["version"], named["model_family"], named["config_hash"])
     accuracy = pa.concat_tables(score_.accuracy)
-    diagnostic = M.judge(score_.statistics.table(), config)
+    diagnostic = M.judge(score_.diagnostics(), config)
     origins = sorted(score_.universe)
     inputs = [*(r.input_block() for r in sorted(runs, key=lambda r: r.run_id)), *reads]
     run_id = derive_run_id(
