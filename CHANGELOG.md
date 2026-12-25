@@ -7,6 +7,26 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-25
+
+- The CMAs' track record, and the aggregates scored (roadmap milestone VM-A8, issue A8-6,
+  norn#88, fourth part; methodology §9.6 as made exact at A8-6; ADR 0007's fourth
+  amendment of 2026-12-25).
+  - `norn score` takes a `us_cma_v1` run: each class's 3, 5 and 10-year return and
+    volatility, and each aggregate's volatility, against what the 12·Y months after the
+    origin realized. The accuracy rows hold each vintage's error, the realized figure
+    and, for a series with a benchmark, its squared error less the trailing history's.
+  - The aggregates' variance forecasts are scored on daily returns too, against the
+    target aggregate with fu's delisting returns. A window with a member's return missing
+    is pending, and US equity's with the market's. The score run writes
+    `aggregate_target`.
+  - `norn report` takes one too: mean error with Newey–West and Hansen–Hodrick standard
+    errors, RMSE, and the trailing history's over the same origins. No test, no verdict
+    and no promotion result. The report's layout is version 4.
+- The target aggregates are read a year at a time, so that a ten-year window fits the
+  memory cap: about 45 s for each year between the first origin scored and the last
+  window's end, and a little over a year past it.
+
 ## [0.36.0] - 2026-12-25
 
 - Return models scored (roadmap milestone VM-A8, issue A8-6, norn#88, third part;

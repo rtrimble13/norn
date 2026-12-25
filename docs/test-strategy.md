@@ -137,6 +137,10 @@ And the rules that decide what is scored:
   security is refused and counted; an aggregate with a pending member is pending.
 - **Denominators.** Every accuracy row carries scored, pending and refused counts; live
   and backfilled are never pooled; flagged-input and fallback rows are reported apart.
+- **The track record** (`tests/test_cma_scoring.py`). A CMA's realized figures are summed by
+  hand from the 12·Y months after the origin; a window is scored only once its last
+  month-end and session t + h have closed; US equity is pending with the market; the
+  aggregates read a year at a time give the targets of one read.
 
 ### 7. Artifact contract (norn's side)
 

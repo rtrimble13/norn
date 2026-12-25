@@ -1375,6 +1375,43 @@ Their accuracy rows hold the loss measures and no Diebold–Mariano row. The rep
 each mean QLIKE′, the difference, and the windows that do not overlap,
 ⌈origins/⌈h/21⌉⌉, and gives no test, no verdict and no promotion result.
 
+Made exact at A8-6 for the CMAs and the 3–10-year volatilities (`norn.cma_scoring`,
+`norn.evaluation.track_record`):
+
+- *The figures.* Annualized log returns μ_Y = ln(1 + G_Y) and annualized volatilities s_Y,
+  √(252·V_t(h)/h) of a stored variance, of every class and, for the volatility, of every
+  aggregate. A class's volatility is scored once, from its own series, not again from the
+  CMAs' rows that repeat it.
+- *Realized* are §8.9's figures at the month-end 12·Y months after t: 12 × the mean and
+  the root of 12 × the sample variance of the window's monthly log total returns. So the
+  forecast, its benchmark and the outcome are in one definition. A month without a
+  return refuses both, counted by reason; none is filled.
+- *Maturity.* 12·Y months end a few sessions from t + h. A figure is scored once both have
+  closed; the later is its `matured_on`.
+- *Delistings.* The market and the size buckets are the target aggregates (§4.3), and a
+  window with a member's return missing is pending, US equity's with the market's. The
+  aggregates are read past the windows' end by the longest carry of a halted member
+  (`halt_carry_max_days`), or to the as-of if that is sooner, so that a member that left
+  in a window is known to have. An ETF proxy that closed has zero in every month after its
+  last bar's.
+- *Errors* are realized − forecast. Per series, class or aggregate, horizon and provenance
+  the report gives the mean error with both standard errors at 12·Y − 1 lags, the RMSE,
+  and over the origins the trailing figure was scored at too, both RMSEs and the mean
+  difference of the squared errors with its two. Hansen and Hodrick's is Newey and West's
+  without the Bartlett weights; it can be negative, and there is then no standard error,
+  as with no more vintages than lags. The vintages are taken in order of origin. The
+  windows that do not overlap are ⌈origins/12Y⌉.
+- *The benchmark* is the trailing figure over the whole previous Y years, as §8.9 made it
+  exact: where there is none, the vintage is reported alone. A figure since inception is
+  not made.
+- *The aggregates' variance* is also scored as a volatility model's is, on daily returns:
+  §9.3's measures of V_t(h) spread evenly over the window against §9.1's RV^sq, without
+  a Diebold–Mariano row, for it has no benchmark.
+- *Slices* are the row's input flag and fallback, where its dataset holds them (`cma` does
+  not). There is no regime slice: an origin's regime says little of the ten years after
+  it, and would split a record of about two independent windows.
+- *Not scored:* the covariances and the reverse-optimization cross-check (§9.8).
+
 ### 9.7 Slices
 
 - **Regime:** the input market's 63-session volatility at t (§5.2) ranked against its own

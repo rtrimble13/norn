@@ -188,6 +188,22 @@ def newey_west(values: ArrayLike, *, lags: int) -> float:
     return omega
 
 
+def hansen_hodrick(values: ArrayLike, *, lags: int) -> float:
+    """Hansen and Hodrick's (1980) long-run variance of a series about its mean (§9.6).
+
+    Ω̂ = γ̂₀ + 2 ∑_{j=1}^{ℓ} γ̂_j: :func:`newey_west`'s without its weights, exact for a
+    moving average of order ℓ, which the errors of windows overlapping by ℓ steps are.
+    Unlike Newey and West's it can be negative; the caller then has no standard error.
+    """
+    x = _vector("values", values)
+    lags = _lags(lags, x.size)
+    u = x - x.mean()
+    omega = float(u @ u)
+    for j in range(1, lags + 1):
+        omega += 2.0 * float(u[j:] @ u[:-j])
+    return omega / u.size
+
+
 def hac_covariance(design: ArrayLike, residuals: ArrayLike, *, lags: int) -> FloatArray:
     """The Newey–West covariance of OLS coefficients (§9.3).
 

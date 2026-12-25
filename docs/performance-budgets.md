@@ -437,6 +437,12 @@ With ten-day VaR, ES and its simulated p-values, and the horizons above 63 sessi
 of its months is old enough for a 126-session target; a month that is reads prices 126
 or 252 sessions past its month-end instead of 63.
 
+A CMA model's score run or report (0.37.0) reads the target aggregates over the matured
+windows a calendar year at a time: over 5,300 synthetic securities, 44 s and a peak of
+1.30 GB for one year, 85 s and 1.42 GB for two. What a year leaves behind is a few
+megabytes, so the peak does not grow with the years. One month of origin needs about eleven
+years (some 8 minutes); the whole record since 2001 needs every year (some 20).
+
 ## What the pilot measures
 
 The pilot (VM-A11, G3) reports each of these against the estimate it replaces, from
