@@ -1,6 +1,6 @@
 {
   "contract_version": 1,
-  "run_id": "1fe5aba9-5517-53d5-83e0-dede463a00a5",
+  "run_id": "cf7ed541-ea72-5cb8-a727-4319c19e6536",
   "run_type": "backfill",
   "provenance": "backfilled",
   "model": {
@@ -29,8 +29,8 @@
     ]
   },
   "code": {
-    "norn_version": "0.25.0",
-    "norn_git_sha": "5e244784268a88f9b9be377d03474b618c3be72f",
+    "norn_version": "0.33.0",
+    "norn_git_sha": "efff0648d2a847182981ceeb84b7614426110bd0",
     "arch_version": "9.0.0",
     "numpy_version": "2.5.5",
     "scipy_version": "1.18.1"
@@ -39,8 +39,8 @@
     "config": {},
     "config_hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
   },
-  "started_at": "2026-12-15T15:31:05Z",
-  "finished_at": "2026-12-15T15:31:18Z",
+  "started_at": "2026-12-25T15:40:55Z",
+  "finished_at": "2026-12-25T15:41:13Z",
   "host": "vm",
   "inputs": [
     {
@@ -1156,7 +1156,7 @@
     {
       "path": "aggregate_forecast.parquet",
       "dataset": "aggregate_forecast",
-      "sha256": "53839e3362a346cbb91a16fe0d2f34bf0cc45e7c487c15aedee4c65c5b50e447",
+      "sha256": "57558f3c637b56d40bf5914af96db7acef1f0e3ae711fb668acaf12adb0a8622",
       "row_count": 534,
       "year": null,
       "date_from": "2024-01-31",
@@ -1222,7 +1222,7 @@
     {
       "path": "asset_class_covariance.parquet",
       "dataset": "asset_class_covariance",
-      "sha256": "8da9584d255265b31e3188cb684e326a1506942a7aedd9ab2813130513f2bb92",
+      "sha256": "a64cd06fa8e55501a111d04a7bb5e5352dbea4089d154b147ac15c42ce321460",
       "row_count": 672,
       "year": null,
       "date_from": "2024-01-31",
@@ -1288,7 +1288,7 @@
     {
       "path": "cma.parquet",
       "dataset": "cma",
-      "sha256": "55deb8eee24b91406104d14a70899956b17c98f30122808c7834972fb0d67b56",
+      "sha256": "27ab06747820b7473829a6ffaf2fc855e70b058aba81576b178488e92736f4ba",
       "row_count": 1443,
       "year": null,
       "date_from": "2024-01-31",
@@ -1339,7 +1339,7 @@
     {
       "path": "cma_implied.parquet",
       "dataset": "cma_implied",
-      "sha256": "38c1f5cfdd7ca74f97d306d1fd963a5cfcafd69f3e210e23e2ec62b9e4e439e5",
+      "sha256": "a58c019bd6ae67a47266b7a74b5f6c1296c4bd63d85f744c699a90b15dd8814a",
       "row_count": 91,
       "year": null,
       "date_from": "2024-01-31",
