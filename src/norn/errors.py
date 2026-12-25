@@ -261,6 +261,7 @@ class CmaRefusal(StrEnum):
     NO_MEMBERS = "no_members"  # the market has no member at the month-end
     # The ETF classes' CMAs (§8.11):
     PAYOUT_HISTORY_SHORT = "payout_history_short"  # a fund's payout window is not whole
+    PAYOUT_NEGATIVE = "payout_negative"  # its total returns fall short of its prices
     REAL_YIELD_MISSING = "real_yield_missing"  # no real curve known at t, or too old
     CORPORATE_YIELD_MISSING = "corporate_yield_missing"  # no corporate yield, or too old
     CURVE_SHORT = "curve_short"  # the Treasury curve lacks the figure's maturities

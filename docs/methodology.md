@@ -1221,7 +1221,8 @@ the 5-year Treasury's yield).
     or less, unevenly. A session's payout is read from the total return: P_{s−1} − P_s/(1 +
     R_s), in the terms of one of t's shares, which inverts fafnir's R_s = P_s/(P_{s−1} −
     D_s) − 1 exactly. The window must be led by a bar and hold every return, else
-    `payout_history_short`.
+    `payout_history_short`; a negative total is refused (`payout_negative`): the returns and
+    the prices disagree.
   - g is real growth **per share**, `cma_payout_real_growth`: 0.015 developed, 0.020
     emerging, the figures AQR uses for payout-based equity assumptions. It is not
     `cma_real_growth`, aggregate growth, which §8.2 pairs with a net buyback yield.

@@ -23,7 +23,7 @@ from golden import FIRST_ORIGIN, LAST_ORIGIN, READS_DIR, golden_cma_model
 from norn import cma as C
 from norn import cma_run as CR
 from norn.data import FixtureSource
-from norn.errors import InputError
+from norn.errors import CmaRefusal, InputError
 from norn.model import (
     CMA_V1,
     FUND_CMA_V1,
@@ -36,6 +36,7 @@ from norn.model import (
 
 T = date(2024, 6, 28)
 PI = 0.025
+SHORT = CmaRefusal.PAYOUT_HISTORY_SHORT
 REAL, CREDIT = FUND_CMA_V1.real_yield, FUND_CMA_V1.credit_spread
 RATIO, EXCESS = FUND_CMA_V1.yield_ratio, FUND_CMA_V1.cash_excess
 assert REAL is not None and CREDIT is not None and RATIO is not None and EXCESS is not None
@@ -69,12 +70,13 @@ def test_a_payout_yield_is_what_the_total_return_holds_beyond_the_price() -> Non
 
 
 def test_a_payout_yield_is_refused_not_filled() -> None:
-    assert C.payout_yield([10.0, 10.0], [1.0, 1.0], [None, None], 1) is None
-    assert C.payout_yield([10.0], [1.0], [0.0], 1) is None
+    assert C.payout_yield([10.0, 10.0], [1.0, 1.0], [None, None], 1) is SHORT
+    assert C.payout_yield([10.0], [1.0], [0.0], 1) is SHORT
     # Nothing paid is a payout of zero, a rounding error below it too.
     assert C.payout_yield([10.0, 11.0], [1.0, 1.0], [None, 0.1 - 1e-12], 1) == 0.0
-    with pytest.raises(InputError, match="fall short of the prices"):
-        C.payout_yield([10.0, 11.0], [1.0, 1.0], [None, 0.05], 1)
+    # A return below the price's own rise: the two disagree.
+    got = C.payout_yield([10.0, 11.0], [1.0, 1.0], [None, 0.05], 1)
+    assert got is CmaRefusal.PAYOUT_NEGATIVE
 
 
 def test_foreign_equity_is_payout_growth_and_inflation_with_no_valuation_term() -> None:
@@ -317,7 +319,7 @@ def test_a_missing_input_is_refused_and_counted_never_filled(full: CR.Computed) 
     # Three years of payouts are not in the fixture at T: it begins in 2022-01.
     funds: FundCmaConfig = replace(config.fund_cma, payout_window_months=36)
     inputs = C.fund_inputs(NoYields(READS_DIR), [T], replace(config, fund_cma=funds))
-    assert inputs.payout == {("intl_developed", T): None, ("emerging", T): None}
+    assert inputs.payout == {("intl_developed", T): SHORT, ("emerging", T): SHORT}
     assert inputs.real == {T: None} and inputs.corporate == {T: None}
     out = CR._Tables()
     codes = ["intl_developed", "emerging", "us_core_bonds", "tips", "commodities"]

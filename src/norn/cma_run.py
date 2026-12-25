@@ -480,9 +480,9 @@ def _fund_figures(
     for p in f.payout_growth:
         if p.class_code not in present:
             continue
-        payout = funds.payout.get((p.class_code, t))
-        if payout is None:
-            out.refuse(CmaRefusal.PAYOUT_HISTORY_SHORT.value, ny)
+        payout = funds.payout[(p.class_code, t)]
+        if isinstance(payout, CmaRefusal):
+            out.refuse(payout.value, ny)
             continue
         figures += [
             (x, C.payout_band(p, payout, x.years, base)) for x in C.payout_cma(p, payout, base)

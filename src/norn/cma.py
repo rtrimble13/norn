@@ -858,26 +858,27 @@ def payout_yield(
     split: Sequence[float],
     total_return: Sequence[float | None],
     years: int,
-) -> float | None:
+) -> float | CmaRefusal:
     """A fund's average annual payout over a window of ``years`` whole years, over its
     last close (§8.11). ``close`` (raw), ``split`` (the volume factor, which moves with
     splits alone) and ``total_return`` are the window's bars in order, led by the bar
     before the window. A bar's payout, in the
     terms of one share throughout, is P_{s−1} − P_s/(1 + R_s): what the total return holds
-    beyond the price, exactly, since fafnir's is 1 + R_s = P_s/(P_{s−1} − D_s). None when a
-    return or a price is missing; a negative total is refused."""
+    beyond the price, exactly, since fafnir's is 1 + R_s = P_s/(P_{s−1} − D_s). Refused when a
+    return or a price is missing (`payout_history_short`), and when the total is negative
+    beyond rounding: returns and prices then disagree (`payout_negative`)."""
     if len(close) < 2 or any(r is None for r in total_return[1:]):
-        return None
+        return CmaRefusal.PAYOUT_HISTORY_SHORT
     price = [c / f for c, f in zip(close, split, strict=True)]
     if not all(math.isfinite(p) and p > 0.0 for p in price):
-        return None
+        return CmaRefusal.PAYOUT_HISTORY_SHORT
     paid = math.fsum(
         a - b / (1.0 + float(r or 0.0))
         for a, b, r in zip(price, price[1:], total_return[1:], strict=False)
     )
     got = paid / years / price[-1]
     if not math.isfinite(got) or got < -1e-6:
-        raise InputError(f"a payout yield of {got!r}: the total returns fall short of the prices")
+        return CmaRefusal.PAYOUT_NEGATIVE
     return max(got, 0.0)
 
 
@@ -1141,9 +1142,10 @@ def cash_excess_cma(
 class FundInputs:
     """What the ETF classes' CMAs read at each month-end t (§8.11): the payout yields by
     class, the real curve, the corporate yield with the Treasury average of its month,
-    each None where there is none, and every read's lineage."""
+    each None where there is none (a payout yield, why it is refused), and every read's
+    lineage."""
 
-    payout: dict[tuple[str, date], float | None]
+    payout: dict[tuple[str, date], float | CmaRefusal]
     real: dict[date, Curve | None]
     corporate: dict[date, tuple[YieldValue, float] | None]
     lineage: list[dict[str, Any]]
@@ -1174,7 +1176,7 @@ def _payouts(
         for t in origins:
             first = _first_of_month_before(t, months - 1)
             a, b = bisect.bisect_left(days, first), bisect.bisect_right(days, t)
-            value = None
+            value: float | CmaRefusal = CmaRefusal.PAYOUT_HISTORY_SHORT
             if a >= 1 and b > a and days[b - 1].replace(day=1) == t.replace(day=1):
                 w = rows[a - 1 : b]
                 if all(r["close_raw"] is not None and r["volume_factor"] for r in w):
