@@ -7,6 +7,23 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-25
+
+- fu's one-day risk forecasts scored (roadmap milestone VM-A8, issue A8-6, norn#88, last
+  part; methodology §9.9; ADR 0007's fifth amendment of 2026-12-25 and ADR 0006's).
+  - `norn report` of a volatility model reads the version of fu's model in production, or
+    the one `--fu-model` names, and scores its total one-day variance, factor and
+    specific, beside the EWMA on the same targets, origins and securities.
+  - Its specific variance is compared with fu's own specific return: realized over
+    forecast variance, the bias statistic and QLIKE′, without a benchmark or a test.
+  - A security and origin without a fu forecast is counted by its reason. A period without
+    a fu run, or no version in production, is stated, never scored as zero.
+  - It is evidence on fu's model: no verdict or promotion result of norn's rests on it,
+    and the contract does not change. The report's layout is version 5.
+- The data layer reads `factor_models`, `factor_exposures`, `factor_covariance` and the
+  risk columns of `factor_specific` through `duk`, all in the leakage test, and the golden
+  fixture holds a synthetic fu run.
+
 ## [0.37.0] - 2026-12-25
 
 - The CMAs' track record, and the aggregates scored (roadmap milestone VM-A8, issue A8-6,

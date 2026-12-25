@@ -443,6 +443,10 @@ windows a calendar year at a time: over 5,300 synthetic securities, 44 s and a p
 megabytes, so the peak does not grow with the years. One month of origin needs about eleven
 years (some 8 minutes); the whole record since 2001 needs every year (some 20).
 
+fu's one-day risk in a report (0.38.0) costs about a second of computing and 30 MB for a
+month of 5,300 securities, 49 industries and 14 styles. Its reads, a cross-section and a
+matrix a session and a month of specific risk, are not timed yet: the pilot measures them.
+
 ## What the pilot measures
 
 The pilot (VM-A11, G3) reports each of these against the estimate it replaces, from

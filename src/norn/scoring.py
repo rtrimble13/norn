@@ -64,8 +64,9 @@ variance is also scored on daily returns as a volatility model's is, against the
 aggregate, whose rows go to the realized set (``aggregate_target``). It has no regime,
 size or liquidity slices.
 
-Not scored, and stated in every score artifact's limitations: fu's one-day risk
-forecasts (A8-6, norn#88). The whole-period comparison a promotion rests on is
+Not scored here, and stated in every score artifact's limitations: fu's one-day risk
+forecasts, which the evaluation report scores (:mod:`norn.fu_risk`), since an accuracy
+row is of a registered norn series. The whole-period comparison a promotion rests on is
 :func:`norn.report.report`'s (A8-5).
 
 **``norn diagnose``** (:func:`diagnose`) judges one artifact's statistics against
@@ -118,6 +119,7 @@ from norn.errors import InputError, ThresholdBreach, UsageError
 from norn.evaluation import model as M
 from norn.evaluation import returns as RT
 from norn.evaluation import track_record as TR
+from norn.fu_risk import FuEvidence
 from norn.model import (
     ModelVersion,
     UsCmaConfig,
@@ -152,7 +154,9 @@ LIMIT_NOT_SCORED = Limitation(
     "scoring_partial",
     "Scored: a volatility model's variance, VaR and ES forecasts, a return model's "
     "expected returns, and a CMA model's returns and volatilities of classes and "
-    "aggregates. Not scored yet: fu's one-day risk forecasts (A8-6, norn#88).",
+    "aggregates. fu's one-day risk forecasts are scored in the evaluation report of a "
+    "volatility model (norn report, methodology 9.9), not in accuracy rows, which are of "
+    "a registered norn series.",
 )
 LIMIT_TRACK_RECORD = Limitation(
     "track_record",
@@ -1007,11 +1011,14 @@ def scored_months(
     as_of: date,
     batch_size: int = READ_BATCH_SIZE,
     labels: Mapping[str, M.Labels] | None = None,
+    fu: FuEvidence | None = None,
 ) -> Iterator[ScoredMonth]:
     """Every month of origin of ``models``, in order, its forecasts paired with their
     targets (module docstring, steps 3 and 4) and labelled with each model's regime,
     size and liquidity slices. Within a month the securities are taken
-    ``batch_size`` at a time: only the pairs, a few numbers a forecast, are kept."""
+    ``batch_size`` at a time: only the pairs, a few numbers a forecast, are kept. ``fu``
+    takes fu's one-day risk forecasts on the same targets, for a report of one volatility
+    model (:mod:`norn.fu_risk`)."""
     position = {d: i for i, d in enumerate(sessions)}
     last = position[as_of]
     for month in sorted({m for mm in models.values() for m in mm.months}):
@@ -1039,6 +1046,9 @@ def scored_months(
         variance: dict[str, list[M.VariancePairs]] = defaultdict(list)
         var: dict[str, list[M.Hits]] = defaultdict(list)
         returns: dict[str, list[RT.ReturnPairs]] = defaultdict(list)
+        if fu is not None:
+            asked = sorted({o for spec in given for o in models[spec].of(month)})
+            fu.begin(source, ids, asked, sessions, as_of)
         for batch in batches(ids, batch_size):
             made = {spec: g.forecasts(sessions, as_of, batch) for spec, g in given.items()}
             out.not_matured += sum(f.not_matured for f in made.values())
@@ -1053,6 +1063,8 @@ def scored_months(
                 label = (labels or {}).get(spec)
                 if f.variance.num_rows:
                     variance[spec].append(M.pair_variance(f.variance, frame, label))
+                    if fu is not None:
+                        fu.add(f.variance, frame, label)
                 if f.var.num_rows:
                     var[spec].append(M.pair_var(f.var, frame, sessions=sessions, labels=label))
                 if f.returns.num_rows:
@@ -1063,6 +1075,8 @@ def scored_months(
                 out.pending.append(targets.pending)
             for k, v in _refused(targets).items():
                 out.refused[k] = out.refused.get(k, 0) + v
+        if fu is not None:
+            fu.end()
         if reader is not None:
             out.lineage = reader.lineage
         out.variance = {spec: M.concat(parts) for spec, parts in variance.items()}

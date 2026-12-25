@@ -30,7 +30,7 @@ The hard cases (test strategy, test 9), by security:
 1003  a 2-for-1 split (ex 2023-06-15): one total return across it
 1004  quarterly cash dividends: total versus price return
 1005  bankruptcy (NASDAQ), last bar 2024-06-14; fu's imputed return (-0.55, flagged
-      ``return_imputed``) on 2024-06-17 in ``reads/factor_specific.parquet``
+      ``return_imputed``) on 2024-06-17 in ``reads/factor_specific.parquet``; no exposures
 1006  merger, last bar 2024-08-30, event recorded 2024-09-04; no fu return: pending
 1007  a stale stretch: 8 repeated closes 2024-03-11..2024-03-20, each bar with an open
       error-level ``stale`` DQ flag
@@ -80,10 +80,20 @@ earlier prices by den/num and volumes by num/den; a cash dividend D multiplies
 earlier prices by (P − D)/P, P the raw close on the last bar before the ex-date. The
 risk-free return follows ``mart.fn_risk_free``.
 
-What the seed does not hold: fu's imputed return as a factor run artifact made by fu
-itself (the test strategy asks for one). ``reads/factor_specific.parquet`` is an extract
-in ``duk factor specific``'s columns, enough for norn; the artifact needs fu run on
-the fixture and is open.
+**The fu run** (``FU_IDS``). ``fu_golden@1`` is in production, with a market factor, two
+industries and two styles, over 2024-05-01 to 2025-01-30: exposures and specific risk
+from the first session, a covariance from 2024-06-03, so May has none, and nothing for
+the last session of the fixture. Factor returns, exposures and the seeds of the two
+EWMAs are drawn from a stream of their own (``[SEED, FU_STREAM]``); a specific return is
+the session's total return less the previous close's exposures times the factor returns;
+specific risk is an EWMA of its squares with an 84-session half-life, the covariance one
+of the factor returns' products at 126. 1010's specific risk is flagged structural
+(a short history), 1021 leaves fu's coverage on 2024-12-16, a row with ``covered`` false
+and no risk, and 1006's rows end with its last bar.
+
+What the seed does not hold: a factor run artifact made by fu itself (the test strategy
+asks for one). The four ``factor_*`` files are in the columns of ``duk``'s reads, enough
+for norn; the artifact needs fu run on the fixture and is open.
 """
 
 from __future__ import annotations
@@ -118,8 +128,20 @@ CALENDAR_LAST = date(2026, 12, 31)
 RATES_FIRST = date(2021, 10, 1)
 SNAPSHOT_START = date(2024, 7, 1)
 READ_AT = "2025-01-31T23:00:00+00:00"
-#: The fu run the factor_specific extract names (synthetic).
+#: The fu run the factor files name (synthetic).
 FU_RUN_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, "norn:golden-fixture:fu-run"))
+FU_STREAM = 2026
+FU_FIRST, FU_LAST = date(2024, 5, 1), date(2025, 1, 30)
+FU_COVARIANCE_FIRST = date(2024, 6, 3)
+FU_EXIT = (1021, date(2024, 12, 16))
+FU_IDS = (1001, 1002, 1003, 1004, 1006, 1008, 1010, 1013, 1014, 1018, 1019, 1021, 1022)
+FU_FACTORS = (
+    ("market", "market"),
+    ("tech", "industry"),
+    ("banks", "industry"),
+    ("size", "style"),
+    ("momentum", "style"),
+)
 #: 1009's own random stream, ``[SEED, PLANTED_STREAM]``. Its true persistence under κ
 #: is above 1, so most streams' variance runs away within the fixture; this one stays
 #: within ±8% a day, and the fit fails at every refit (tests/test_golden_fixture.py).
@@ -735,6 +757,34 @@ SCHEMAS: dict[str, list[tuple[str, pa.DataType]]] = {
         ("specific_risk_structural", pa.bool_()),
         ("regression_weight", pa.float64()),
     ],
+    "factor_models": [
+        ("model_name", pa.string()),
+        ("model_version", pa.string()),
+        ("model_status", pa.string()),
+        ("model_family", pa.string()),
+        ("config_hash", pa.string()),
+        ("start_date", pa.date32()),
+        ("published_at", pa.timestamp("us", tz="UTC")),
+        ("position", pa.int32()),
+        ("factor_code", pa.string()),
+        ("factor_name", pa.string()),
+        ("role", pa.string()),
+    ],
+    "factor_exposures": [
+        ("security_id", pa.int64()),
+        ("date", pa.date32()),
+        ("run_id", pa.string()),
+        ("in_estu", pa.bool_()),
+        ("covered", pa.bool_()),
+        ("industry_code", pa.string()),
+        *((code, pa.float64()) for code, role in FU_FACTORS if role == "style"),
+    ],
+    "factor_covariance": [
+        ("date", pa.date32()),
+        ("run_id", pa.string()),
+        ("factor", pa.string()),
+        *((code, pa.float64()) for code, _ in FU_FACTORS),
+    ],
     "classification": [
         ("security_id", pa.int64()),
         ("scheme", pa.string()),
@@ -804,6 +854,9 @@ DUK_READS = {
     "splits": "panel_statements",
     "dq_flags": "panel_dq_flags",
     "factor_specific": "factor_specific",
+    "factor_models": "factor_models",
+    "factor_exposures": "factor_exposures",
+    "factor_covariance": "factor_covariance",
     "classification": "panel_classification",
 }
 
@@ -835,6 +888,92 @@ def write_read(out: Path, name: str, rows: list[dict[str, Any]]) -> None:
 
 def at(day: date, hour: int = 23) -> datetime:
     return datetime(day.year, day.month, day.day, hour, 0, tzinfo=UTC)
+
+
+def fu_run(
+    price_rows: list[dict[str, Any]], sessions: list[date]
+) -> dict[str, list[dict[str, Any]]]:
+    """The synthetic fu run (module docstring): the rows of the four factor files, but
+    1005's extract."""
+    rng = np.random.default_rng([SEED, FU_STREAM])
+    days = [d for d in sessions if FU_FIRST <= d <= FU_LAST]
+    returns = {(r["security_id"], r["trade_date"]): r["total_return"] for r in price_rows}
+    codes = [code for code, _ in FU_FACTORS]
+    k, n = len(codes), len(FU_IDS)
+    styles = rng.normal(0, 1, (n, 2))
+    scale = np.array([0.009, 0.004, 0.005, 0.003, 0.004])
+    factor_returns = rng.normal(0, 1, (len(days), k)) * scale
+    covariance = np.diag(scale**2)
+    variance = rng.uniform(0.012, 0.025, n) ** 2
+    slow, fast = 0.5 ** (1 / 126), 0.5 ** (1 / 84)
+    specific, exposures, matrices = [], [], []
+    x = np.zeros((n, k))
+    for t, d in enumerate(days):
+        f = factor_returns[t]
+        covariance = slow * covariance + (1 - slow) * np.outer(f, f)
+        before = x
+        styles = styles + rng.normal(0, 0.02, styles.shape)
+        industry = [1 + i % 2 for i in range(n)]
+        x = np.zeros((n, k))
+        x[:, 0], x[:, 3:] = 1.0, styles
+        x[np.arange(n), industry] = 1.0
+        for i, sid in enumerate(FU_IDS):
+            r = returns.get((sid, d))
+            if r is None or (sid == FU_EXIT[0] and d > FU_EXIT[1]):
+                continue
+            gone = (sid, d) == FU_EXIT
+            own = None if t == 0 else float(r - math.fsum(before[i] * f))
+            if own is not None:
+                variance[i] = fast * variance[i] + (1 - fast) * own**2
+            row = {"security_id": sid, "date": d, "run_id": FU_RUN_ID, "covered": not gone,
+                   "in_estu": not gone}  # fmt: skip
+            specific.append(
+                {
+                    **row,
+                    "total_return": r,
+                    "return_imputed": False,
+                    "specific_return": own,
+                    "specific_risk": None if gone else math.sqrt(variance[i]),
+                    "specific_risk_structural": None if gone else sid == 1010,
+                    "regression_weight": 1.0,
+                }
+            )
+            exposures.append(
+                {
+                    **row,
+                    "industry_code": None if gone else codes[industry[i]],
+                    "size": None if gone else float(styles[i, 0]),
+                    "momentum": None if gone else float(styles[i, 1]),
+                }
+            )
+        if d >= FU_COVARIANCE_FIRST:
+            for j, code in enumerate(codes):
+                values = {c: float(covariance[j, m]) for m, c in enumerate(codes)}
+                matrices.append({"date": d, "run_id": FU_RUN_ID, "factor": code, **values})
+    config = hashlib.sha256(json.dumps(FU_FACTORS).encode()).hexdigest()
+    models = [
+        {
+            "model_name": "fu_golden",
+            "model_version": "1",
+            "model_status": "production",
+            "model_family": "equity_factor",
+            "config_hash": config,
+            "start_date": FU_FIRST,
+            "published_at": at(date(2024, 12, 2)),
+            "position": j,
+            "factor_code": code,
+            "factor_name": code,
+            "role": role,
+        }
+        for j, (code, role) in enumerate(FU_FACTORS)
+    ]
+    by_security = ("security_id", "date")
+    return {
+        "factor_models": models,
+        "factor_specific": sorted(specific, key=lambda r: [r[c] for c in by_security]),
+        "factor_exposures": sorted(exposures, key=lambda r: [r[c] for c in by_security]),
+        "factor_covariance": matrices,
+    }
 
 
 def generate(out: Path) -> None:
@@ -1154,7 +1293,12 @@ def generate(out: Path) -> None:
     write_read(out, "statements", statement_rows)
     write_read(out, "splits", split_rows)
     write_read(out, "dq_flags", flags)
-    write_read(out, "factor_specific", specific_rows)
+    fu = fu_run(price_rows, sessions)
+    fu["factor_specific"] = sorted(
+        fu["factor_specific"] + specific_rows, key=lambda r: (r["security_id"], r["date"])
+    )
+    for name, fu_rows in fu.items():
+        write_read(out, name, fu_rows)
     write_read(out, "classification", sic_rows)
 
     # ---- seed/: the facts for fafnir's database
@@ -1241,7 +1385,10 @@ them, filtering as duk's read filters the warehouse.
 | `treasury_vintages.parquet` | `panel_treasury_rates` | every vintage of six DGS tenors; a read as of a date is taken from it |
 | `statements.parquet`, `splits.parquet` | `panel_statements` and its `splits` extra | |
 | `dq_flags.parquet` | `panel_dq_flags` | every flag, any severity; the read keeps error level |
-| `factor_specific.parquet` | `factor_specific` | an extract: 1005's last five rows and fu's imputed return |
+| `factor_specific.parquet` | `factor_specific` | the synthetic fu run's specific returns and risk, and 1005's last five rows with fu's imputed return |
+| `factor_models.parquet` | `factor_models` | one version, `fu_golden@1`, in production |
+| `factor_exposures.parquet` | `factor_exposures` | industry and final style exposures; the read takes one session's |
+| `factor_covariance.parquet` | `factor_covariance` | every session's matrix, dated; the read takes the latest on or before a day |
 | `classification.parquet` | `panel_classification` | read only behind the sectors gate |
 
 `seed/` is the database seed for fafnir's CI: the facts the reads are computed from,

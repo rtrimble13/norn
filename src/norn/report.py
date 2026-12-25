@@ -52,6 +52,13 @@ realized less forecast, with its Newey–West and Hansen–Hodrick standard erro
 mean squared error, and both errors beside the trailing history's over the same origins
 (:mod:`norn.evaluation.track_record`). It has no comparison, verdict or promotion result.
 
+**fu's one-day risk forecasts** (``fu_risk``; :mod:`norn.fu_risk`, methodology §9.9). A
+volatility model's report also scores the total variance of fu's model beside the EWMA on
+the same targets, and states how its specific variance is calibrated. ``fu_model`` names a
+version (default, the one in production). Without a fu run the block says so, and every
+security and origin fu has no forecast for is counted. No verdict or promotion result of
+the model rests on it.
+
 **Reproducible.** ``report_id`` is the SHA-256 of the report's canonical JSON without
 it. Nothing in the report depends on the time it was made or the host: the reads'
 lineage is recorded without ``read_at``. The same runs, data, as-of, level and code give
@@ -71,6 +78,8 @@ from pathlib import Path
 from typing import Any
 
 from norn import cma_scoring as CS
+from norn import fu_risk as FU
+from norn import library as L
 from norn import scoring as S
 from norn.artifacts.manifest import Limitation, code_block
 from norn.artifacts.registry import canonical_json
@@ -85,8 +94,8 @@ from norn.run import SourceFactory, fingerprint, release, unique_lineage
 
 #: The report's layout; a change to what it states or how is a new version.
 #: 2: the slices and the whole promotion rule; 3: long horizons, and return models; 4: the
-#: CMAs' track record (A8-6).
-REPORT_VERSION = 4
+#: CMAs' track record; 5: fu's one-day risk forecasts (A8-6).
+REPORT_VERSION = 5
 #: ``promote_alpha`` (methodology §9.8): evaluation configuration, outside the model hash.
 DEFAULT_ALPHA = 0.05
 #: The cadence of the origins a report's tests compare: a horizon scored on month-end
@@ -171,6 +180,7 @@ def report(
     batch_size: int = READ_BATCH_SIZE,
     dry_run: bool = False,
     market_history: Path | None = None,
+    fu_model: str | None = None,
 ) -> ReportResult:
     """The evaluation report of one model version's runs ``artifacts`` as of ``as_of``,
     into ``out`` (module docstring). ``months`` (first, last; first days) limits the
@@ -178,6 +188,8 @@ def report(
     Every month is whole, as a score run's (:func:`norn.scoring.check_whole_months`).
     ``market_history`` is the file the regimes rank an origin against
     (:mod:`norn.slices`), without which conditions (3) and (4) are not evaluated.
+    ``fu_model`` (NAME@VERSION) is the version of fu's model whose risk forecasts are
+    scored beside a volatility model's, by default the one in production.
     ``dry_run`` computes the report and writes nothing."""
     if not artifacts:
         raise UsageError("a report is given at least one run (--artifact)")
@@ -209,6 +221,10 @@ def report(
     origins = [o for o in given if o.replace(day=1) in set(period)]
     not_matured = targets_pending = 0
     asked = {model.spec: S.ModelMonths(runs, period, origins)}
+    benchmark = _one_session_ewma(model)
+    if fu_model is not None and benchmark is None:
+        raise UsageError(f"{model.spec}: fu's risk forecasts are scored beside a volatility "
+                         "model with a one-session EWMA (--fu-model)")  # fmt: skip
     if S.is_cma(model):
         return _cma_report(
             src, runs, asked, as_of, period, origins, lineage, git_sha, out, batch_size, dry_run
@@ -217,7 +233,13 @@ def report(
     lineage.extend(dict(b) for b in slices.lineage)
     release()
     labels = {model.spec: slices}
-    for month in S.scored_months(src, asked, sessions, as_of, batch_size, labels):
+    fu = None
+    if benchmark is not None:
+        registry = src.factor_models()
+        lineage.append(registry.lineage)
+        chosen = FU.choose_model(registry.table, fu_model)
+        fu = None if chosen is None else FU.FuEvidence(chosen, benchmark)
+    for month in S.scored_months(src, asked, sessions, as_of, batch_size, labels, fu):
         not_matured += month.not_matured
         targets_pending += sum(t.num_rows for t in month.pending)
         lineage.extend(month.lineage)
@@ -240,9 +262,14 @@ def report(
         )
         tested = [r for r in rows if r["verdict"] != "not_tested"]
         promoted = M.promotion(tested, rule, slices.dimensions)
-    limits = [
-        x for x in S.limitations(model, market_history) if x is not S.LIMIT_ES_SIMULATION
-    ]  # a report has no ES backtest
+    # A report has no ES backtest, and scores fu's forecasts where a score run does not.
+    left_out = [S.LIMIT_ES_SIMULATION, *([] if benchmark is None else [S.LIMIT_NOT_SCORED])]
+    limits = [x for x in S.limitations(model, market_history) if x not in left_out]
+    if fu is not None:
+        lineage.extend(fu.lineage)
+        fu_risk = fu.document(cadence=CADENCE, alpha=alpha)
+    else:
+        fu_risk = FU.without("not_applicable" if benchmark is None else "no_production_model")
     doc = _document(
         model,
         runs,
@@ -259,8 +286,21 @@ def report(
         not_matured,
         code_block(git_sha),
         unique_lineage(lineage),
+        fu_risk,
     )
     return _write(doc, out, dry_run)
+
+
+def _one_session_ewma(model: ModelVersion) -> str | None:
+    """The series fu's one-day risk forecasts are scored beside, or None."""
+    if S.is_cma(model) or S.is_return(model):
+        return None
+    codes = [
+        s.code
+        for s in model.series
+        if L.definition_of(model, s.code).method == "ewma" and 1 in S.daily_horizons(model, s.code)
+    ]
+    return codes[0] if codes else None
 
 
 def _cma_report(
@@ -298,6 +338,7 @@ def _cma_report(
         scored.not_matured,
         code_block(git_sha),
         unique_lineage([*lineage, *scored.lineage]),
+        FU.without("not_applicable"),
     )
     return _write(doc, out, dry_run)
 
@@ -432,6 +473,7 @@ def _document(
     not_matured: int,
     code: Mapping[str, str],
     reads: Sequence[Mapping[str, Any]],
+    fu_risk: Mapping[str, Any],
 ) -> dict[str, Any]:
     named = runs[0].manifest["model"]
     ordered = sorted(origins)
@@ -480,6 +522,7 @@ def _document(
                 "record": losses.record() if isinstance(losses, TR.TrackRecord) else [],
             },
         },
+        "fu_risk": dict(fu_risk),
         "limitations": [{"code": x.code, "text": x.text} for x in limits],
         "code": dict(code),
         "inputs": [fingerprint(b) for b in reads],
@@ -549,13 +592,13 @@ def _shown(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [r for r in rows if r["entity_code"] is None and "/" not in r["slice"]]
 
 
-def _variance_table(doc: Mapping[str, Any]) -> list[str]:
+def _variance_table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     lines = [
         "| challenger | h | slice | provenance | origins | pairs | QLIKE′ | benchmark QLIKE′ "
         "| lags | DM | p | verdict |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for r in _shown(doc["comparisons"]):
+    for r in _shown(rows):
         lines.append(
             f"| {r['challenger']} | {r['horizon_sessions']} | {r['slice']} | {r['provenance']} "
             f"| {r['n_origins']} | {r['n_pairs']} | {_num(r['qlike_prime_challenger'])} "
@@ -649,7 +692,11 @@ def _judged(doc: Mapping[str, Any]) -> list[str]:
         "The regime x size cells are in `report.json`.",
         "",
     ]
-    lines += _return_tables(doc) if ev["loss"] == "squared_error" else _variance_table(doc)
+    lines += (
+        _return_tables(doc)
+        if ev["loss"] == "squared_error"
+        else _variance_table(doc["comparisons"])
+    )
     return lines
 
 
@@ -682,6 +729,49 @@ def _cma_table(rows: Sequence[Mapping[str, Any]]) -> list[str]:
                 )
             )
             + " |"
+        )
+    return [*lines, ""]
+
+
+def _fu_section(fu: Mapping[str, Any]) -> list[str]:
+    lines = ["## fu's one-day risk forecasts", ""]
+    if fu["model"] is not None:
+        m, o = fu["model"], fu["origins"]
+        lines += [
+            f"{m['name']}@{m['version']} ({m['status']}), hash `{m['config_hash']}`: a fu run at "
+            f"{o['with_fu_run']} of the {o['asked']} origins matured.",
+            "",
+        ]
+    if fu["status"] != "scored":
+        return [*lines, FU.STATUSES[fu["status"]], ""]
+    lines += [
+        fu["statement"],
+        "",
+        "| provenance | asked | forecasts | " + " | ".join(FU.EXCLUDED) + " |",
+        "|---|---|---|" + "---|" * len(FU.EXCLUDED),
+    ]
+    for p, c in fu["counts"].items():
+        excluded = " | ".join(str(c["excluded"][r]) for r in FU.EXCLUDED)
+        lines.append(f"| {p} | {c['asked']} | {c['forecasts']} | {excluded} |")
+    lines += [
+        "",
+        "Total variance beside the EWMA. `fallback_with`: fu's structural specific risk.",
+        "",
+        *_variance_table(fu["total"]),
+        "",
+        "Specific variance on fu's own specific return. Ratio: realized over forecast. Bias: the "
+        "root mean square of return over risk. Both are 1 if the risk is right.",
+        "",
+        "| slice | provenance | origins | pairs | next session not loaded | no specific return "
+        "| ratio | bias | QLIKE′ |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in fu["specific"]:
+        lines.append(
+            f"| {r['slice']} | {r['provenance']} | {r['n_origins']} | {r['n_scored']} | "
+            + " | ".join(str(r["unrealized"][k]) for k in FU.UNREALIZED)
+            + f" | {_num(r['variance_ratio'])} | {_num(r['bias_statistic'])} "
+            f"| {_num(r['qlike_prime'])} |"
         )
     return [*lines, ""]
 
@@ -742,6 +832,7 @@ def markdown(doc: Mapping[str, Any]) -> str:
         lines.append("")
     if cma:
         lines += _cma_table(ws["cma"]["record"])
+    lines += _fu_section(doc["fu_risk"])
     lines += ["## Limitations", ""]
     lines += [f"- `{lim['code']}`: {lim['text']}" for lim in doc["limitations"]]
     c = doc["code"]

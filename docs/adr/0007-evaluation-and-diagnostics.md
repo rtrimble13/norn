@@ -261,3 +261,20 @@ A score that skips delistings is survivorship-biased.
   accuracy rows (`return_realized`, `volatility_realized`). The contract does not change.
 - **CMA models scored in one run share their aggregates' definition**; others are refused
   and scored apart, since an aggregate has one realized target.
+
+## Amendment (2026-12-25): fu's one-day risk forecasts (A8-6)
+
+Decision 5 has fu's one-day specific-risk and factor-implied variance forecasts scored
+"against the same targets". Made exact in methodology §9.9:
+
+- **Against the same targets, and beside EWMA: the total variance**, the factor-implied
+  part plus the specific one. Neither part alone is a forecast of the return's variance,
+  and scored as one each would lose by construction, for the part it leaves out.
+- **The specific variance is compared with fu's own specific return**, without a
+  benchmark or a test. Benchmarks for it are Phase B's (VM-B2).
+- **In the evaluation report, not in accuracy rows.** An accuracy row names a registered
+  norn series and model, and `factor_risk` is a family reserved for Phase B (fafnir ADR
+  0037). norn does not register fu's forecasts as its own. The contract does not change.
+- **An absent run is stated**, with the security-origins it leaves out, and is not an
+  error: the report of a volatility model does not need fu.
+- **No promotion rests on it.** fu's model is promoted in fu.
