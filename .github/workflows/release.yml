@@ -24,7 +24,8 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The whole suite on one runner, where CI splits it over two.
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -78,9 +79,10 @@ jobs:
 
       # Installed, not just imported: this proves the pyproject `dynamic` version
       # wiring reads the source constant.
+      # pytest-xdist is the workflow's own, at CI's pin (ci.yml says why).
       - name: Install the commit
         if: steps.plan.outputs.due == 'true'
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev]" pytest-xdist==3.9.0
 
       - name: The source, the metadata and the CLI say the version
         if: steps.plan.outputs.due == 'true'
@@ -99,7 +101,12 @@ jobs:
 
       - name: Tests
         if: steps.plan.outputs.due == 'true'
-        run: python -m pytest
+        # As CI runs them: one worker a core, a file's tests on one worker (they share its
+        # fixtures), and one BLAS thread each, so workers do not compete.
+        env:
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+        run: python -m pytest -rs -n auto --dist loadfile --durations=15
 
       - name: Write the release notes
         if: steps.plan.outputs.due == 'true'
