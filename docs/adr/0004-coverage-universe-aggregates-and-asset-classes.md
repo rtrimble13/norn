@@ -143,8 +143,8 @@ left out because fafnir held no yields or foreign fundamentals:
 
 Methodology §8.11 makes them exact. Investment-grade credit, high yield and REITs are not on
 the owner's list and still have no CMA. The change is made in `us_cma_v1@1`, a draft; the
-stated numbers are the owner's to confirm before it is published (ADR 0008). The three
-yield series come through fafnir's indicator registry, by vintage.
+owner confirmed its four stated numbers on the same day. The three yield series come through
+fafnir's indicator registry, by vintage.
 
 Rejected: a fund's **distribution yield** as a bond class's return, which lags the market
 by years; a spread **inferred** from fund prices, unstable across windows; ICE's index

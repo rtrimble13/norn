@@ -1204,8 +1204,8 @@ class present at t has one, the ETF classes included, which have no other CMA in
 ### 8.11 The classes held through an ETF
 
 *Added on 2026-12-25 (norn#95), when the owner agreed the class list and asked that the
-CMAs reflect it. The classes are the owner's; the four stated numbers marked "proposed" in
-Appendix A are not confirmed yet, and `us_cma_v1@1` is not published before they are.*
+CMAs reflect it. The classes are the owner's, and so are the four stated numbers, confirmed the
+same day (Appendix A).*
 
 Each class takes one method, its own series, so a reader sees what a figure rests on. All
 are annualized log returns μ_Y (§2.7), the same at every horizon but commodities', with
@@ -1908,15 +1908,15 @@ at VM-A5, were confirmed by 2026-12-15.
 | `cov_min_months` | 60 | cma | §8.7 | the brief's minimum; fewer is excluded and disclosed |
 | `cov_ewma_lambda` | 0.97 monthly | cma | §8.7 | RiskMetrics monthly; half-life about 23 months |
 | `psd_tol` | 10⁻¹² relative | cma | §8.7 | float64 noise, not a repair |
-| `cma_payout_real_growth` | developed 0.015, emerging 0.020 | cma | §8.11 | **proposed**: AQR's payout-based assumptions, per share; for the owner to confirm |
+| `cma_payout_real_growth` | developed 0.015, emerging 0.020 | cma | §8.11 | AQR's payout-based assumptions, per share; confirmed by the owner, 2026-12-25 |
 | `payout_window_months` | 36 | cma | §8.11 | funds pay twice a year or less, unevenly |
 | `real_yield_series` | DFII5 (60 months), DFII7 (84), M = 7 | cma | §8.11 | the constant-maturity real yields around the proxy's maturity |
 | `real_yield_max_age_days` | 14 calendar days | cma | §8.11 | a real curve older than two weeks is stale |
 | `corporate_yield_series` | HQMCB7YR, M = 7 | cma | §8.11 | the US Treasury's corporate yield, public domain, by vintage |
-| `core_spread_share` | 0.50 | cma | §8.11 | **proposed**: about half the class is not Treasuries; for the owner to confirm |
+| `core_spread_share` | 0.50 | cma | §8.11 | about half the class is not Treasuries; confirmed by the owner, 2026-12-25 |
 | `corporate_yield_max_age_days` | 120 calendar days | cma | §8.11 | its longest publication lag was 80 days from the month's start |
-| `municipal_yield_ratio` | 0.75, M = 7 | cma | §8.11 | **proposed**: near the ten-year average; for the owner to confirm |
-| `commodity_excess_return` | 0 | cma | §8.11 | **proposed**: collateral earns the bill rate, futures nothing more; for the owner to confirm |
+| `municipal_yield_ratio` | 0.75, M = 7 | cma | §8.11 | near the ten-year average, above the ratios of 2026; confirmed by the owner, 2026-12-25 |
+| `commodity_excess_return` | 0 | cma | §8.11 | collateral earns the bill rate, futures nothing more; confirmed by the owner, 2026-12-25 |
 | `ro_delta` | 2.5 | cma | §8.8 | He and Litterman's value; confirmed by the owner, 2026-12-15 |
 | `ro_reference_weights` | US equity 0.40, intl developed 0.15, emerging 0.05, Treasuries 0.05 / 0.10 / 0.05 (short / intermediate / long), IG credit 0.10, high yield 0.03, TIPS 0.03, REITs 0.02, commodities 0.02; US core and municipal bonds 0 (added 2026-12-25) | cma | §8.8 | fafnir has no class market caps; confirmed by the owner, 2026-12-15 |
 | `target_min_coverage` | 0.90 | def | §9.1 | a variance target mostly missing is refused |
