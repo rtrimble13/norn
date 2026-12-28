@@ -793,7 +793,7 @@ time, memory and bytes against fafnir's sizing report.
 - Goal: 1–3 years of every Phase A family on the real universe, with the evidence G3 reviews.
 - RV-IDs: RV1, RV3, RV16. ADRs: 0003, 0005, 0007. Blocked by: VM-A8, fafnir VM-A9 and VM-A10, G2.
 - Acceptance:
-  - [ ] the pilot runs as `research`, loaded to fafnir's development store by the operator
+  - [ ] the pilot runs as `research`, loaded into fafnir's production database and store (the owner's decision of 2026-12-28, no development database; fafnir designates a research run for no origin, so none is served; rtrimble13/fafnir#369)
   - [ ] accuracy against the benchmarks (A8-5's report), DQ results (SQL and dorq), fallback and pending counts
   - [ ] measured time, memory and bytes against the sizing report
   - [ ] the thresholds of A8-4 reviewed and amended in ADR 0007 if changed
