@@ -41,7 +41,7 @@ skills live in norn.
    | `norn series add` | define a research series; write a series-only registry file |
    | `norn series retire` | the registry change for retiring a series; `--purge` refuses |
    | `norn model new` | a draft model file and its registry file, from a version with `--add`, `--remove`, `--set` |
-   | `norn model publish` | mark a draft published; `--yes` or `--dry-run` required |
+   | `norn model publish` | mark a draft published; `--yes` or `--dry-run` required, and for a CMA version `--owner-review` and `--serves` (ADR 0008's amendment of 2026-12-29) |
    | `norn registry export` | the registry file fafnir's `fafnir forecast registry sync` reads |
 
    Computing commands take `--fixture DIR` or `--dsn DSN` (exactly one),
