@@ -27,7 +27,7 @@ from norn import run as RUN
 from norn import walkforward as W
 from norn.data import FixtureSource
 from norn.errors import InputError, TrailingRefusal, UsageError
-from norn.library import load_model_file, model_file_text
+from norn.library import cma_series_by_class, load_model_file, model_file_text
 from norn.model import UsCmaConfig
 from norn.realized import Returns
 
@@ -110,6 +110,20 @@ def test_equitys_ex_valuation_total_stands_and_its_full_total_is_refused_short(
     # The fixture's 35 months hold no EY10 (120 months) and no 36-month trailing window.
     assert series == {CR.BUILDING_BLOCK_EXVAL}
     assert full.made.refused["valuation_history_short"] == 3 * len(full.origins)
+
+
+def test_each_classes_series_are_the_ones_the_registry_offers_it(full: CR.Computed) -> None:
+    """What a published version serves by default is chosen by class (norn#107): a class
+    the run gives a figure the map lacks would be served its past average, unseen."""
+    made: dict[str, set[str]] = {}
+    for series, code, _, _ in _figures(full):
+        if series != CR.TRAILING:
+            made.setdefault(code, set()).add(series)
+    by_class = cma_series_by_class(_config())
+    # The fixture's history is too short for equity's valuation term.
+    assert made.pop("us_equity") == {CR.BUILDING_BLOCK_EXVAL}
+    assert by_class.pop("us_equity") == (CR.BUILDING_BLOCK, CR.BUILDING_BLOCK_EXVAL)
+    assert made == {c: set(codes) for c, codes in by_class.items() if codes}
 
 
 def test_a_cmas_variance_is_its_own_classes_long_horizon(full: CR.Computed) -> None:

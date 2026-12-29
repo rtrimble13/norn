@@ -151,6 +151,8 @@ norn --format json series retire CODE --registry F --status deprecated|retired \
 norn --format json model new --from us_vol_v1@1|FILE --version 2 [--add DIR|CODE] \
    [--remove CODE] [--set SECTION.PARAM=V] --out models/us_vol_v1-2.json  # + .registry.json
 norn --format json model publish models/us_vol_v1-2.json --yes   # the owner's decision only
+   # a CMA version also needs --owner-review "WHERE FILED" --serves CODE ...: the one series
+   # each class serves by default (norn#107); --dry-run prints them by class
 ```
 
 Computing commands and `registry export` take `--model-file` for a version `norn model

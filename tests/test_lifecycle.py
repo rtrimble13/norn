@@ -462,3 +462,108 @@ def test_a_draft_with_a_research_series_computes_it_under_its_code(tmp_path: Pat
     assert not any(c.startswith("sec_vol_garch_t__") for c in columns)
     assert state["sec_vol_garch_t_short__var_h1"].null_count < state.num_rows
     assert result.manifest["model"]["config_hash"] == made.computed_hash()
+
+
+# ---------------------------------------------------------------------------------------
+# Publishing a CMA version on the owner's review (norn#107)
+# ---------------------------------------------------------------------------------------
+
+#: The series each class serves when equity's default is its full total.
+SERVES = (
+    "ac_cma_building_block",
+    "ac_cma_cash",
+    "ac_cma_cash_excess",
+    "ac_cma_credit_spread",
+    "ac_cma_payout_growth",
+    "ac_cma_real_yield",
+    "ac_cma_yield_ratio",
+    "ac_cma_yield_rolldown",
+)
+MEMO = "R.T., 2027-01-04, memo 12"
+
+
+def _reviewed(serves: tuple[str, ...], **kw: Any) -> M.ModelVersion:
+    from dataclasses import replace
+
+    review = M.OwnerReview(MEMO, tuple(sorted(serves)))
+    return replace(_published(M.US_CMA_V1_1), review=review, **kw)
+
+
+def test_a_published_cma_version_serves_each_class_the_forecast_its_review_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _write(M.US_CMA_V1_1, tmp_path / "cma.json")
+    held = path.read_bytes()
+    args = ["--format", "json", "model", "publish", str(path), "--owner-review", MEMO]
+    args += [x for code in SERVES for x in ("--serves", code)]
+    assert main([*args, "--dry-run"]) == ExitCode.OK
+    default = json.loads(capsys.readouterr().out)["default_series"]
+    # The classes left without a forecast are named before anyone approves.
+    none = {c for c, code in default.items() if code is None}
+    assert none == {"ig_credit", "high_yield", "reits"}
+    assert default["us_equity"] == "ac_cma_building_block"
+    assert default["ust_long"] == "ac_cma_yield_rolldown"
+    assert path.read_bytes() == held
+
+    assert main([*args, "--yes"]) == ExitCode.OK
+    published = L.load_model_file(path)
+    assert published.review == M.OwnerReview(MEMO, SERVES)
+    # The review changes no figure, so it is no other version.
+    assert published.computed_hash() == M.US_CMA_V1_1.computed_hash()
+    doc = L.registry_document(published, SHA)
+    _valid(doc)
+    active = {s["code"] for s in doc["series"] if s["status"] == "active"}
+    assert active == {*SERVES, "ac_cma_trailing", "ac_cov_lw"}
+
+
+@pytest.mark.parametrize(
+    ("serves", "match"),
+    [
+        (SERVES[1:], "us_equity has none active, of ac_cma_building_block, "),
+        ((*SERVES, "ac_cma_building_block_exval"), "us_equity has several active"),
+        (SERVES[:-1], "ust_short has none active.*ust_long has none active"),
+        ((*SERVES, "ac_ro_implied"), "names ac_ro_implied, no class's CMA"),
+        ((*SERVES, "ac_cma_trailing"), "names ac_cma_trailing, no class's CMA"),
+    ],
+)
+def test_a_review_that_leaves_a_class_a_past_average_or_two_forecasts_is_refused(
+    tmp_path: Path, serves: tuple[str, ...], match: str
+) -> None:
+    with pytest.raises(InputError, match=match):
+        L.registry_document(_reviewed(serves), SHA)
+    path = _write(M.US_CMA_V1_1, tmp_path / "cma.json")
+    held = path.read_bytes()
+    with pytest.raises(InputError, match=match):
+        L.publish_model(path, dry_run=False, record=MEMO, serves=serves)
+    assert path.read_bytes() == held
+
+
+def test_a_cma_version_is_not_published_without_a_review(tmp_path: Path) -> None:
+    path = _write(M.US_CMA_V1_1, tmp_path / "cma.json")
+    with pytest.raises(UsageError, match="published on the owner's review"):
+        L.publish_model(path, dry_run=False, serves=SERVES)
+    # Nor exported, or read back, when it was marked published some other way.
+    bare = _published(M.US_CMA_V1_1)
+    with pytest.raises(InputError, match="no owner's review"):
+        L.registry_document(bare, SHA)
+    with pytest.raises(InputError, match="no owner's review"):
+        L.load_model_file(_write(bare, tmp_path / "bare.json"))
+
+
+def test_a_default_an_earlier_version_made_active_cannot_be_doubled() -> None:
+    """A status never moves back, so equity's old default stays active beside a new one."""
+    exval = (*SERVES[1:], "ac_cma_building_block_exval")
+    floor = (("ac_cma_building_block", "active"),)
+    with pytest.raises(InputError, match="us_equity has several active"):
+        L.registry_document(_reviewed(exval, status_floor=floor), SHA)
+
+
+def test_a_review_makes_nothing_but_a_cma_active(tmp_path: Path) -> None:
+    path = _draft(tmp_path)
+    with pytest.raises(UsageError, match="by beating its benchmark"):
+        L.publish_model(path, dry_run=False, record=MEMO, serves=["sec_vol_garch_t"])
+    from dataclasses import replace
+
+    review = M.OwnerReview(MEMO, ("sec_vol_garch_t",))
+    with pytest.raises(InputError, match="by beating its benchmark"):
+        replace(_published(M.US_VOL_V1_1), review=review)

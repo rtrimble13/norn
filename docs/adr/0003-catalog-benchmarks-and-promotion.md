@@ -12,6 +12,10 @@
 - Status note (2026-12-25, norn#95): the ETF classes on the owner's class list have CMAs
   too (ADR 0004's amendment of 2026-12-25; methodology §8.11, norn 0.39.0), against the
   same trailing-history benchmark.
+- Status note (2026-12-29, norn#107): decision 7's review now decides what is served.
+  Decision 6's test never runs on a CMA, so a published `us_cma_v1` would have served
+  each class's trailing average by default. The owner's review names the one series each
+  class serves, and those are `active` (ADR 0008's amendment of 2026-12-29).
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q12 option 1, Q2 catalog 1, Q7 option 1, Q11 (a),
   Q11b option 1, Q13 option 1)

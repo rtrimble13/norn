@@ -1583,6 +1583,19 @@ class Predecessor:
         return {"name": self.name, "version": self.version, "config_hash": self.config_hash}
 
 
+@dataclass(frozen=True)
+class OwnerReview:
+    """The owner's recorded review of a CMA version, on which it is published (ADR 0003
+    decision 7): no test makes a CMA's challenger ``active``, so the review names those
+    the version serves by default (ADR 0008's amendment of 2026-12-29)."""
+
+    #: Where the review is filed: "R.T., 2027-01-04, memo 12".
+    record: str
+    #: The challengers it makes ``active``, in code order; one for each class that has a
+    #: CMA, by the rule :func:`norn.library.default_cma_series` checks.
+    serves: tuple[str, ...]
+
+
 #: The key of the model document's configuration that holds the definitions of the
 #: version's research series: series the library does not define (A6-7). Written only
 #: when there are any, so no other version's document, nor its hash, changes.
@@ -1629,6 +1642,9 @@ class ModelVersion:
     #: ``(code, status)`` in code order; the code ``*realized`` stands for the realized
     #: definitions.
     status_floor: tuple[tuple[str, Status], ...] = ()
+    #: The owner's review a published CMA version rests on; no other version has one. Not
+    #: in the hash: it changes no figure, only which of them is served by default.
+    review: OwnerReview | None = None
 
     def __post_init__(self) -> None:
         problems: list[str] = []
@@ -1653,6 +1669,19 @@ class ModelVersion:
         floor = [c for c, _ in self.status_floor]
         if floor != sorted(set(floor)) or not set(floor) <= codes | {REALIZED_FLOOR}:
             problems.append("a status floor names the version's series, once each, in order")
+        if self.review is not None:
+            if self.model_family != "cma":
+                problems.append(
+                    "an owner's review makes only a CMA version's series active: any other "
+                    "challenger becomes active by beating its benchmark (ADR 0003 decision 6)"
+                )
+            if self.status != "published":
+                problems.append("an owner's review is recorded when a version is published")
+            if not self.review.record.strip():
+                problems.append("an owner's review says where it is filed")
+            serves = list(self.review.serves)
+            if serves != sorted(set(serves)) or not set(serves) <= codes:
+                problems.append("a review names the version's series, once each, in order")
         if problems:
             raise InputError(f"model {self.name}@{self.version}: " + "; ".join(problems))
 

@@ -320,3 +320,39 @@ and `asset_class_rows`):
 4. `norn series add` defines no return series: a return method is code in
    `norn.returns` and an entry of the series library, so the command refuses a
    definition of one (exit 3).
+
+## Amendment (2026-12-29): a CMA's default series come from the owner's review (norn#107)
+
+Decision 7 makes a challenger `active` only when it has beaten its benchmark out of
+sample. ADR 0003, decision 7, says the CMAs are reported and not tested, so for them that
+evidence never comes. A published `us_cma_v1` would have had one `active` CMA series, the
+trailing history, and `duk forecast cma` would have served each class's past average.
+
+1. **A CMA version is published on the owner's recorded review, and the review names the
+   one series each class serves by default.** Those challengers are `active` in the
+   published version's registry file; every other stays `candidate`, read by name. This
+   is the one exception to decision 7, and only for a series of target `cma`. A
+   volatility or return version cannot carry a review.
+2. **Each class that has a CMA serves exactly one.** Refused (exit 3) when a version is
+   published, read from its file or exported:
+   - a published CMA version without a review;
+   - a class whose CMA series are all left out, which would serve its past average;
+   - two active series of one class, which fafnir refuses to choose between. US equity has
+     two, `ac_cma_building_block` and `ac_cma_building_block_exval`;
+   - a series that is no class's CMA: the trailing history, the cross-check, a volatility.
+
+   A class without a CMA (investment-grade credit, high yield, REITs) has no default.
+3. **The review is held with the version and is not in its hash.** It is where the review
+   is filed and the codes it serves: `ModelVersion.review`, and `owner_review` in a model
+   file. It changes no figure, and a status was never in the hash. The registry file
+   states only the statuses, so fafnir's contract does not change. `fafnir forecast
+   promote --owner-review` records the same review when the version goes to production.
+4. **`norn model publish FILE --owner-review "WHERE FILED" --serves CODE …`** publishes a
+   CMA model file, and prints each class's default; `--dry-run` prints it before the owner
+   decides. The built-in `us_cma_v1@1` is published in a release that sets its status,
+   its hash and its review.
+5. **A default does not change in place.** A status never moves back (the A6-7 amendment,
+   point 5), so a later version that serves another series of a class must leave out the
+   one served before.
+6. **Unchanged:** the long-horizon volatilities stay `candidate` and are read by name. The
+   covariance's EWMA is tested against Ledoit–Wolf as decision 7 says.

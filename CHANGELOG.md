@@ -7,6 +7,22 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-29
+
+- A published CMA version serves each class its forecast by default, not its past average
+  (norn#107; ADR 0008's amendment of 2026-12-29).
+  - A CMA version is published on the owner's review, which names the one series each
+    class serves by default. Those are `active` in its registry file; US equity's other
+    series stays a candidate, read by name. Before, only the trailing history was
+    `active`, because no test ever makes a CMA active.
+  - `norn model publish` takes `--owner-review` and `--serves CODE` (repeated) for a CMA
+    version, requires them, and prints each class's default, with `--dry-run` too.
+  - Publishing, reading or exporting a published CMA version is refused (exit 3) without a
+    review, or when one leaves out a class that has a forecast, names two series of one
+    class, or names a series that is no class's CMA.
+  - No computed value and no model hash changes. fafnir 3.90.0 stops serving the past
+    average for a class or an origin without a forecast.
+
 ## [0.39.1] - 2026-12-25
 
 - The owner confirmed the four stated numbers behind the ETF classes' expected returns on

@@ -173,7 +173,9 @@ def _model_publish(args: argparse.Namespace) -> Result:
             "publishing a model version is the owner's decision (ADR 0008): run with "
             "--dry-run, then with --yes once the owner has approved"
         )
-    return publish_model(args.file, dry_run=args.dry_run)
+    return publish_model(
+        args.file, dry_run=args.dry_run, record=args.owner_review, serves=args.serves
+    )
 
 
 def _add_lifecycle(series: Any, models: Any) -> None:
@@ -250,6 +252,18 @@ def _add_lifecycle(series: Any, models: Any) -> None:
     pub = models.add_parser("publish", help="Mark a draft model file published (the owner's)")
     pub.add_argument("file", type=Path, help="the draft model file")
     pub.add_argument("--yes", action="store_true", help="publish it: the owner has approved")
+    pub.add_argument(
+        "--owner-review",
+        metavar="TEXT",
+        help="a CMA version: where the owner's review is filed (ADR 0003 decision 7)",
+    )
+    pub.add_argument(
+        "--serves",
+        action="append",
+        default=[],
+        metavar="CODE",
+        help="a CMA version: a series the review makes its classes' default; repeated",
+    )
     pub.add_argument("--dry-run", action="store_true", help="check; write nothing")
     pub.set_defaults(handler=_model_publish, name="model publish", planned=False)
 

@@ -814,6 +814,7 @@ time, memory and bytes against fafnir's sizing report.
 - Acceptance:
   - [ ] the evaluation report states, per family, horizon and level, which challengers beat their benchmark
   - [ ] those that did are `active`; those that did not stay `candidate`: computed, stored, scored, never the default
+  - [ ] `us_cma_v1` is published on the owner's recorded review, which names the one series each class serves by default (norn#107, built in 0.40.0): no test makes a CMA `active`
   - [ ] the owner's decision at G3 recorded; it is revisited at G6 on the full history
   - [ ] `norn model publish --yes` run by the owner's decision; registry files handed to the operator
   - [ ] an ADR records the evaluation and the decision
