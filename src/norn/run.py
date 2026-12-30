@@ -17,6 +17,11 @@ amendment; ADR 0009).
    (:func:`derive_run_id`), the state staged and read back, the artifact written and
    then the state published (``norn.state``).
 
+**The realized set** has the same three steps with less in each: what its batches share
+is read in the parent, each batch is read, computed and assembled in a worker, which
+hands back only its rows in the artifact's float32 and its counts, and the parent joins
+them in security order (norn#110).
+
 The memory each step freed is handed back to the system before the next
 (:func:`release`, norn#61).
 
@@ -38,16 +43,18 @@ import ctypes
 import ctypes.util
 import gc
 import json
+import math
 import pickle
 import socket
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from multiprocessing import get_context
 from multiprocessing.context import BaseContext
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -485,9 +492,11 @@ def compute(
     artifacts: Sequence[Path] = (),
     input_models: Mapping[str, ModelVersion] | None = None,
     provenance_of: Mapping[str, str] | None = None,
+    on_progress: Callable[[Progress], None] | None = None,
 ) -> RunResult:
     """One run over the sessions from ``start`` to ``end``: ``model``'s, or with
-    ``model`` None the realized set. ``workers`` 0 walks the batches in this process.
+    ``model`` None the realized set. ``workers`` 0 computes the batches in this process.
+    ``on_progress`` is told how far the realized set has got (:class:`Progress`).
     A model run reads its starting state from ``state_dir`` and leaves its state there,
     or in ``state_out`` (a reproduction's scratch, A6-5). ``artifacts`` are the runs a
     return model reads (:mod:`norn.ret_run`), with the model versions they name that are
@@ -507,7 +516,9 @@ def compute(
     if model is None:
         if state_dir is not None or state_out is not None:
             raise UsageError("the realized set keeps no state: --state-dir is for a model run")
-        return _realized_set(start, end, source(), out, run_type, git_sha, started, batch_size)
+        return _realized_set(
+            start, end, source, out, run_type, git_sha, started, workers, batch_size, on_progress
+        )
     if isinstance(model.config, UsCmaConfig):
         if state_dir is not None or state_out is not None:
             raise UsageError(
@@ -748,33 +759,112 @@ def _encoded_state(as_of: date, packed: Sequence[bytes], model: ModelVersion, ru
     return encode_state(W.WalkForwardState(as_of, dict(sorted(series.items()))), model, run_id)
 
 
+@dataclass(frozen=True)
+class Progress:
+    """How far a realized set has got: securities computed, of how many, and the time."""
+
+    date_from: date
+    date_to: date
+    done: int
+    securities: int
+    seconds: float
+
+
+#: How many times a realized set reports its progress, about.
+PROGRESS_LINES = 20
+
+
+@dataclass(frozen=True)
+class _RealizedJob:
+    source: SourceFactory
+    reads: R.RealizedReads
+    codes: dict[str, str]
+
+
+@dataclass(frozen=True)
+class _RealizedDone:
+    table: pa.Table  # security_realized without run_id, in key order
+    lineage: list[dict[str, Any]]
+    refused: dict[str, int]
+    type_unknown: int
+    limitations: list[dict[str, str]]
+
+
+def _realized_batch(job: _RealizedJob) -> _RealizedDone:
+    """One batch of the realized set, in a worker: its rows as the artifact holds them,
+    in float32 and in key order, and its refusals counted. The estimates in float64, the
+    refusals and the window counts are never sent to the parent (norn#110)."""
+    est = R.realized_batch(job.source(), job.reads, REALIZED_V1, UNIVERSE_V1)
+    table = A.security_realized(est, job.codes, PENDING_RUN_ID)
+    # As for a model's batches (_walk_batch): consecutive ranges of ids, each sorted.
+    table = WR.sort_by_key("security_realized", table).drop_columns(["run_id"])
+    return _RealizedDone(
+        table=table,
+        lineage=est.lineage,
+        refused=dict(est.refusal_counts()),
+        type_unknown=est.coverage.totals().get(TYPE_UNKNOWN, 0),
+        limitations=list(est.limitations),
+    )
+
+
+def _each(jobs: Sequence[_RealizedJob], workers: int) -> Iterator[_RealizedDone]:
+    """Each batch's result in the jobs' order, as it is ready: in this process with no
+    workers, else in a pool of them."""
+    if workers == 0:
+        for job in jobs:
+            yield _realized_batch(job)
+            release()
+        return
+    with ProcessPoolExecutor(max_workers=workers, mp_context=pool_context()) as pool:
+        yield from pool.map(_realized_batch, jobs)
+
+
 def _realized_set(
     start: date,
     end: date,
-    source: Source,
+    factory: SourceFactory,
     out: Path,
     run_type: RunType,
     git_sha: str,
     started: datetime,
+    workers: int,
     batch_size: int,
+    on_progress: Callable[[Progress], None] | None,
 ) -> RunResult:
     """The model-independent realized set: every realized estimate on every origin
-    (``security_realized``), named by its series code (A6-6)."""
-    est = R.realized(source, start, end, REALIZED_V1, UNIVERSE_V1, batch_size=batch_size)
-    origins = list(est.coverage.origins)
-    if not origins:
-        raise InputError(f"no XNYS session from {start} to {end}")
+    (``security_realized``), named by its series code (A6-6). Its batches are read and
+    computed in ``workers`` processes, as a model's are, and joined in security order."""
+    reads = R.plan_realized(factory(), start, end, REALIZED_V1, UNIVERSE_V1)
+    origins = [d for d in reads.sessions if d >= start]
     codes = {name: L.realized_code(name) for name in R.estimates(REALIZED_V1)}
-    table = A.security_realized(est, codes, PENDING_RUN_ID)
+    jobs = [_RealizedJob(factory, reads.only(b), codes) for b in batches(reads.ids, batch_size)]
+    lineage = list(reads.lineage)
+    parts: list[pa.Table] = []
     refused: dict[str, int] = {}
-    for reason in est.refusals["reason"].to_pylist():
-        refused[reason] = refused.get(reason, 0) + 1
-    unknown = est.coverage.totals().get(TYPE_UNKNOWN, 0)
+    unknown = 0
+    found: list[dict[str, str]] = []
+    computed, every = 0, max(1, math.ceil(len(jobs) / PROGRESS_LINES))
+    clock = perf_counter()
+    for k, (job, done) in enumerate(zip(jobs, _each(jobs, workers), strict=True), start=1):
+        parts.append(done.table)
+        lineage += done.lineage
+        for reason, n in done.refused.items():
+            refused[reason] = refused.get(reason, 0) + n
+        unknown += done.type_unknown
+        found += done.limitations
+        computed += len(job.reads.ids)
+        if on_progress is not None and len(jobs) > 1 and (k % every == 0 or k == len(jobs)):
+            seconds = perf_counter() - clock
+            on_progress(Progress(start, end, computed, len(reads.ids), seconds))
+    del jobs
+    table = pa.concat_tables(parts)
+    del parts
+    if table.num_rows == 0:
+        raise InputError(f"realized: no security is covered from {start} to {end}")
     if unknown:
         refused[TYPE_UNKNOWN] = refused.get(TYPE_UNKNOWN, 0) + unknown
-    limitations = _limitations(est.limitations, [LIMIT_DIAGNOSTICS])
-    inputs = unique_lineage(est.lineage)
-    del est
+    limitations = _limitations(found, [LIMIT_DIAGNOSTICS])
+    inputs = unique_lineage(lineage)
     release()
     code = code_block(git_sha)
     run_id = derive_run_id(
@@ -999,6 +1089,7 @@ def backfill(
     workers: int = 0,
     batch_size: int = READ_BATCH_SIZE,
     on_chunk: Callable[[ChunkResult], None] | None = None,
+    on_progress: Callable[[Progress], None] | None = None,
 ) -> BackfillResult:
     """The sessions from ``start`` to ``end`` computed in chunks of ``chunk``, each a
     ``backfill`` run of :func:`compute` from the state the one before left (ADR 0005
@@ -1008,7 +1099,8 @@ def backfill(
     range with a state (:func:`_model_done`), the realized set at the sessions no
     backfilled artifact under ``out`` holds. Nothing computed is computed again, so an
     interrupted backfill, run again with the same arguments, finishes what it started,
-    whatever chunk size either used. ``on_chunk`` is told of each chunk as it ends."""
+    whatever chunk size either used. ``on_chunk`` is told of each chunk as it ends, and
+    ``on_progress`` how far a chunk of the realized set has got."""
     _check_args("backfill", False, workers, batch_size)
     if end < start:
         raise UsageError(f"--to {end} precedes --from {start}")
@@ -1061,6 +1153,7 @@ def backfill(
                 state_dir=state_dir,
                 workers=workers,
                 batch_size=batch_size,
+                on_progress=on_progress,
             )
             c = ChunkResult(lo, hi, "computed", got.run_id, got.artifact, len(got.origins))
             results.append(c)

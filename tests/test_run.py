@@ -224,6 +224,37 @@ def test_the_run_type_decides_provenance(tmp_path: Path, run_type: str, provenan
     assert set(_tables(got)) == {"security_realized"}
 
 
+def test_the_realized_set_is_the_same_in_workers_and_reports_its_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--workers`` computes the realized set's batches in processes (norn#110; it was
+    accepted and ignored before): the same run id and the same files, to the byte."""
+    pools: list[int] = []
+
+    class Pool(RUN.ProcessPoolExecutor):
+        def __init__(self, max_workers: int, **kwargs: Any) -> None:
+            pools.append(max_workers)
+            super().__init__(max_workers=max_workers, **kwargs)
+
+    monkeypatch.setattr(RUN, "ProcessPoolExecutor", Pool)
+    first, last = date(2024, 3, 1), date(2024, 3, 28)
+    seen: list[RUN.Progress] = []
+    one = RUN.compute(None, first, last, SOURCE, tmp_path / "one", "backfill")
+    assert pools == []
+    two = RUN.compute(
+        None, first, last, SOURCE, tmp_path / "two", "backfill",
+        workers=2, batch_size=7, on_progress=seen.append,
+    )  # fmt: skip
+    assert pools == [2]
+    assert one.run_id == two.run_id
+    assert one.manifest["counts"] == two.manifest["counts"]
+    assert one.manifest["counts"]["refused"]["short_history"] > 0
+    assert one.manifest["outputs"] == two.manifest["outputs"]  # their sha256 among them
+    done = [p.done for p in seen]
+    assert done == sorted(set(done)) and done[-1] == seen[-1].securities
+    assert {(p.date_from, p.date_to) for p in seen} == {(first, last)}
+
+
 def test_daily_runs_from_the_state_are_live(runs: dict[str, Any]) -> None:
     """Daily runs over March's first sessions: live, from February's state, and 1007's
     stale bars of the 11th and 12th flagged the night each was detected."""

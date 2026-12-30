@@ -120,10 +120,13 @@ from norn.model import (
 from norn.universe import (
     FUND,
     Coverage,
+    CoverageReads,
     Delisting,
-    coverage,
+    compute_coverage,
+    merge_coverage,
     minus_months,
     pending_inputs,
+    plan_reads,
     screen_pairs,
 )
 from norn.volatility.ewma import ewma_path
@@ -148,6 +151,10 @@ WINDOW_COUNTS = (
     "bar_mismatch",
     "range_bars",
 )
+
+
+#: The columns of :attr:`RealizedEstimates.windows`.
+WINDOW_KEYS = ("origin", "security_id", "window", *WINDOW_COUNTS, "stale")
 
 
 def estimates(config: RealizedConfig = REALIZED_V1) -> tuple[str, ...]:
@@ -632,6 +639,11 @@ class RealizedEstimates:
         """How many securities ``estimate`` was refused for on ``origin``, for ``reason``."""
         return self._counts.get((origin, estimate, reason), 0)
 
+    def refusal_counts(self) -> list[tuple[str, int]]:
+        """Refusals by reason, counted without making a Python object of each."""
+        counted = pc.value_counts(self.refusals["reason"])
+        return [(str(c["values"]), int(c["counts"])) for c in counted.to_pylist()]
+
     def totals(self) -> dict[tuple[str, str], int]:
         """Refusals by estimate and reason, summed over the origins, in sorted order."""
         out: dict[tuple[str, str], int] = {}
@@ -692,65 +704,150 @@ def realized(
 ) -> RealizedEstimates:
     """The realized estimates on every session from ``start`` to ``end``.
 
-    Computes the coverage universe, then reads, for the covered securities, the prices
-    and rates from the earliest first bar (not before ``realized_start``: the EWMA
-    recursion starts there) and the bars over the longest window, ``batch_size``
-    securities at a time (the performance budgets), and merges: nothing here depends on
-    another security, so the result is the one a single read gives. Every lineage block
-    is kept.
+    Reads what every batch shares (:func:`plan_realized`), then computes ``batch_size``
+    securities at a time (:func:`realized_batch`; the performance budgets) and merges:
+    nothing here depends on another security, so the result is the one a single read
+    gives. Every lineage block is kept. A run computes the same batches in its workers
+    and keeps only their ``security_realized`` rows (:mod:`norn.run`).
     """
+    plan = plan_realized(source, start, end, config, universe)
+    parts = [
+        realized_batch(source, plan.only(batch), config, universe)
+        for batch in batches(plan.ids, batch_size)
+    ]
+    result = merge_realized(parts, merge_coverage([p.coverage for p in parts]))
+    if result.values.num_rows == 0:
+        raise InputError(f"realized: no security is covered from {start} to {end}")
+    result.lineage = [*plan.lineage, *(block for p in parts for block in p.lineage)]
+    return result
+
+
+@dataclass(frozen=True)
+class RealizedReads:
+    """What the batches of a realized set share, read once: picklable, for a worker.
+
+    ``coverage`` is what the universe is counted from (:class:`CoverageReads`).
+    ``sessions`` are the sessions the estimates read, from ``realized_start`` or the
+    first bar of any security after it; ``bars_from`` starts the longest window of the
+    first origin; ``rates`` cover both.
+    """
+
+    start: date
+    end: date
+    coverage: CoverageReads
+    sessions: tuple[date, ...]
+    bars_from: date
+    rates: pa.Table
+    lineage: tuple[dict[str, Any], ...]
+
+    @property
+    def ids(self) -> tuple[int, ...]:
+        """The securities with a bar in the range, in order."""
+        return self.coverage.ids
+
+    def only(self, ids: Sequence[int]) -> RealizedReads:
+        """The same for one batch: its securities and their universe rows, no lineage."""
+        mine = replace(
+            self.coverage, ids=tuple(ids), universe=self.coverage.universe_of(ids), lineage=()
+        )
+        return replace(self, coverage=mine, lineage=())
+
+
+def plan_realized(
+    source: Source,
+    start: date,
+    end: date,
+    config: RealizedConfig = REALIZED_V1,
+    universe: UniverseConfig = UNIVERSE_V1,
+) -> RealizedReads:
+    """The reads every batch of the realized set shares: the universe, the calendar and
+    the rates."""
     _check_configs(config, universe)
     if start < config.realized_start:
         raise InputError(
             f"realized estimates start on {config.realized_start} (realized_start): "
             f"no origin before it, asked for {start}"
         )
-    cov = coverage(source, start, end, universe, batch_size=batch_size)
-    ids = sorted({int(s) for s in cov.covered["security_id"].to_pylist()})
-    if not ids:
-        raise InputError(f"realized: no security is covered from {start} to {end}")
-    meta = source.universe(start, end, ids)
-    firsts = [d for d in meta.table["first_trade_date"].to_pylist() if d is not None]
+    cov = plan_reads(source, start, end, universe)
+    firsts = [d for d in cov.universe["first_trade_date"].to_pylist() if d is not None]
     lo = max(config.realized_start, min([start, *firsts]))
-    calendar = source.calendar(lo, end)
-    sessions = sorted(
-        {
-            d
-            for d, is_open in zip(
-                calendar.table["date"].to_pylist(),
-                calendar.table["is_open"].to_pylist(),
-                strict=True,
-            )
-            if is_open
-        }
-    )
-    if not sessions:
-        raise InputError(f"realized: no XNYS session from {lo} to {end}")
+    sessions = cov.sessions[bisect.bisect_left(cov.sessions, lo) :]
     first_origin = bisect.bisect_left(sessions, start)
-    bars_lo = sessions[max(0, first_origin - (max(config.windows) - 1))]
-    rates = source.rates(sessions[0], end)
-    lineage = [*cov.lineage, meta.lineage, calendar.lineage, rates.lineage]
-    parts = []
-    for batch in batches(ids, batch_size):
-        prices = source.prices(sessions[0], end, batch)
-        bars = source.bars(bars_lo, end, batch)
-        wanted = pa.array(batch, pa.int64())
-        mine = replace(
-            cov, covered=cov.covered.filter(pc.is_in(cov.covered["security_id"], value_set=wanted))
+    if first_origin == len(sessions):
+        raise InputError(f"realized: no XNYS session from {start} to {end}")
+    if not firsts or min(firsts) >= sessions[0]:  # nothing trades before the estimates begin
+        cov = replace(cov, lookback=max(cov.lookback, sessions[0]))
+    bars_from = sessions[max(0, first_origin - (max(config.windows) - 1))]
+    rates = source.rates(min(cov.lookback, sessions[0]), end)
+    return RealizedReads(
+        start, end, cov, sessions, bars_from, rates.table, (*cov.lineage, rates.lineage)
+    )
+
+
+def realized_batch(
+    source: Source,
+    reads: RealizedReads,
+    config: RealizedConfig = REALIZED_V1,
+    universe: UniverseConfig = UNIVERSE_V1,
+) -> RealizedEstimates:
+    """The realized estimates of one batch's securities (:meth:`RealizedReads.only`).
+
+    The prices are read once, for coverage and the estimates both (norn#110). Coverage
+    counts a history window that may begin before the estimates' first session
+    (``realized_start``); those earlier prices are a read of their own, so the
+    estimates' read starts on the session it always did: fafnir looks for a bar's
+    previous bar no further back than 400 days before a read's first day, so where a
+    read starts can decide whether a return over a long gap exists. The bars are read
+    only for the securities covered. A batch with none has no row.
+    """
+    ids = reads.ids
+    cov, first = reads.coverage, reads.sessions[0]
+    own = source.prices(first, reads.end, ids, market_cap=False)
+    snapshots = source.attribute_snapshots(reads.start, reads.end, ids)
+    lineage = [own.lineage, snapshots.lineage]
+    if cov.lookback < first:
+        before = cov.sessions[bisect.bisect_left(cov.sessions, first) - 1]
+        early = source.prices(cov.lookback, before, ids, market_cap=False)
+        lineage.append(early.lineage)
+        window = pa.concat_tables([early.table, own.table])
+    else:
+        since = pa.scalar(cov.lookback, pa.date32())
+        window = own.table.filter(pc.greater_equal(own.table["trade_date"], since))
+    covered = compute_coverage(
+        sessions=cov.sessions,
+        universe=cov.universe,
+        prices=window,
+        rates=reads.rates,
+        snapshots=snapshots.table,
+        start=reads.start,
+        end=reads.end,
+        config=universe,
+    )
+    del window
+    mine = sorted({int(s) for s in covered.covered["security_id"].to_pylist()})
+    if mine:
+        wanted = pa.array(mine, pa.int64())
+        bars = source.bars(reads.bars_from, reads.end, mine)
+        lineage.append(bars.lineage)
+        result = compute_realized(
+            sessions=reads.sessions,
+            coverage=covered,
+            universe=cov.universe_of(mine),
+            prices=own.table.filter(pc.is_in(own.table["security_id"], value_set=wanted)),
+            bars=bars.table,
+            rates=reads.rates,
+            config=config,
+            bars_from=reads.bars_from,
         )
-        parts.append(
-            compute_realized(
-                sessions=sessions,
-                coverage=mine,
-                universe=meta.table.filter(pc.is_in(meta.table["security_id"], value_set=wanted)),
-                prices=prices.table,
-                bars=bars.table,
-                rates=rates.table,
-                config=config,
-            )
+    else:
+        names = estimates(config)
+        result = RealizedEstimates(
+            values=_values_table([], [], {name: [] for name in names}, names),
+            refusals=_refusals_table([]),
+            windows=_windows_table({k: [] for k in WINDOW_KEYS}),
+            coverage=covered,
+            limitations=list(covered.limitations),
         )
-        lineage += [prices.lineage, bars.lineage]
-    result = merge_realized(parts, cov)
     result.lineage = lineage
     return result
 
@@ -889,12 +986,15 @@ def compute_realized(
     bars: pa.Table,
     rates: pa.Table,
     config: RealizedConfig = REALIZED_V1,
+    bars_from: date | None = None,
 ) -> RealizedEstimates:
     """:func:`realized` on reads already made.
 
     ``sessions`` are the open XNYS sessions from the first one read to the last
     origin; ``prices`` and ``rates`` cover them, and ``bars`` every window of every
     origin (a later start is refused: its sessions would count as mismatched bars).
+    ``bars_from`` is the session the bars were read from; without it, the first bar in
+    ``bars`` stands for it, which refuses a batch of securities all listed since.
     """
     cal = np.array(sessions, dtype="datetime64[D]")
     position = {d: i for i, d in enumerate(sessions)}
@@ -911,7 +1011,7 @@ def compute_realized(
         prices, ("total_return", "sessions_spanned", "close_adj"), position, "prices"
     )
     bar_lo = bars["trade_date"].to_pylist()
-    bar_start = position[min(bar_lo)] if bar_lo else size
+    bars_from = min(bar_lo) if bars_from is None and bar_lo else bars_from
     bar_rows = per_security(
         bars,
         ("open_adj", "high_adj", "low_adj", "close_adj", "ohlc_degenerate"),
@@ -936,11 +1036,11 @@ def compute_realized(
         for name in cov.column_names
         if name.startswith("eligible_")
     }
-    if bar_lo and cov.num_rows:
+    if bars_from is not None and cov.num_rows:
         needed = int(np.searchsorted(cal, cov_origin.min())) - (max(config.windows) - 1)
-        if bar_start > max(0, needed):
+        if position[bars_from] > max(0, needed):
             raise InputError(
-                f"the bars read starts on {min(bar_lo)}: after the first session of the "
+                f"the bars read starts on {bars_from}: after the first session of the "
                 "earliest origin's longest window, whose bars would count as mismatched"
             )
     anchor_dates = {
@@ -952,9 +1052,7 @@ def compute_realized(
     out_origin: list[NDArray[Any]] = []
     out_sid: list[IntArray] = []
     refusals: list[tuple[np.datetime64, int, str, str]] = []
-    window_rows: dict[str, list[NDArray[Any]]] = {
-        k: [] for k in ("origin", "security_id", "window", *WINDOW_COUNTS, "stale")
-    }
+    window_rows: dict[str, list[NDArray[Any]]] = {k: [] for k in WINDOW_KEYS}
 
     for sid in sorted(set(cov_sid.tolist())):
         rows = np.flatnonzero(cov_sid == sid)

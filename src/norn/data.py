@@ -48,8 +48,9 @@ from norn.model import AggregatesConfig
 
 #: The oldest fafnir release whose duk has every read norn makes: ``panel_dq_flags``
 #: (fafnir ADR 0042 §1, fafnir#395) shipped in 3.46.0, after ``panel_bars`` (3.23.0)
-#: and ``panel_calendar`` and ``panel_treasury_rates`` (3.41.0).
-MIN_FAFNIR = (3, 46, 0)
+#: and ``panel_calendar`` and ``panel_treasury_rates`` (3.41.0); ``panel_prices``
+#: without the market cap in 3.92.0 (norn#110).
+MIN_FAFNIR = (3, 92, 0)
 
 #: fafnir's code for the XNYS calendar in ``ref.trading_calendar``.
 CALENDAR_EXCHANGE = "NYSE"
@@ -236,6 +237,21 @@ CONTRACT: dict[str, dict[str, pa.DataType]] = {
 }
 
 
+#: The ``prices`` columns a read with ``market_cap=False`` does not have (norn#110):
+#: fafnir computes no market cap for it, and its volume factor goes with it.
+MARKET_CAP_COLUMNS = frozenset(
+    {
+        "volume_factor",
+        "currency",
+        "shares_outstanding",
+        "share_factor",
+        "market_cap",
+        "mcap_fiscal_date",
+        "mcap_known_from",
+    }
+)
+
+
 @dataclass(frozen=True)
 class ReadSpec:
     """One read norn makes: its name here, duk's read, and what dates its rows."""
@@ -296,7 +312,14 @@ class Read:
 class Source(Protocol):
     """Every read norn makes, and nothing else (:data:`READS`)."""
 
-    def prices(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read: ...
+    def prices(
+        self,
+        start: date,
+        end: date,
+        security_ids: Sequence[int] | None = None,
+        *,
+        market_cap: bool = True,
+    ) -> Read: ...
 
     def bars(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read: ...
 
@@ -347,11 +370,14 @@ class Source(Protocol):
     ) -> Read: ...
 
 
-def check_contract(name: str, table: pa.Table) -> pa.Table:
-    """Refuse a table that lacks a required column or carries it in another type."""
+def check_contract(name: str, table: pa.Table, without: frozenset[str] = frozenset()) -> pa.Table:
+    """Refuse a table that lacks a required column or carries it in another type.
+    ``without`` names the columns this call of the read did not ask for."""
     expected = CONTRACT[name]
     problems = []
     for column, kind in expected.items():
+        if column in without:
+            continue
         if column not in table.column_names:
             problems.append(f"missing column {column}")
         elif not table.schema.field(column).type.equals(kind):
@@ -412,8 +438,8 @@ class DukSource:
             ) from exc
         if _version(str(fafnir.__version__)) < MIN_FAFNIR:
             raise InputError(
-                f"fafnir {fafnir.__version__} lacks reads norn makes (panel_dq_flags, "
-                f"fafnir#395); {'.'.join(map(str, MIN_FAFNIR))} or later is required",
+                f"fafnir {fafnir.__version__} lacks reads norn makes (panel_prices without "
+                f"the market cap, norn#110); {'.'.join(map(str, MIN_FAFNIR))} or later is required",
                 fafnir_version=str(fafnir.__version__),
             )
         self._fafnir_version = str(fafnir.__version__)
@@ -431,19 +457,38 @@ class DukSource:
                 raise InputError(f"duk refused the {read} read: {exc}", read=read) from exc
             raise
 
-    def _panel(self, name: str, fn: Callable[..., Any], **kwargs: Any) -> Read:
+    def _panel(
+        self,
+        name: str,
+        fn: Callable[..., Any],
+        without: frozenset[str] = frozenset(),
+        **kwargs: Any,
+    ) -> Read:
         panel = self._call(name, fn, **kwargs)
         extras = dict(getattr(panel, "extras", {}) or {})
-        return Read(check_contract(name, panel.table), dict(panel.lineage), extras)
+        return Read(check_contract(name, panel.table, without), dict(panel.lineage), extras)
 
-    def prices(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read:
+    def prices(
+        self,
+        start: date,
+        end: date,
+        security_ids: Sequence[int] | None = None,
+        *,
+        market_cap: bool = True,
+    ) -> Read:
+        """The bars' closes and total returns. ``market_cap`` False asks duk to leave out
+        :data:`MARKET_CAP_COLUMNS`, in about a third of the time: every other column is
+        the same to the bit (fafnir ADR 0025, amendment of 2026-12-30)."""
         _range(start, end, "prices")
+        asked: dict[str, Any] = {} if market_cap else {"market_cap": False}
         return self._panel(
             "prices",
             self._panels.panel_prices,
+            without=frozenset() if market_cap else MARKET_CAP_COLUMNS,
             start_date=start,
             end_date=end,
             security_ids=_ids(security_ids),
+            **asked,
         )
 
     def bars(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read:
@@ -737,11 +782,22 @@ class FixtureSource:
             return pa.array(ids, pa.int64())
         return pc.unique(self._dated("prices", "trade_date", start, end, None)["security_id"])
 
-    def prices(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read:
+    def prices(
+        self,
+        start: date,
+        end: date,
+        security_ids: Sequence[int] | None = None,
+        *,
+        market_cap: bool = True,
+    ) -> Read:
         _range(start, end, "prices")
         ids = _ids(security_ids)
         table = self._dated("prices", "trade_date", start, end, ids)
-        return Read(table, self._lineage("prices", "panel_prices", self._args(start, end, ids)))
+        args = self._args(start, end, ids)
+        if not market_cap:
+            table = table.select([c for c in table.column_names if c not in MARKET_CAP_COLUMNS])
+            args["market_cap"] = False
+        return Read(table, self._lineage("prices", "panel_prices", args))
 
     def bars(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read:
         _range(start, end, "bars")

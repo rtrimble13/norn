@@ -9,6 +9,8 @@
   migration 0068's shape and the new `cma_implied` dataset, which the manifest schema
   lists from fafnir 3.48.0 (vendored); it keeps no state, every run reading the
   history from its configuration's `history_start` (methodology §8.10).
+- Status note (2026-12-30, norn#110): the realized set reads prices without the market
+  capitalization (`panel_prices(market_cap=False)`), so norn needs fafnir 3.92.0 or later.
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q3 option 1, Q5 encoding, Q11 (a))
 - Related: [ADR 0005](0005-walk-forward-cadence-and-fallback.md),
@@ -398,3 +400,34 @@ The evaluation report reads them now, with `factor_specific`'s specific risk, to
 fu's one-day risk forecasts (ADR 0007's amendment of the same date). They are read in
 `norn.data` through `duk`, a session's cross-section and matrix at a time, are in the
 leakage test, and are an input of no forecast. `factor_returns` is still Phase B's.
+
+## Amendment (2026-12-30): the realized set, its reads and its workers (norn#110)
+
+The realized set read prices twice for every batch, once for coverage and once for the
+estimates, with a market capitalization on each row that neither uses, in one process,
+and joined every batch in float64 at the end. On the host a month took 26 minutes and a
+year passed the memory cap.
+
+1. **One price read a batch.** Coverage and the estimates share it. When a security
+   trades before `realized_start`, coverage's window begins before the estimates' first
+   session, and the sessions before it are a second, short read. The estimates' read
+   still starts where it did: fafnir looks for a bar's previous bar no further back than
+   400 days before a read's first day, so where a read starts can decide whether a
+   return over a long gap exists.
+2. **Without the market capitalization**: `panel_prices(market_cap=False)`, fafnir
+   3.92.0, which norn now requires. Its lineage block names the argument and leaves the
+   balance sheet out of the sources. The models' runs and their coverage keep the full
+   read, so their inputs are what they were.
+3. **In workers**, as a model's batches are (the A6-3 amendment, point 10), where
+   `--workers` was accepted and ignored. A worker returns its rows in the artifact's
+   float32 and its refusals counted; the parent joins them in security order. Neither
+   the workers nor the batch size changes a row.
+4. **A progress line** goes to stderr about twenty times a run, with the securities
+   computed and the time.
+5. **It still keeps no state.** Carrying the EWMA from one chunk to the next would save
+   rereading prices from `realized_start`. It would also make a chunk depend on the one
+   before, for its values, its resume and its reproduction. That is not taken unless the
+   host's timing shows that the budgets need it.
+6. **A batch whose securities were all listed after the bars' first session** no longer
+   stops the run. The check that the bars go back far enough took the first bar found for
+   the first session read, and refused such a batch.
