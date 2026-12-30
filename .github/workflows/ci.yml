@@ -20,8 +20,34 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
+  # Merging a pull request usually leaves on main exactly the files the pull request
+  # tested. The jobs that need this one are then skipped, not run a second time. They run
+  # when main had moved on since, when the pull request had not passed, and when
+  # GitHub does not answer. On a pull request or a run by hand this job is skipped
+  # and they always run.
+  tested:
+    name: already tested?
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.ask.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Did the pull request test these files?
+        id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/already_tested.sh ci.yml
+
   check:
     name: lint · types · tests (py${{ matrix.python }}, ${{ matrix.part }})
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -47,11 +73,15 @@ jobs:
         # pytest-xdist is the workflow's own: it only spreads the tests over the cores, so
         # it is not in the package's dev tools, whose change would be a release.
         run: python -m pip install -e ".[dev]" pytest-xdist==3.9.0
+      # Lint and types once, not on every runner: ruff's and mypy's target Python is set in
+      # pyproject.toml, so each runner would report the same.
       - name: Lint
+        if: matrix.python == '3.12' && matrix.part == 'rest'
         run: |
           ruff check .
           ruff format --check .
       - name: Types
+        if: matrix.python == '3.12' && matrix.part == 'rest'
         run: mypy
       - name: Tests
         # -rs: the cross-check's tests that need `ag` are skipped here, saying so; the
@@ -93,6 +123,8 @@ jobs:
   # protection setting on main, the owner's.
   crosscheck:
     name: arima-garch cross-check
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.tested != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
