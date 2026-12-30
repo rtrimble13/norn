@@ -28,6 +28,9 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      # To ask whether the pull request tested these files.
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,8 +102,17 @@ jobs:
             exit 1
           fi
 
-      - name: Tests
+      # The pull request usually tested exactly these files (already_tested.sh says when it
+      # did not). Only then does the suite not run again here.
+      - name: Did the pull request test these files?
+        id: tested
         if: steps.plan.outputs.due == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/already_tested.sh ci.yml
+
+      - name: Tests
+        if: steps.plan.outputs.due == 'true' && steps.tested.outputs.tested != 'true'
         # As CI runs them: one worker a core, a file's tests on one worker (they share its
         # fixtures), and one BLAS thread each, so workers do not compete.
         env:
