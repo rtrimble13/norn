@@ -159,10 +159,43 @@ norn's night depends on these, set in the sizing report and measured in fafnir:
 | 2026-12-09 | A4-17 | the same, reading by batches of 100 and handing freed memory back between steps | **every run under the 2 GB cap**: 1.47 GB on the chunk, 1.10 GB at most on a night; below |
 | 2026-12-11 | A6-3 | the same runs through `norn compute` itself, writing the artifact and the state (`--compute`) | time within every budget; **memory under the cap, the year chunk by 1%**: 1.98 GB on the chunk, 1.41 GB on the nights; below |
 | 2026-12-11 | A6-4 | the chunk through `norn backfill`, in one year chunk and in quarter chunks (`--backfill-chunk`), and the nights after it | time within every budget; **the year chunk 38% under the cap** (1,272 MiB), the quarter chunks 45 to 52%, the nights 53%; below |
+| 2026-12-30 | norn#110 | the realized set's year chunk at 10,400 securities (`--compute --realized`), before and after | **352 s to 96 s, 2,403 MiB to 1,072 MiB**, the same rows; the host's times are still to be measured; below |
 
 A6-2 ([norn#25](https://github.com/rtrimble13/norn/issues/25)) recorded bytes per
 security-date (below), and A6-4 ([norn#27](https://github.com/rtrimble13/norn/issues/27))
 records peak memory at two chunk sizes.
+
+### norn#110: the realized set's year chunk (2026-12-30)
+
+On the host, `norn backfill --realized` took 26 minutes for a month and passed the 2 GB
+cap at a year. `scripts/time_run.py --compute --realized --phases chunk --securities
+10400 --workers 4` runs the origins of 2023 over synthetic histories from 2012, 2.6
+million rows. Four cores; memory is A6-4's measure. The reads are generated in the
+process, so **these times leave out the warehouse**.
+
+| Run | Wall | Peak, all processes | At the peak: parent, the rest |
+|---|---|---|---|
+| 0.41.0 (one process: it ignored `--workers`) | 352 s | **2,403 MiB** | 2,403, 0 |
+| 0.42.0, 4 workers, batches of 50 | **96 s** | **1,072 MiB** | 412, 661 |
+| 0.42.0, 4 workers, batches of 100 | 88 s | 1,337 MiB | |
+
+The two versions' artifacts hold the same rows and values, and the same counts. Batches
+of 100 stand for a batch of 50 with twice the history, which is about what a chunk of
+2022 reads.
+
+The warehouse's part, on a local PostgreSQL 16 of 1,500 synthetic securities and 3.8
+million bars, one batch of 50 (fafnir 3.92.0):
+
+| `panel_prices`, 50 securities | With the market capitalization | Without |
+|---|---|---|
+| One year | 0.34 s | 0.12 s |
+| Ten years | 3.12 s | 1.07 s |
+
+The realized set for 2022 on that database, reads included and in one process, went from
+169 s to 66 s with equal values, refusals and counts.
+
+**Still to measure on the host**: the chunks of 1999 and 2022 against the 2-hour budget,
+and January 1999's values against 0.40.0's.
 
 ### A6-4: `norn backfill`, a year chunk and quarter chunks (2026-12-11)
 
