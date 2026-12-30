@@ -356,3 +356,58 @@ trailing history, and `duk forecast cma` would have served each class's past ave
    one served before.
 6. **Unchanged:** the long-horizon volatilities stay `candidate` and are read by name. The
    covariance's EWMA is tested against Ledoit–Wolf as decision 7 says.
+
+## Amendment (2026-12-30): how a built-in version is published, and on what evidence (norn#38)
+
+The three version 1 drafts are built in (`norn.model.MODELS`). None has a model file, and
+`norn model new` writes none: under the draft's own name and version it refuses, and under
+another version the configuration is identical (the A6-7 amendment, point 4). So `norn
+model publish` cannot reach them. Two more rules could not be carried out as written:
+
+- Decision 7 and the A6-6 amendment, point 5, make a challenger `active` in a *later*
+  version. A challenger that wins changes no configuration, so that later version is the
+  same version, which norn and fafnir's sync both refuse.
+- The A6-6 amendment, point 3, has the aggregate-level series join `us_vol_v1`'s draft
+  before it is published. No run walks the aggregates for it, and fafnir loads no such run.
+
+1. **A built-in version is published in a release.** The release's pull request sets, in
+   `norn.model`, the version's status, its `published_hash` (the draft's hash, which does
+   not move) and its evidence: `review` for a CMA version, `evaluation` for another if a
+   challenger won. Its dry run is `norn registry export` from the branch and `fafnir
+   forecast registry sync --dry-run` on the file. **The owner's merge is the decision to
+   publish**; the sync that publishes stays the owner's to authorize (fafnir, level B).
+   This extends to every built-in version what the amendment of 2026-12-29, point 4, says
+   of `us_cma_v1@1`. `norn model publish` given a built-in name refuses (exit 2) and says so.
+2. **A version that will be production is built in.** fafnir's nightly names a model as
+   `NAME@VERSION` and passes no model file, so it can compute only a built-in version. A
+   version made with `norn model new` is studied, published and backfilled from its file,
+   and joins `MODELS` in a release, under the same hash, before it is promoted.
+3. **A challenger becomes `active` by a recorded evaluation**: the evaluation report's
+   `report_id` and the challengers it makes the default (`ModelVersion.evaluation`;
+   `evaluation` in a model file; `norn model publish FILE --evaluation REPORT_ID --serves
+   CODE`). It is refused on a CMA version or a draft, and for a series that is no challenger.
+   It is not in the hash: it changes no figure.
+4. **It may be recorded when the version is published, or in a later release** (G6), on the
+   same version. This replaces "in a version published after that evidence" (decision 7).
+   A status still only moves forward: a default is not withdrawn in place, and needs a new
+   version without the series.
+5. **At most one challenger is the default for a read.** Two active challengers of one
+   target and level that share a horizon are refused (exit 3), since `duk forecast`
+   refuses to choose. The three volatility challengers share horizons, so at most one is
+   active.
+6. **It must meet the promotion rule (methodology §9.8) at every horizon the report tests.**
+   A status belongs to a series, not to a horizon, so a challenger that wins at 21 sessions
+   and loses at 1 would be served at both. Then it stays `candidate`, read by name, and the
+   benchmark is served. ADR 0003 decision 6's "at 21 sessions and not at 252" waits for a
+   status by horizon, a change to fafnir's contract. norn does not read the report: the
+   release's reviewer checks this.
+7. **`us_vol_v1@1` is published without aggregate-level series.** Adding them would change
+   its hash and void the pilot's runs. They join a later version, or a model of their own,
+   which would not recompute the securities; that is decided when a run walks the
+   aggregates. The long-horizon aggregate volatility stays in `us_cma_v1`.
+8. **Order.** `us_vol_v1@1` is published before `us_cma_v1@1` and `us_ret_v1@1`, or in the
+   same release: both read it, and `us_ret_v1@1` reads `us_cma_v1@1` too. A test holds
+   `MODELS` to it. The files are synced in the order volatility, CMA, returns.
+9. **Nothing is published by this amendment.** The pilot's runs keep their model hash, but a
+   `research` run is designated for no origin, so the published versions need their
+   backfill (G5).

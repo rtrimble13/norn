@@ -174,7 +174,11 @@ def _model_publish(args: argparse.Namespace) -> Result:
             "--dry-run, then with --yes once the owner has approved"
         )
     return publish_model(
-        args.file, dry_run=args.dry_run, record=args.owner_review, serves=args.serves
+        args.file,
+        dry_run=args.dry_run,
+        record=args.owner_review,
+        serves=args.serves,
+        report=args.evaluation,
     )
 
 
@@ -262,7 +266,12 @@ def _add_lifecycle(series: Any, models: Any) -> None:
         action="append",
         default=[],
         metavar="CODE",
-        help="a CMA version: a series the review makes its classes' default; repeated",
+        help="a series the review (a CMA version) or the evaluation makes a default; repeated",
+    )
+    pub.add_argument(
+        "--evaluation",
+        metavar="REPORT_ID",
+        help="a volatility or return version: the evaluation report --serves rests on",
     )
     pub.add_argument("--dry-run", action="store_true", help="check; write nothing")
     pub.set_defaults(handler=_model_publish, name="model publish", planned=False)

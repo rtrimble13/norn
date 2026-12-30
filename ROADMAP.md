@@ -813,10 +813,10 @@ time, memory and bytes against fafnir's sizing report.
 - RV-IDs: RV3, RV7. ADRs: 0003, 0008. Blocked by: A11-2.
 - Acceptance:
   - [ ] the evaluation report states, per family, horizon and level, which challengers beat their benchmark
-  - [ ] those that did are `active`; those that did not stay `candidate`: computed, stored, scored, never the default
+  - [ ] at most one volatility challenger is `active`, one that meets the promotion rule at every horizon tested, by its recorded evaluation; the others stay `candidate`: computed, stored, scored, never the default (ADR 0008's amendment of 2026-12-30)
   - [ ] `us_cma_v1` is published on the owner's recorded review, which names the one series each class serves by default (norn#107, built in 0.40.0): no test makes a CMA `active`
   - [ ] the owner's decision at G3 recorded; it is revisited at G6 on the full history
-  - [ ] `norn model publish --yes` run by the owner's decision; registry files handed to the operator
+  - [ ] the three built-in versions published in a release whose pull request the owner merges: status, hash and evidence in `norn.model`; registry files handed to the operator, synced in the order volatility, CMA, returns
   - [ ] an ADR records the evaluation and the decision
 
 **A11-4 — The full backfill (G5)** ([norn#39](https://github.com/rtrimble13/norn/issues/39))

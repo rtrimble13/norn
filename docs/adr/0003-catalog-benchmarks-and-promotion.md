@@ -16,6 +16,10 @@
   Decision 6's test never runs on a CMA, so a published `us_cma_v1` would have served
   each class's trailing average by default. The owner's review names the one series each
   class serves, and those are `active` (ADR 0008's amendment of 2026-12-29).
+- Status note (2026-12-30, norn#38): decision 6 is carried out by an evaluation recorded
+  with the published version, when it is published or later. A status is a series', not a
+  horizon's, so a challenger is served by default only if it meets the rule at every
+  horizon tested, and at most one is (ADR 0008's amendment of 2026-12-30).
 - Date: 2026-12-06
 - Decided at: G0, 2026-12-06 (memo Q12 option 1, Q2 catalog 1, Q7 option 1, Q11 (a),
   Q11b option 1, Q13 option 1)

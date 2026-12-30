@@ -7,6 +7,20 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-30
+
+- How the built-in version 1 models are published (norn#38; ADR 0008's amendment of
+  2026-12-30). Nothing is published here, and no computed value or model hash changes.
+  - A built-in version has no model file: a release publishes it, by setting its status,
+    its hash and its evidence in `norn.model`. `norn model publish us_vol_v1@1` says so
+    (exit 2).
+  - A volatility or return challenger that beat its benchmark can now be served by
+    default: `norn model publish FILE --evaluation REPORT_ID --serves CODE`, or
+    `ModelVersion.evaluation` for a built-in version, makes it `active` in the registry
+    file. Before, no path did. It may be recorded after the version was published.
+  - Two active challengers that would answer the same `duk forecast` read are refused
+    (exit 3), as is an evaluation on a CMA version or a draft.
+
 ## [0.40.0] - 2026-12-29
 
 - A published CMA version serves each class its forecast by default, not its past average

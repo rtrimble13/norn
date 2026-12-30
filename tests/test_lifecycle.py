@@ -567,3 +567,90 @@ def test_a_review_makes_nothing_but_a_cma_active(tmp_path: Path) -> None:
     review = M.OwnerReview(MEMO, ("sec_vol_garch_t",))
     with pytest.raises(InputError, match="by beating its benchmark"):
         replace(_published(M.US_VOL_V1_1), review=review)
+
+
+# ---------------------------------------------------------------------------------------
+# A default that rests on an evaluation, and versions published in a release
+# ---------------------------------------------------------------------------------------
+
+REPORT = "ab12" * 16
+
+
+def test_an_evaluation_makes_the_challenger_it_names_the_default(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _draft(tmp_path)
+    draft = L.load_model_file(path)
+    args = ["--format", "json", "model", "publish", str(path), "--yes"]
+    args += ["--evaluation", REPORT, "--serves", "sec_vol_garch_t"]
+    assert main(args) == ExitCode.OK
+    capsys.readouterr()
+    published = L.load_model_file(path)
+    assert published.evaluation == M.Evaluation(REPORT, ("sec_vol_garch_t",))
+    # The evidence changes no figure, so it is no other version.
+    assert published.computed_hash() == draft.computed_hash()
+    doc = L.registry_document(published, SHA)
+    _valid(doc)
+    status = {s["code"]: s["status"] for s in doc["series"]}
+    assert status["sec_vol_garch_t"] == status["sec_vol_ewma"] == "active"
+    assert status["sec_vol_gjr_skewt"] == "candidate"
+
+
+def test_an_evaluation_that_leaves_duk_two_defaults_or_none_is_refused(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    path = _draft(tmp_path)
+    held = path.read_bytes()
+    two = ["sec_vol_garch_t", "sec_vol_gjr_skewt"]
+    with pytest.raises(InputError, match="refuses to choose"):
+        L.publish_model(path, dry_run=False, report=REPORT, serves=two)
+    with pytest.raises(UsageError, match="by beating its benchmark"):
+        L.publish_model(path, dry_run=False, report=REPORT)
+    with pytest.raises(UsageError, match="by beating its benchmark"):
+        L.publish_model(path, dry_run=False, serves=two[:1])
+    with pytest.raises(InputError, match="challengers it makes active"):
+        L.publish_model(path, dry_run=False, report=REPORT, serves=["sec_vol_ewma"])
+    with pytest.raises(InputError, match="by its report_id"):
+        L.publish_model(path, dry_run=False, report="the pilot's", serves=two[:1])
+    assert path.read_bytes() == held
+    # An earlier version's default stays active, so a later one cannot name another.
+    floor = (("sec_vol_garch_t", "active"),)
+    later = replace(
+        _published(M.US_VOL_V1_1),
+        evaluation=M.Evaluation(REPORT, ("sec_vol_gjr_skewt",)),
+        status_floor=floor,
+    )
+    with pytest.raises(InputError, match="refuses to choose"):
+        L.registry_document(later, SHA)
+
+
+def test_no_evaluation_makes_a_cma_or_a_draft_series_active(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    path = _write(M.US_CMA_V1_1, tmp_path / "cma.json")
+    with pytest.raises(UsageError, match="no evaluation makes a CMA active"):
+        L.publish_model(path, dry_run=True, record=MEMO, serves=SERVES, report=REPORT)
+    made = M.Evaluation(REPORT, ("ac_cma_cash",))
+    with pytest.raises(InputError, match="a CMA is not tested"):
+        replace(_published(M.US_CMA_V1_1), evaluation=made)
+    with pytest.raises(InputError, match="recorded on a published version"):
+        replace(M.US_VOL_V1_1, evaluation=M.Evaluation(REPORT, ("sec_vol_garch_t",)))
+
+
+def test_a_built_in_version_is_published_by_a_release_not_the_command() -> None:
+    with pytest.raises(UsageError, match="published in a norn release"):
+        L.publish_model(Path("us_vol_v1@1"), dry_run=True)
+
+
+def test_a_published_built_in_version_reads_only_published_ones() -> None:
+    """``us_ret_v1`` and ``us_cma_v1`` compute from the versions they name, which may
+    still change while they are drafts, unseen in the reader's hash."""
+    for m in M.MODELS.values():
+        if m.status != "published" or isinstance(m.config, M.WalkForwardConfig):
+            continue
+        reads = (
+            [m.config.variance_model, m.config.cma_model]
+            if isinstance(m.config, M.UsRetConfig)
+            else [m.config.long_volatility.source_model]
+        )
+        assert {M.MODELS[r].status for r in reads} == {"published"}, m.spec

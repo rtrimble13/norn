@@ -47,6 +47,7 @@ from norn.aggregates import names as aggregate_names
 from norn.artifacts.registry import registry_rule_errors, validate_registry
 from norn.errors import InputError, OutputInvariantError, UsageError
 from norn.model import (
+    MODELS,
     REALIZED_FLOOR,
     REALIZED_V1,
     RESEARCH_SERIES,
@@ -57,6 +58,7 @@ from norn.model import (
     AggregatesConfig,
     AssetClass,
     AssetClassesConfig,
+    Evaluation,
     Level,
     ModelFamily,
     ModelVersion,
@@ -585,13 +587,16 @@ def series_status(model: ModelVersion, ref: SeriesRef) -> Status:
     in a draft, ``candidate``; in a published version the benchmark is ``active`` and a
     challenger ``candidate`` until a later version, published on the evidence that it beat
     the benchmark, makes it active. A CMA is not tested (ADR 0003 decision 7): the
-    challengers the owner's review names are active in the version published on it. Never
+    challengers the owner's review names are active in the version published on it. So are
+    those a volatility or return version's recorded evaluation names (the amendment of
+    2026-12-30). Never
     below the status the versions before reached (the version's status floor, A6-7):
     fafnir's sync refuses a status that moves back."""
     status: Status = "candidate"
     if model.status == "published":
         reviewed = model.review is not None and ref.code in model.review.serves
-        if ref.role == "benchmark" or reviewed:
+        beat = model.evaluation is not None and ref.code in model.evaluation.serves
+        if ref.role == "benchmark" or reviewed or beat:
             status = "active"
     return _floored(model, ref.code, status)
 
@@ -664,6 +669,33 @@ def default_cma_series(model: ModelVersion) -> dict[str, str | None]:
     return out
 
 
+def check_evaluation(model: ModelVersion) -> None:
+    """Refuse (exit 3) a published volatility or return version with two active challengers
+    of one target and level that share a horizon, by its evaluation or its status floor:
+    ``duk forecast`` serves the one active challenger and refuses to choose between two."""
+    if model.status != "published" or model.model_family == "cma":
+        return
+    active = [
+        definition_of(model, s.code)
+        for s in model.series
+        if s.role == "challenger" and series_status(model, s) == "active"
+    ]
+    problems = [
+        f"{a.code} and {b.code}"
+        for i, a in enumerate(active)
+        for b in active[i + 1 :]
+        if (a.target, a.level) == (b.target, b.level) and set(a.horizons) & set(b.horizons)
+    ]
+    if problems:
+        raise InputError(
+            f"{model.spec}: {'; '.join(problems)} would both be active for the same reads, and "
+            "duk forecast refuses to choose: an evaluation makes one of them the default "
+            "(ADR 0008's amendment of 2026-12-30)",
+            model=model.spec,
+            problems=problems,
+        )
+
+
 def realized_status(model: ModelVersion) -> Status:
     """The realized definitions' status beside ``model``: ``research`` beside a draft and
     ``active`` beside a published version, never below the floor."""
@@ -696,7 +728,8 @@ def model_row(model: ModelVersion) -> dict[str, Any]:
 def model_file_text(model: ModelVersion) -> str:
     """A model file's text: the model row under ``model_file_version``, and, for a
     version ``norn model new`` made, its predecessor and status floor (A6-7), and for a
-    published CMA version the owner's review."""
+    published CMA version the owner's review, and for another the evaluation that made its
+    challengers active."""
     body: dict[str, Any] = {"model_file_version": MODEL_FILE_VERSION, **model_row(model)}
     if model.predecessor is not None:
         body["predecessor"] = model.predecessor.as_dict()
@@ -706,6 +739,11 @@ def model_file_text(model: ModelVersion) -> str:
         body["owner_review"] = {
             "record": model.review.record,
             "serves": list(model.review.serves),
+        }
+    if model.evaluation is not None:
+        body["evaluation"] = {
+            "report": model.evaluation.report,
+            "serves": list(model.evaluation.serves),
         }
     return _json(body)
 
@@ -722,9 +760,10 @@ _MODEL_KEYS = {
     "series",
 }
 #: Keys a version ``norn model new`` made adds (A6-7), and the review a published CMA
-#: version rests on. None is in the hash: they say where the version came from, what its
-#: registry file must not move back, and which series it serves by default.
-_OPTIONAL_KEYS = {"predecessor", "status_floor", "owner_review"}
+#: version rests on, or the evaluation another's default does. None is in the hash: they
+#: say where the version came from, what its registry file must not move back, and which
+#: series it serves by default.
+_OPTIONAL_KEYS = {"predecessor", "status_floor", "owner_review", "evaluation"}
 
 
 def load_model_file(path: str | Path) -> ModelVersion:
@@ -798,6 +837,7 @@ def load_model_file(path: str | Path) -> ModelVersion:
         predecessor=_predecessor(data.get("predecessor"), p),
         status_floor=_status_floor(data.get("status_floor"), p),
         review=_owner_review(data.get("owner_review"), p),
+        evaluation=_evaluation(data.get("evaluation"), p),
     )
     found = model.computed_hash()
     if found != recorded:
@@ -811,6 +851,7 @@ def load_model_file(path: str | Path) -> ModelVersion:
         )
     if model.status == "published" and family == "cma":
         default_cma_series(model)
+    check_evaluation(model)
     return model
 
 
@@ -1009,11 +1050,12 @@ def registry_document(
 ) -> dict[str, Any]:
     """The registry file for ``model``: its series, every realized definition, the
     aggregates its run builds, its asset classes, and its model row; refused (exit 4)
-    if fafnir's schema or its stated rules reject it, and (exit 3) a published CMA
-    version by :func:`default_cma_series`. ``models`` holds the versions ``model`` names
-    that are read from files (:func:`resolve_input`)."""
+    if fafnir's schema or its stated rules reject it, and (exit 3) a published version by
+    :func:`default_cma_series` or :func:`check_evaluation`. ``models`` holds the versions
+    ``model`` names that are read from files (:func:`resolve_input`)."""
     if isinstance(model.config, UsCmaConfig):
         default_cma_series(model)
+    check_evaluation(model)
     series = [definition_of(model, s.code).row(series_status(model, s)) for s in model.series]
     realized = realized_status(model)
     if isinstance(model.config, WalkForwardConfig):
@@ -1111,6 +1153,20 @@ def _owner_review(value: Any, p: Path) -> OwnerReview | None:
     ):
         raise InputError(f"{p}: owner_review holds its record and the series it serves")
     return OwnerReview(value["record"], tuple(value["serves"]))
+
+
+def _evaluation(value: Any, p: Path) -> Evaluation | None:
+    if value is None:
+        return None
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"report", "serves"}
+        or not isinstance(value["report"], str)
+        or not isinstance(value["serves"], list)
+        or not all(isinstance(c, str) for c in value["serves"])
+    ):
+        raise InputError(f"{p}: evaluation must hold report and serves, a list of codes")
+    return Evaluation(value["report"], tuple(value["serves"]))
 
 
 def _status_floor(value: Any, p: Path) -> tuple[tuple[str, Status], ...]:
@@ -1496,7 +1552,12 @@ def write_model(model: ModelVersion, out: Path, registry_out: Path, git_sha: str
 
 
 def publish_model(
-    path: Path, *, dry_run: bool, record: str | None = None, serves: Sequence[str] = ()
+    path: Path,
+    *,
+    dry_run: bool,
+    record: str | None = None,
+    serves: Sequence[str] = (),
+    report: str | None = None,
 ) -> dict[str, Any]:
     """Mark a draft model file ``published`` (ADR 0008 decision 5): the owner's decision.
 
@@ -1508,7 +1569,17 @@ def publish_model(
 
     A CMA version is published on the owner's review: ``record``, where it is filed, and
     ``serves``, the challengers it makes the default (:func:`default_cma_series`). Any
-    other version is refused one (exit 2): its challengers become active on evidence."""
+    other version is refused one (exit 2): its challengers become active on evidence, the
+    evaluation report ``report`` that ``serves`` rests on (:func:`check_evaluation`).
+
+    A built-in version has no file and is refused (exit 2): a release publishes it (ADR
+    0008's amendment of 2026-12-30)."""
+    if str(path) in MODELS:
+        raise UsageError(
+            f"{path} is built in and has no model file: it is published in a norn release "
+            "that sets its status, its hash and its evidence in norn.model (ADR 0008's "
+            "amendment of 2026-12-30)"
+        )
     model = load_model_file(path)
     if model.status == "published":
         raise InputError(f"{path} is published: a published model file is never rewritten")
@@ -1519,11 +1590,16 @@ def publish_model(
             "norn.library in a release, then make the version again (norn model new) "
             "naming the library's series"
         )
-    if model.model_family != "cma" and (record is not None or serves):
+    if model.model_family != "cma" and (record is not None or bool(serves) != bool(report)):
         raise UsageError(
-            f"{model.spec} is a {model.model_family} model: --owner-review and --serves are "
-            "a CMA version's; any other challenger becomes active by beating its benchmark "
-            "(ADR 0003 decision 6)"
+            f"{model.spec} is a {model.model_family} model: --owner-review is a CMA "
+            "version's, and any other challenger becomes active by beating its benchmark "
+            "(ADR 0003 decision 6): --evaluation, the report's id, with --serves CODE"
+        )
+    if model.model_family == "cma" and report is not None:
+        raise UsageError(
+            f"{model.spec} is a CMA model: no evaluation makes a CMA active (ADR 0003 "
+            "decision 7); it takes --owner-review"
         )
     if model.model_family == "cma" and not (record or "").strip():
         raise UsageError(
@@ -1544,7 +1620,9 @@ def publish_model(
         predecessor=model.predecessor,
         status_floor=model.status_floor,
         review=None if record is None else OwnerReview(record.strip(), tuple(sorted(serves))),
+        evaluation=None if report is None else Evaluation(report.strip(), tuple(sorted(serves))),
     )
+    check_evaluation(published)
     served = default_cma_series(published) if model.model_family == "cma" else None
     if not dry_run:
         write_text(path, model_file_text(published))
