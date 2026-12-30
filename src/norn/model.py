@@ -1451,6 +1451,8 @@ STATUSES: tuple[Status, ...] = ("research", "candidate", "active", "deprecated",
 #: A model version's name, ``NAME@VERSION`` (ADR 0008 decision 1).
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,62}")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
+#: An evaluation report's ``report_id`` (:mod:`norn.report`).
+_REPORT_ID = re.compile(r"[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -1596,6 +1598,20 @@ class OwnerReview:
     serves: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class Evaluation:
+    """The evaluation a published volatility or return version's default rests on (ADR
+    0003 decision 6): the report, and the challengers the owner made ``active`` on it
+    (ADR 0008's amendment of 2026-12-30)."""
+
+    #: The ``report_id`` of the evaluation report (``norn report``).
+    report: str
+    #: The challengers that beat their benchmark and are served by default, in code order;
+    #: at most one where several would answer one read
+    #: (:func:`norn.library.check_evaluation`).
+    serves: tuple[str, ...]
+
+
 #: The key of the model document's configuration that holds the definitions of the
 #: version's research series: series the library does not define (A6-7). Written only
 #: when there are any, so no other version's document, nor its hash, changes.
@@ -1645,6 +1661,10 @@ class ModelVersion:
     #: The owner's review a published CMA version rests on; no other version has one. Not
     #: in the hash: it changes no figure, only which of them is served by default.
     review: OwnerReview | None = None
+    #: The evaluation that made a published volatility or return version's challengers
+    #: ``active``; None while none is. Not in the hash, as the review is not, so it may be
+    #: recorded in a release after the one that published the version.
+    evaluation: Evaluation | None = None
 
     def __post_init__(self) -> None:
         problems: list[str] = []
@@ -1682,6 +1702,23 @@ class ModelVersion:
             serves = list(self.review.serves)
             if serves != sorted(set(serves)) or not set(serves) <= codes:
                 problems.append("a review names the version's series, once each, in order")
+        if self.evaluation is not None:
+            if self.model_family == "cma":
+                problems.append(
+                    "a CMA is not tested: its default comes from the owner's review (ADR 0003 "
+                    "decision 7)"
+                )
+            if self.status != "published":
+                problems.append("an evaluation is recorded on a published version")
+            if not _REPORT_ID.fullmatch(self.evaluation.report):
+                problems.append("an evaluation names its report by its report_id, a sha256")
+            challengers = {s.code for s in self.series if s.role == "challenger"}
+            made = list(self.evaluation.serves)
+            if not made or made != sorted(set(made)) or not set(made) <= challengers:
+                problems.append(
+                    "an evaluation names the version's challengers it makes active, once "
+                    "each, in order"
+                )
         if problems:
             raise InputError(f"model {self.name}@{self.version}: " + "; ".join(problems))
 
@@ -1759,8 +1796,8 @@ def _vol_series(definition_version: str = "1") -> tuple[SeriesRef, ...]:
 
 #: ``us_vol_v1@1`` (ADR 0008 decision 1): EWMA, the benchmark, and GARCH-t, GJR-skew-t
 #: and HAR at the security level, on :data:`WALK_FORWARD_V1`. A draft until the owner
-#: publishes it (VM-A11's pilot first); the aggregate-level series join it when the run
-#: walks the aggregates, before it is published.
+#: publishes it (VM-A11's pilot first), in a release (ADR 0008's amendment of
+#: 2026-12-30). It has no aggregate-level series: they are a later version's.
 US_VOL_V1_1 = ModelVersion(
     name="us_vol_v1",
     version="1",
