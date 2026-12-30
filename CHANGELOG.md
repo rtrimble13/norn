@@ -7,6 +7,24 @@ text of its GitHub release. Write changes under `[Unreleased]` as you make them;
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-30
+
+- The realized set computes a year within the time and memory budgets on synthetic data
+  (norn#110; ADR 0006's amendment of 2026-12-30). No value, refusal or model hash changes.
+  **Needs fafnir 3.92.0 or later.**
+  - `norn compute --realized` and `norn backfill --realized` read each batch's prices
+    once instead of twice, and without the market capitalization, which nothing in the
+    realized set uses.
+  - They honour `--workers`, which they accepted and ignored. A worker returns only its
+    rows, in the artifact's float32, so the parent no longer holds every batch in float64.
+  - A progress line goes to stderr about twenty times a run.
+  - Fixed: a batch whose securities were all listed after the bars' first session stopped
+    the whole run ("the bars read starts on …").
+  - The realized set's manifest names one price read a batch, with its `market_cap`
+    argument, where it named two. The model runs' reads are unchanged.
+  - `scripts/time_run.py --compute --realized` times the realized set, and the script runs
+    again: its synthetic prices lacked `volume_factor`.
+
 ## [0.41.0] - 2026-12-30
 
 - How the built-in version 1 models are published (norn#38; ADR 0008's amendment of

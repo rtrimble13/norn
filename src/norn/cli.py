@@ -34,6 +34,7 @@ from norn.errors import ExitCode, InputError, NornError
 
 if TYPE_CHECKING:
     from norn.model import ModelVersion
+    from norn.run import Progress
 
 Result = dict[str, Any]
 Handler = Callable[[argparse.Namespace], Result]
@@ -332,6 +333,16 @@ def _add_input_runs(sub: argparse.ArgumentParser, *, provenance: bool = True) ->
         )
 
 
+def _progress(p: Progress) -> None:
+    """How far a realized set has got, to stderr: a run stopped part way (a memory cap
+    leaves no message) shows where it was (norn#110)."""
+    sys.stderr.write(
+        f"norn realized set: {p.date_from} to {p.date_to}: {p.done:,} of {p.securities:,} "
+        f"securities, {p.seconds / 60:.1f} min\n"
+    )
+    sys.stderr.flush()
+
+
 def _compute(args: argparse.Namespace) -> Result:
     from norn import run
 
@@ -351,6 +362,7 @@ def _compute(args: argparse.Namespace) -> Result:
         artifacts=args.artifact,
         input_models=_model_files(args.input_model_file),
         provenance_of=_provenance(args.provenance),
+        on_progress=_progress,
     )
     return result.summary()
 
@@ -379,6 +391,7 @@ def _backfill(args: argparse.Namespace) -> Result:
         workers=args.workers,
         batch_size=args.batch_size,
         on_chunk=progress,
+        on_progress=_progress,
     )
     return result.summary()
 

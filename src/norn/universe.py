@@ -180,6 +180,56 @@ def coverage(
     security, so the result is the one a single read gives (:func:`merge_coverage`).
     Every read's lineage block is kept on the result.
     """
+    plan = plan_reads(source, start, end, config)
+    rates = source.rates(plan.lookback, end)
+    lineage = [*plan.lineage, rates.lineage]
+    parts = []
+    for batch in batches(plan.ids, batch_size):
+        prices = source.prices(plan.lookback, end, batch)
+        snapshots = source.attribute_snapshots(start, end, batch)
+        parts.append(
+            compute_coverage(
+                sessions=plan.sessions,
+                universe=plan.universe_of(batch),
+                prices=prices.table,
+                rates=rates.table,
+                snapshots=snapshots.table,
+                start=start,
+                end=end,
+                config=config,
+            )
+        )
+        lineage += [prices.lineage, snapshots.lineage]
+    result = merge_coverage(parts)
+    result.lineage = lineage
+    return result
+
+
+@dataclass(frozen=True)
+class CoverageReads:
+    """What coverage reads once for every batch, and the range its prices need.
+
+    ``sessions`` are the XNYS sessions from the first bar of any security in ``universe``
+    (or the history window, if earlier) to the end; ``lookback`` the first session whose
+    prices the coverage of the first origin needs; ``ids`` the securities, in order.
+    """
+
+    sessions: tuple[date, ...]
+    lookback: date
+    ids: tuple[int, ...]
+    universe: pa.Table
+    lineage: tuple[dict[str, Any], ...]
+
+    def universe_of(self, ids: Sequence[int]) -> pa.Table:
+        """The ``panel_universe`` rows of ``ids``."""
+        wanted = pa.array(list(ids), pa.int64())
+        return self.universe.filter(pc.is_in(self.universe["security_id"], value_set=wanted))
+
+
+def plan_reads(
+    source: Source, start: date, end: date, config: UniverseConfig = UNIVERSE_V1
+) -> CoverageReads:
+    """The universe and the calendar for coverage from ``start`` to ``end``."""
     if end < start:
         raise InputError(f"coverage: end date {end} precedes start date {start}")
     universe = source.universe(start, end)
@@ -195,31 +245,9 @@ def coverage(
     ids = sorted(int(s) for s in universe.table["security_id"].to_pylist())
     if not ids:
         raise InputError(f"coverage: no security has a bar from {start} to {end}")
-    rates = source.rates(lookback, end)
-    lineage = [calendar.lineage, universe.lineage, rates.lineage]
-    parts = []
-    for batch in batches(ids, batch_size):
-        prices = source.prices(lookback, end, batch)
-        snapshots = source.attribute_snapshots(start, end, batch)
-        mine = universe.table.filter(
-            pc.is_in(universe.table["security_id"], value_set=pa.array(batch, pa.int64()))
-        )
-        parts.append(
-            compute_coverage(
-                sessions=sessions,
-                universe=mine,
-                prices=prices.table,
-                rates=rates.table,
-                snapshots=snapshots.table,
-                start=start,
-                end=end,
-                config=config,
-            )
-        )
-        lineage += [prices.lineage, snapshots.lineage]
-    result = merge_coverage(parts)
-    result.lineage = lineage
-    return result
+    return CoverageReads(
+        tuple(sessions), lookback, tuple(ids), universe.table, (calendar.lineage, universe.lineage)
+    )
 
 
 def merge_coverage(parts: Sequence[Coverage]) -> Coverage:

@@ -23,7 +23,8 @@ from golden import READS_DIR
 from norn.aggregates import _PriceRows, aggregates
 from norn.data import FixtureSource, batches
 from norn.errors import InputError
-from norn.realized import merge_realized, realized
+from norn.model import REALIZED_V1
+from norn.realized import compute_realized, merge_realized, realized
 from norn.universe import coverage, merge_coverage
 
 START = date(2024, 1, 2)
@@ -71,8 +72,10 @@ def test_coverage_by_batch_is_the_coverage_of_one_read(size: int) -> None:
         assert _reads(parts.lineage, name) == times, name
 
 
-@pytest.mark.parametrize("size", [3, 7])
+@pytest.mark.parametrize("size", [1, 3, 7])
 def test_realized_by_batch_is_the_realized_of_one_read(size: int) -> None:
+    """Batches of one hold a batch whose every security was listed after the bars' first
+    session, which the run refused as bars read too late before norn#110."""
     source = FixtureSource(READS_DIR)
     whole = realized(source, START, END, batch_size=ONE_READ)
     parts = realized(source, START, END, batch_size=size)
@@ -82,8 +85,57 @@ def test_realized_by_batch_is_the_realized_of_one_read(size: int) -> None:
     _same(parts.coverage.covered, whole.coverage.covered)
     _same(parts.coverage.counts, whole.coverage.counts)
     assert parts.limitations == whole.limitations
-    covered = sorted(set(whole.coverage.covered["security_id"].to_pylist()))
-    assert _reads(parts.lineage, "panel_bars") == len(batches(covered, size))
+    # One price read a batch serves coverage and the estimates (norn#110); the bars are
+    # read only for a batch with a security covered.
+    ids = sorted(source.universe(START, END).table["security_id"].to_pylist())
+    covered = set(whole.coverage.covered["security_id"].to_pylist())
+    assert _reads(parts.lineage, "panel_prices") == len(batches(ids, size))
+    with_covered = [b for b in batches(ids, size) if covered & set(b)]
+    assert _reads(parts.lineage, "panel_bars") == len(with_covered)
+
+
+@pytest.mark.parametrize("start", [date(2023, 6, 1), date(2023, 12, 1), START])
+def test_one_price_read_gives_what_coverage_and_the_estimates_read_apart(start: date) -> None:
+    """The prices are read once for both (norn#110). Coverage counts sessions before
+    ``realized_start``; the estimates must not see them, or the EWMA would start on an
+    earlier return. Held to the two computations made on reads of their own."""
+    source = FixtureSource(READS_DIR)
+    config = replace(REALIZED_V1, realized_start=start)
+    got = realized(source, START, END, config, batch_size=7)
+    cov = coverage(source, START, END)
+    ids = sorted(set(cov.covered["security_id"].to_pylist()))
+    calendar = source.calendar(start, END).table.to_pylist()
+    sessions = [r["date"] for r in calendar if r["is_open"]]
+    want = compute_realized(
+        sessions=sessions,
+        coverage=cov,
+        universe=source.universe(START, END, ids).table,
+        prices=source.prices(sessions[0], END, ids).table,
+        bars=source.bars(sessions[0], END, ids).table,
+        rates=source.rates(sessions[0], END).table,
+        config=config,
+    )
+    _same(got.coverage.covered, cov.covered)
+    _same(got.coverage.counts, cov.counts)
+    for name in ("values", "refusals", "windows"):
+        _same(getattr(got, name), getattr(want, name))
+
+
+def test_bars_read_from_too_late_are_still_refused() -> None:
+    source = FixtureSource(READS_DIR)
+    cov = coverage(source, START, END)
+    sessions = [r["date"] for r in source.calendar(date(2023, 1, 3), END).table.to_pylist()
+                if r["is_open"]]  # fmt: skip
+    with pytest.raises(InputError, match="the bars read starts on 2023-12-01"):
+        compute_realized(
+            sessions=sessions,
+            coverage=cov,
+            universe=source.universe(START, END).table,
+            prices=source.prices(sessions[0], END).table,
+            bars=source.bars(date(2023, 12, 1), END).table,
+            rates=source.rates(sessions[0], END).table,
+            bars_from=date(2023, 12, 1),
+        )
 
 
 def test_aggregates_by_batch_are_the_aggregates_of_one_read() -> None:

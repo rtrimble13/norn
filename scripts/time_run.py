@@ -29,6 +29,8 @@ the process, building Arrow arrays as ``duk`` returns them, so its reads are cou
 
     python scripts/time_run.py --out DIR                 # the full measurement
     python scripts/time_run.py --securities 200 --out DIR   # a quick look
+    python scripts/time_run.py --compute --realized --phases chunk --securities 10400 \
+        --out DIR                                        # the realized set (norn#110)
 
 Synthetic data only. The figures go to ``docs/performance-budgets.md`` with the
 machine they were measured on.
@@ -71,7 +73,13 @@ from norn import realized as R  # noqa: E402
 from norn import run as RUN  # noqa: E402
 from norn import universe as U  # noqa: E402
 from norn import walkforward as W  # noqa: E402
-from norn.data import CALENDAR_EXCHANGE, CONTRACT, READ_BATCH_SIZE, Read  # noqa: E402
+from norn.data import (  # noqa: E402
+    CALENDAR_EXCHANGE,
+    CONTRACT,
+    MARKET_CAP_COLUMNS,
+    READ_BATCH_SIZE,
+    Read,
+)
 from norn.model import (  # noqa: E402
     US_VOL_V1_1,
     WALK_FORWARD_V1,
@@ -245,6 +253,7 @@ class SyntheticSource:
             n = sid.size
             cols["close_raw"] = cols["close_adj"]
             cols["volume"] = pa.array(np.full(n, 1_000_000, np.int64), pa.int64())
+            cols["volume_factor"] = pa.array(np.ones(n), pa.float64())
             tr = np.expm1(p.log_ret[rows_k, rows_i])
             cols["total_return"] = pa.array(tr, pa.float64(), mask=is_first)
             cols["currency"] = pa.array(np.full(n, "USD", object), pa.string())
@@ -259,8 +268,17 @@ class SyntheticSource:
             cols["ohlc_degenerate"] = pa.array(np.zeros(sid.size, bool), pa.bool_())
         return pa.table([cols[c] for c in CONTRACT[name]], schema=_schema(name))
 
-    def prices(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read:
+    def prices(
+        self,
+        start: date,
+        end: date,
+        security_ids: Sequence[int] | None = None,
+        *,
+        market_cap: bool = True,
+    ) -> Read:
         table = self._panel("prices", start, end, security_ids)
+        if not market_cap:
+            table = table.drop_columns(sorted(MARKET_CAP_COLUMNS & set(table.column_names)))
         return Read(table, self._lineage("panel_prices", start, end))
 
     def bars(self, start: date, end: date, security_ids: Sequence[int] | None = None) -> Read:
@@ -652,6 +670,10 @@ def compute_phase(name: str, args: argparse.Namespace) -> dict[str, Any]:
     working checkout may be timed."""
     global _SAMPLER
     label, start, end, _, _ = PHASES[name]
+    model = None if args.realized else timing_model()
+    state_dir = None if args.realized else args.out / "state"
+    if args.realized:
+        label = f"--realized, {label}"
     chunked = name == "chunk" and args.backfill_chunk is not None
     m = Measure(
         f"norn backfill --chunk {args.backfill_chunk}, {label}"
@@ -670,13 +692,13 @@ def compute_phase(name: str, args: argparse.Namespace) -> dict[str, Any]:
                     m.step_peak_mib[f"{c.date_from}..{c.date_to}"] = sampler.mark()
 
                 done = RUN.backfill(
-                    timing_model(),
+                    model,
                     start,
                     end,
                     source,
                     args.out / name,
                     chunk=args.backfill_chunk,
-                    state_dir=args.out / "state",
+                    state_dir=state_dir,
                     workers=args.workers,
                     batch_size=args.batch_size,
                     on_chunk=chunk_done,
@@ -695,13 +717,13 @@ def compute_phase(name: str, args: argparse.Namespace) -> dict[str, Any]:
                 }
             else:
                 got = RUN.compute(
-                    timing_model(),
+                    model,
                     start,
                     end,
                     source,
                     args.out / name,
                     "research",
-                    state_dir=args.out / "state",
+                    state_dir=state_dir,
                     allow_dirty=True,
                     workers=args.workers,
                     batch_size=args.batch_size,
@@ -759,6 +781,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--compute", action="store_true", help="time norn compute itself (A6-3), not the core"
     )
     ap.add_argument(
+        "--realized",
+        action="store_true",
+        help="with --compute: the model-independent realized set, not a model (norn#110)",
+    )
+    ap.add_argument(
         "--backfill-chunk",
         choices=("year", "quarter", "month"),
         help="with --compute: the chunk phase through norn backfill in chunks of this (A6-4)",
@@ -771,6 +798,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.backfill_chunk is not None and not args.compute:
         ap.error("--backfill-chunk times norn backfill: it needs --compute")
+    if args.realized and not args.compute:
+        ap.error("--realized times norn compute --realized: it needs --compute")
     args.out.mkdir(parents=True, exist_ok=True)
     if args.phase is not None:
         run_phase = compute_phase if args.compute else phase
@@ -798,6 +827,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         common = ["--securities", str(args.securities), "--workers", str(args.workers)]
         common += ["--batch-size", str(args.batch_size), "--out", str(args.out)]
         common += ["--compute"] if args.compute else []
+        common += ["--realized"] if args.realized else []
         if args.backfill_chunk is not None:
             common += ["--backfill-chunk", args.backfill_chunk]
         done = subprocess.run(

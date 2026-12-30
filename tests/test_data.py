@@ -20,7 +20,15 @@ import pytest
 
 from golden import READS_DIR
 from norn import data
-from norn.data import CONTRACT, READS, DukSource, FixtureSource, Source, check_contract
+from norn.data import (
+    CONTRACT,
+    MARKET_CAP_COLUMNS,
+    READS,
+    DukSource,
+    FixtureSource,
+    Source,
+    check_contract,
+)
 from norn.errors import ExitCode, InputError, ReadGated
 from norn.model import AGGREGATES_V1, AggregatesConfig
 
@@ -257,10 +265,10 @@ def _lineage(read: str) -> dict[str, Any]:
 
 @pytest.fixture
 def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str, types.ModuleType]:
-    """fafnir 3.46.0's duk, answering from the fixture. Each panel records the keyword
+    """fafnir 3.92.0's duk, answering from the fixture. Each panel records the keyword
     arguments of its last call in ``calls``."""
     fafnir = types.ModuleType("fafnir")
-    fafnir.__version__ = "3.46.0"  # type: ignore[attr-defined]
+    fafnir.__version__ = "3.92.0"  # type: ignore[attr-defined]
     duk = types.ModuleType("duk")
     datasource = types.ModuleType("duk.datasource")
     panels = types.ModuleType("duk.datasource.panels")
@@ -314,14 +322,14 @@ def fake_duk(monkeypatch: pytest.MonkeyPatch, source: FixtureSource) -> dict[str
 DSN = "postgresql:///fafnir"
 
 
-def test_duk_source_refuses_a_fafnir_without_panel_dq_flags(
+def test_duk_source_refuses_a_fafnir_without_the_price_read_of_no_market_cap(
     fake_duk: dict[str, types.ModuleType],
 ) -> None:
-    fake_duk["fafnir"].__version__ = "3.45.0"  # type: ignore[attr-defined]
-    with pytest.raises(InputError, match=r"fafnir 3\.45\.0 lacks reads.*3\.46\.0") as refused:
+    fake_duk["fafnir"].__version__ = "3.91.1"  # type: ignore[attr-defined]
+    with pytest.raises(InputError, match=r"fafnir 3\.91\.1 lacks reads.*3\.92\.0") as refused:
         DukSource(DSN)
     assert refused.value.exit_code == ExitCode.INPUT
-    fake_duk["fafnir"].__version__ = "3.46.0"  # type: ignore[attr-defined]
+    fake_duk["fafnir"].__version__ = "3.92.0"  # type: ignore[attr-defined]
     DukSource(DSN)
 
 
@@ -345,6 +353,43 @@ def test_duk_source_passes_duk_lineage_through_and_checks_the_contract(
     fake_duk["duk.datasource.panels"].panel_bars = broken  # type: ignore[attr-defined]
     with pytest.raises(InputError, match="the bars read does not match norn's contract"):
         src.bars(date(2024, 1, 2), date(2024, 1, 31))
+
+
+def test_prices_without_the_market_cap(
+    fake_duk: dict[str, types.ModuleType], source: FixtureSource
+) -> None:
+    """``market_cap=False`` asks duk for it, and a default read does not name it. The
+    table may then lack the market cap's columns and no other; from a fixture it does
+    lack them, so a path that needs one fails in the tests (norn#110)."""
+    lo, hi = date(2024, 1, 2), date(2024, 1, 31)
+    src = DukSource(DSN)
+    panels = fake_duk["duk.datasource.panels"]
+    src.prices(lo, hi, [1001])
+    asked = {"start_date": lo, "end_date": hi, "security_ids": [1001]}
+    assert panels.calls["panel_prices"] == asked  # type: ignore[attr-defined]
+    src.prices(lo, hi, [1001], market_cap=False)
+    assert panels.calls["panel_prices"] == {  # type: ignore[attr-defined]
+        **asked,
+        "market_cap": False,
+    }
+    whole = source.prices(lo, hi, [1001])
+    slim = source.prices(lo, hi, [1001], market_cap=False)
+    gone = set(whole.table.column_names) - set(slim.table.column_names)
+    assert {"market_cap", "mcap_known_from", "volume_factor"} <= gone <= MARKET_CAP_COLUMNS
+    assert slim.table.equals(whole.table.select(slim.table.column_names))
+    assert slim.lineage["args"]["market_cap"] is False
+    assert "market_cap" not in whole.lineage["args"]
+
+    def answer(table: pa.Table) -> Any:
+        return lambda **kwargs: _Panel(table, _lineage("panel_prices"))
+
+    panels.panel_prices = answer(slim.table)  # type: ignore[attr-defined]
+    assert src.prices(lo, hi, market_cap=False).table.equals(slim.table)
+    with pytest.raises(InputError, match="missing column market_cap"):
+        src.prices(lo, hi)
+    panels.panel_prices = answer(slim.table.drop_columns(["total_return"]))  # type: ignore[attr-defined]
+    with pytest.raises(InputError, match="missing column total_return"):
+        src.prices(lo, hi, market_cap=False)
 
 
 def test_duk_refusals_become_input_errors(fake_duk: dict[str, types.ModuleType]) -> None:
